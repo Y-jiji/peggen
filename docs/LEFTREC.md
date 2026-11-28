@@ -13,7 +13,7 @@ After its first match, such a call grows: it retries its variants with the match
 To avoid backtracking work, we analyze and skip some variants in side a group if it is not seeded. 
 We say group `G` skips variant `v` if we do not look at `v` when encountering `G`. 
 
-Group `G` skips every variant `v` whose first element is `G` itself and comes before `%`, and marks its call to grow in place of trying `v`: trying `v` would only reach loop detection, which mismatches at once and sets that same mark.
+Group `G` skips every variant `v` whose first element is `G` itself, and marks its call to grow in place of trying `v`: trying `v` would only reach loop detection, which mismatches at once and sets that same mark.
 
 Group `G` also skips variant `v` when:
 - the first element of `v` calls a group `H` of the same type, and `H` != `G`
@@ -22,6 +22,7 @@ Group `G` also skips variant `v` when:
 - in `H`'s order, a variant whose first element is `H` itself comes before every variant that `H` does not skip
 - a call of `H` cannot lead to a call of `G` without eating input
 - the rest of `v` after `H` cannot lead to a call of `H` without eating input
-- no variant that a call of `H` can lead to contains `%`
 
 In these conditions, a call of any group counts as able to match empty input.
+
+Both rules ignore `%`: when a skipped variant would have failed after `%`, the group goes on to its next variant.

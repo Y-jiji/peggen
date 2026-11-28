@@ -4,8 +4,8 @@ use std::sync::RwLock;
 /// What the skip rule in LEFTREC.md reads about each variant of a peggen type; `#[peggen]` implements it next to
 /// `Match`, which requires it.
 pub trait LeftRecursion {
-    /// When `vix` is a `#[parse]` variant whose first element calls a group of this type before any `%`, directly or
-    /// inside a plain or closure group: that group's list, the seeds `variant(…, Some(seed))` accepts. Else `None`.
+    /// When `vix` is a `#[parse]` variant whose first element calls a group of this type, directly or inside a plain
+    /// or closure group: that group's list, the seeds `variant(…, Some(seed))` accepts. Else `None`.
     fn first(vix: VIx) -> Option<&'static [VIx]>;
     /// Whether variant `vix` without its first element can match empty input, a call of any group counting as able
     /// to; `true` when `first(vix)` is `None`.
@@ -13,10 +13,6 @@ pub trait LeftRecursion {
     /// The groups variant `vix` can call before eating input, in order, a call of any group counting as able to match
     /// empty input; when `first(vix)` is `Some`, that call comes first.
     fn early(vix: VIx) -> &'static [Group];
-    /// Every group variant `vix` calls, in order, delimiters included.
-    fn calls(vix: VIx) -> &'static [Group];
-    /// Whether variant `vix` contains `%`, at its top or inside a group.
-    fn fails(vix: VIx) -> bool;
 }
 
 /// A variant group as the skip rule sees it: its type's facts as function pointers, and the list it tries.
@@ -30,10 +26,6 @@ pub struct Group {
     empty: fn(VIx) -> bool,
     /// `LeftRecursion::early` of the type.
     early: fn(VIx) -> &'static [Group],
-    /// `LeftRecursion::calls` of the type.
-    calls: fn(VIx) -> &'static [Group],
-    /// `LeftRecursion::fails` of the type.
-    fails: fn(VIx) -> bool,
     /// The variants the group tries, in order.
     items: &'static [VIx],
 }
@@ -60,8 +52,6 @@ impl Group {
             first: Ty::first,
             empty: Ty::empty,
             early: Ty::early,
-            calls: Ty::calls,
-            fails: Ty::fails,
             items,
         }
     }
@@ -109,8 +99,8 @@ fn branches(group: Group) -> Box<[Branch]> {
         .collect()
 }
 
-/// Whether `group` skips its variant `vix` by the second rule in LEFTREC.md. Checks reach and `%` before `grows`, so
-/// every `grows` it starts is on a group that cannot lead back to `group`, and the recursion ends.
+/// Whether `group` skips its variant `vix` by the second rule in LEFTREC.md. Checks reach before `grows`, so every
+/// `grows` it starts is on a group that cannot lead back to `group`, and the recursion ends.
 fn skips(group: Group, vix: VIx) -> bool {
     let Some(items) = (group.first)(vix) else { return false };
     let head = Group { items, ..group };
@@ -118,7 +108,7 @@ fn skips(group: Group, vix: VIx) -> bool {
         return false;
     }
     let rest = (group.early)(vix).get(1..).unwrap_or(&[]);
-    !reaches(&[head], group) && !reaches(rest, head) && !breaks(head) && grows(head)
+    !reaches(&[head], group) && !reaches(rest, head) && grows(head)
 }
 
 /// Whether a call of `group` marks itself before its first match: in its order, a variant whose first element calls
@@ -149,25 +139,6 @@ fn reaches(from: &[Group], goal: Group) -> bool {
         seen.push(call);
         for &vix in call.items {
             todo.extend_from_slice((call.early)(vix));
-        }
-    }
-    false
-}
-
-/// Whether a call of `group` can lead, through `LeftRecursion::calls`, to a variant that contains `%`.
-fn breaks(group: Group) -> bool {
-    let mut seen: Vec<Group> = Vec::new();
-    let mut todo: Vec<Group> = vec![group];
-    while let Some(call) = todo.pop() {
-        if seen.iter().any(|done| done.same(call)) {
-            continue;
-        }
-        seen.push(call);
-        for &vix in call.items {
-            if (call.fails)(vix) {
-                return true;
-            }
-            todo.extend_from_slice((call.calls)(vix));
         }
     }
     false

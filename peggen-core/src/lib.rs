@@ -11,7 +11,7 @@ pub use tag::{Tag, TIx, VIx, GIx, TVIx, TGIx};
 pub use leftrec::{Group, LeftRecursion};
 pub use report::{Message, MessageKind};
 pub use matcher::{Matcher, Failable};
-pub use grammar::{Match, Assemble, vix};
+pub use grammar::{Match, MatchVariant, Assemble, vix};
 pub use assembler::Assembler;
 pub use apply::*;
 pub use regex::Regex;

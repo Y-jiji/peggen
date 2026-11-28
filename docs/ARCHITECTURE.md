@@ -23,9 +23,9 @@ It manages that semantics of the language a **variant** can use.
     - kind `Error` or `Fatal`
 
 `Match` is the a set of rules collected on a type. It calls `Matcher` with the atomics in order.
-- `<Type as Match>::variant(m, vix, first)` will apply one variant with `vix` (`v` for variant, `ix` means index)
+- `<Type as Match>::variant(m, vix, first)` will apply one variant with `vix` (`v` for variant, `ix` means index), through `<Type as MatchVariant<VIX>>::variant(m, first)`, one function per variant
 - `variant` calls `Matcher` methods internally to parse content.
-- `Match` requires `LeftRecursion`, whose `first`, `empty`, `early`, `calls` and `fails` describe each variant to the [skip rule](LEFTREC.md#optimization).
+- `Match` requires `LeftRecursion`, whose `first`, `empty` and `early` describe each variant to the [skip rule](LEFTREC.md#optimization).
 - We put [error handling](ERROR.md) in a separate chapter.
 
 Code generation: one `Matcher` call per element
