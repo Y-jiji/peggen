@@ -1,4 +1,5 @@
 use crate::chain::{self, Chain};
+use crate::leftrec::{self, Branch};
 use crate::{Assembler, GIx, Match, Message, MessageKind, Regex, Tag, TGIx, TVIx, VIx};
 use std::sync::OnceLock;
 
@@ -156,7 +157,9 @@ impl<'a> Matcher<'a> {
 
     /// One call of `group` over `list`. `Mismatch` at once, marking the running call, if a call of the same group runs
     /// at the same position, both measured after `Ty::space` (loop detection). Otherwise keeps an entry on `track`
-    /// through `choose`, and `grow` if the entry was marked; pops it whatever the state.
+    /// through `choose` with the group's `leftrec::branch`, and `grow` if the entry was marked; pops it whatever the
+    /// state.
+    /// Caller obligation: `group` is `TGIx::of(Ty::tix(), Ty::PARSE, list)`, for `leftrec::branch`.
     fn call<Ty: Match>(mut self, group: TGIx, list: &[VIx]) -> Failable<'a> {
         let blank = Ty::space().and_then(|rx| rx.find(self.input))
             .filter(|found| found.start() == 0)
@@ -172,7 +175,8 @@ impl<'a> Matcher<'a> {
         }
         self.track.push(Call { group, place, found: false });
         let start = self.snapshot();
-        let done = match self.choose::<Ty>(start, list) {
+        let kinds = leftrec::branch::<Ty>(group, list);
+        let done = match self.choose::<Ty>(start, list, kinds) {
             (Failable::Success(m), Some(seed)) if m.track.last().is_some_and(|call| call.found) => {
                 m.grow::<Ty>(start, list, seed)
             }
@@ -184,12 +188,21 @@ impl<'a> Matcher<'a> {
         })
     }
 
-    /// Tries `Ty::variant(…, None)` for `list` in order from `start`, rewinding after each `Mismatch`. The first
+    /// Tries `Ty::variant(…, None)` for `list` in order from `start`, rewinding after each `Mismatch`; passes over a
+    /// variant whose branch in `kinds` is `Skips`, and marks the running call at one that is `Marks`. The first
     /// `Success` becomes the parent of its match and the seed; a `Failure` goes to `rescue` with no seed; `Fatal`
     /// passes on. `Mismatch` if none matches.
-    fn choose<Ty: Match>(self, start: Snapshot<'a>, list: &[VIx]) -> (Failable<'a>, Option<VIx>) {
+    fn choose<Ty: Match>(self, start: Snapshot<'a>, list: &[VIx], kinds: &[Branch]) -> (Failable<'a>, Option<VIx>) {
         let mut m = self;
-        for &vix in list {
+        for (&vix, &kind) in list.iter().zip(kinds) {
+            match kind {
+                Branch::Tries => {}
+                Branch::Skips => continue,
+                Branch::Marks => {
+                    m.track.last_mut().expect("peggen: `choose` runs inside `call`").found = true;
+                    continue;
+                }
+            }
             match Ty::variant(m, vix, None) {
                 Failable::Success(m) => {
                     return (Failable::Success(m.adopt(TVIx::new(Ty::tix(), vix), start)), Some(vix));

@@ -1,7 +1,7 @@
-use crate::{Assembler, Failable, Matcher, Regex, TIx, VIx};
+use crate::{Assembler, Failable, LeftRecursion, Matcher, Regex, TIx, VIx};
 
-/// Phase 1 of a peggen type: the rules collected on it, which `Matcher` calls.
-pub trait Match {
+/// Phase 1 of a peggen type: the rules collected on it, which `Matcher` calls; `LeftRecursion` feeds the skip rule.
+pub trait Match: LeftRecursion {
     /// Variant names in declaration order; `vix` finds a name's `VIx` here at compile time.
     const VARIANTS: &'static [&'static str];
     /// The `#[parse]` variants in declaration order: what a bare `Type` tries, group `GIx::PARSE`.

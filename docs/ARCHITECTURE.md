@@ -2,9 +2,50 @@
 
 We implement parsing in two stages: 
 - **Match** Parse text into Polish prefix notation
+    - Nothing smarter than DFS
+    - Sometimes we prune
+    - We do not memorize
 - **Assemble** Parse prefix notation into AST
 
-`#[peggen]` generates both from the [syntax](#syntax); `peggen::parse` runs both.
+## Match Stage
+
+`Matcher` tracks the current progress of match stage. 
+
+It manages that semantics of the language a **variant** can use. 
+- Regex `m.regex(&regex)`
+- Literal `m.literal(&str)`
+- Space `m.skip(&regex)`
+- Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`
+- Choice `m.choice::<Type>()`
+    - With limited variants `m.variants::<Type>(&[vix::<Type>("V1"), vix::<Type>("V2")], &GROUP)`
+    - Handles [left recursion](LEFTREC.md)
+- Message `m.message(span, kind, text)`
+    - kind `Error` or `Fatal`
+
+`Match` is the a set of rules collected on a type. It calls `Matcher` with the atomics in order.
+- `<Type as Match>::variant(m, vix, first)` will apply one variant with `vix` (`v` for variant, `ix` means index)
+- `variant` calls `Matcher` methods internally to parse content.
+- `Match` requires `LeftRecursion`, whose `first`, `empty`, `early`, `calls` and `fails` describe each variant to the [skip rule](LEFTREC.md#optimization).
+- We put [error handling](ERROR.md) in a separate chapter.
+
+Code generation: one `Matcher` call per element
+- `"abc"` -> `m.literal("abc")`, `r"abc"` -> `m.regex(&regex)`, space -> `m.skip(&space)` unless `_`
+- `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(&[vix::<Type>("V1")], &GROUP)`
+- `(exp)?` -> `m.repeat(0, 1, ...)`, `(exp) sep *` -> `m.repeat(0, usize::MAX, ...)`
+
+## Assemble Stage
+
+`Assembler` is finalized from `Matcher`.
+- Variant `assembler.variant()`
+- Regex `assembler.text()`
+- Repetition `assembler.many()`
+
+`<Type as Assemble>::assemble(assembler, extra)` builds one variant: it reads the parts in input order, then runs the closures.
+
+Code generation: one read per part
+- `r"abc"` -> `assembler.text()`, `Type` -> `<Type as Assemble>::assemble(assembler, extra)`
+- `(exp)?` and `(exp) sep *` -> `assembler.many()`, then the items
+- `"abc"` and `_` -> nothing
 
 ## Syntax
 
@@ -17,8 +58,6 @@ Peggen's syntax is macro-flavored.
 * `var` parse and store as `var`
     * parse by default expression, follow the peggen expression binded to `var`'s type
 * `var = (exp)` parse and store as `var`
-    * `var` is matching variable
-    * `exp` is any peggen expression or a type name
 * `var = (exp ; closure)` parse and process with closure
 * `var = (exp ; closure)?` parse (or not) and process with closure; the closure gets one `Option` of all values of `exp` (`None` when `exp` does not match)
 * `var = (exp ; init ; fold) sep *` parse and process with folding function `+` means at least once, `*` means zero or multiple, sep means separator
@@ -43,42 +82,3 @@ Attributes:
     * When an element after `%` fails, a type, a regex or a literal alike, the variant fails, and the `#[error]` variants after it are tried from the variant's start, up to the next `#[parse]` variant (or the end of the enum). 
     * If none matches, it is not recoverable. Raise error. 
     * Inside an `#[error]` pattern every failure is a mismatch, and `Type@{…}` may name `#[error]` variants, which a `#[parse]` pattern may not. 
-
-## Match Stage
-
-`Matcher` tracks the current progress of match stage. 
-
-It manages that semantics of the language a **variant** can use. 
-- Regex `m.regex(&regex)`
-- Literal `m.literal(&str)`
-- Space `m.skip(&regex)`
-- Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`
-- Choice `m.choice::<Type>()`
-    - With limited variants `m.variants::<Type>(&[vix::<Type>("V1"), vix::<Type>("V2")], &GROUP)`
-    - Handles [left recursion](LEFTREC.md)
-- Message `m.message(span, kind, text)`
-    - kind `Error` or `Fatal`
-
-`Match` is the a set of rules collected on a type. It calls `Matcher` with the atomics in order.
-- `<Type as Match>::variant(m, vix, first)` will apply one variant with `vix` (`v` for variant, `ix` means index)
-- `variant` calls `Matcher` methods internally to parse content.
-- We put [error handling](ERROR.md) in a separate chapter.
-
-Code generation: one `Matcher` call per element
-- `"abc"` → `m.literal("abc")`, `r"abc"` → `m.regex(&regex)`, space → `m.skip(&space)` unless `_`
-- `Type` → `m.choice::<Type>()`, `Type@{V1}` → `m.variants::<Type>(&[vix::<Type>("V1")], &GROUP)`
-- `(exp)?` → `m.repeat(0, 1, …)`, `(exp) sep *` → `m.repeat(0, usize::MAX, …)`
-
-## Assemble Stage
-
-`Assembler` is finalized from `Matcher`.
-- Variant `assembler.variant()`
-- Regex `assembler.text()`
-- Repetition `assembler.many()`
-
-`<Type as Assemble>::assemble(assembler, extra)` builds one variant: it reads the parts in input order, then runs the closures.
-
-Code generation: one read per part
-- `r"abc"` → `assembler.text()`, `Type` → `<Type as Assemble>::assemble(assembler, extra)`
-- `(exp)?` and `(exp) sep *` → `assembler.many()`, then the items
-- `"abc"` and `_` → nothing

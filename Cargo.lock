@@ -71,6 +71,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "regex",
+ "regex-syntax",
  "syn",
 ]
 

@@ -1,7 +1,7 @@
 use crate::syntax::{Apply, Attr, Elem, Grammar, Seq};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
-use syn::Ident;
+use syn::{Ident, Path};
 
 /// How a step handles a part that did not return `Success`.
 #[derive(Clone, Copy)]
@@ -14,7 +14,7 @@ enum Mode {
     Error,
 }
 
-/// Phase 1: the space regex static and `impl Match`.
+/// Phase 1: the space regex static, `impl Match`, and `impl LeftRecursion` from `facts`.
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let space = grammar.setup.space.as_ref().map(|space| {
         let pattern = format!("^(?:{})", space.value());
@@ -24,7 +24,8 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
         }
     });
     let implement = implement(grammar);
-    quote! { #space #implement }
+    let facts = facts(grammar);
+    quote! { #space #implement #facts }
 }
 
 /// The body of `variant` for one case. `#[parse]`: `sequence` with `skip` at both edges. `#[error]`: takes
@@ -103,9 +104,9 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
 }
 
 /// The `Failable` expression of one element: `literal`; `regex` with its own static; `choice` for a bare type;
-/// `variants` for a listed one, with `::peggen::VIx(n)` for this enum's names, `const { vix::<Ty>(…) }` for another
-/// type's, and its own `static` `OnceLock<TGIx>` for the caller obligation of `variants`; `repeat`, or a closure call,
-/// for a group, whose inner sequence keeps `mode` only when it is `Mode::Error`.
+/// `variants` for a listed one, with the list from `listed` and its own `static` `OnceLock<TGIx>` for the caller
+/// obligation of `variants`; `repeat`, or a closure call, for a group, whose inner sequence keeps `mode` only when it
+/// is `Mode::Error`.
 fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     let out = quote!(::peggen::Failable<'peggen>);
     let error = matches!(mode, Mode::Error);
@@ -128,21 +129,10 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
             if names.is_empty() {
                 return quote!(m.choice::<#ty>());
             }
-            let list = names.iter().map(|name: &Ident| {
-                match grammar.cases.iter().position(|entry| entry.title == *name) {
-                    Some(place) if own => {
-                        let place = Literal::u16_unsuffixed(place as u16);
-                        quote!(::peggen::VIx(#place))
-                    }
-                    _ => {
-                        let name = name.to_string();
-                        quote!(const { ::peggen::vix::<#path>(#name) })
-                    }
-                }
-            });
+            let list = listed(grammar, path, names);
             quote!({
                 static PEGGEN_GROUP: ::std::sync::OnceLock<::peggen::TGIx> = ::std::sync::OnceLock::new();
-                m.variants::<#ty>(&[#(#list),*], &PEGGEN_GROUP)
+                m.variants::<#ty>(#list, &PEGGEN_GROUP)
             })
         }
         Elem::Bound(_, group) | Elem::Group(group) => {
@@ -282,4 +272,182 @@ fn left(grammar: &Grammar, seq: &Seq) -> Option<(Vec<usize>, Seq)> {
         list.remove(at);
     }
     Some((heads, rest))
+}
+
+/// `impl LeftRecursion`, each method one `match` over `vix.0`: `first` from `starts`, `empty` from `blank` on what
+/// `left` leaves, `early` from `early`, `calls` from `calls`, `fails` from `split`. Groups go inside `const { … }`, so
+/// they are `'static`.
+fn facts(grammar: &Grammar) -> TokenStream {
+    let title = &grammar.title;
+    let (ig, tg, wc) = grammar.param.split_for_impl();
+    let (mut starting, mut hollow, mut leading, mut calling, mut failing) = (vec![], vec![], vec![], vec![], vec![]);
+    for (case, entry) in grammar.cases.iter().enumerate() {
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs else { continue };
+        let place = Literal::u16_unsuffixed(case as u16);
+        let heads = matches!(entry.attrs, Attr::Parse(_)).then(|| starts(grammar, &body.items)).flatten();
+        if let (Some(heads), Some((_, rest))) = (heads, left(grammar, &body.items)) {
+            let heads = heads.into_iter().map(|head| Literal::u16_unsuffixed(head as u16));
+            starting.push(quote!(#place => ::core::option::Option::Some(const { &[#(::peggen::VIx(#heads)),*] }),));
+            if !rest.front.iter().chain(rest.after.iter().flatten()).all(blank) {
+                hollow.push(quote!(#place => false,));
+            }
+        }
+        let groups = early(grammar, &body.items);
+        if !groups.is_empty() {
+            leading.push(quote!(#place => const { &[#(#groups),*] },));
+        }
+        let groups = calls(grammar, &body.items);
+        if !groups.is_empty() {
+            calling.push(quote!(#place => const { &[#(#groups),*] },));
+        }
+        if split(&body.items) {
+            failing.push(quote!(#place => true,));
+        }
+    }
+    let flag = quote!(::core::primitive::bool);
+    quote! {
+        impl #ig ::peggen::LeftRecursion for #title #tg #wc {
+            fn first(vix: ::peggen::VIx) -> ::core::option::Option<&'static [::peggen::VIx]> {
+                match vix.0 { #(#starting)* _ => ::core::option::Option::None }
+            }
+            fn empty(vix: ::peggen::VIx) -> #flag {
+                match vix.0 { #(#hollow)* _ => true }
+            }
+            fn early(vix: ::peggen::VIx) -> &'static [::peggen::Group] {
+                match vix.0 { #(#leading)* _ => &[] }
+            }
+            fn calls(vix: ::peggen::VIx) -> &'static [::peggen::Group] {
+                match vix.0 { #(#calling)* _ => &[] }
+            }
+            fn fails(vix: ::peggen::VIx) -> #flag {
+                match vix.0 { #(#failing)* _ => false }
+            }
+        }
+    }
+}
+
+/// Like `left`, for a first element that comes before any `%`: the variants it accepts.
+fn starts(grammar: &Grammar, seq: &Seq) -> Option<Vec<usize>> {
+    match seq.front.iter().find(|elem| !matches!(elem, Elem::Glued))? {
+        Elem::Typed(path, names) if path.is_ident(&grammar.title) => Some(if names.is_empty() {
+            (0..grammar.cases.len()).filter(|&case| matches!(grammar.cases[case].attrs, Attr::Parse(_))).collect()
+        } else {
+            names.iter().filter_map(|name| grammar.cases.iter().position(|case| case.title == *name)).collect()
+        }),
+        Elem::Bound(_, group) | Elem::Group(group) if matches!(group.apply, Apply::Plain | Apply::Close(_)) => {
+            starts(grammar, &group.inner)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `elem` can match empty input: an empty literal, a regex whose shortest match is empty, `_`, any call, an
+/// optional group, a `*` fold, or a plain, closure or `+` group whose inner sequence can.
+fn blank(elem: &Elem) -> bool {
+    match elem {
+        Elem::Plain(text) => text.value().is_empty(),
+        Elem::Regex(text, _) => {
+            regex_syntax::parse(&text.value()).map_or(true, |hir| hir.properties().minimum_len() == Some(0))
+        }
+        Elem::Glued | Elem::Typed(..) | Elem::Field(..) => true,
+        Elem::Bound(_, group) | Elem::Group(group) => match &group.apply {
+            Apply::Maybe(_) => true,
+            Apply::Folds(fold) if fold.least == 0 => true,
+            _ => group.inner.front.iter().chain(group.inner.after.iter().flatten()).all(blank),
+        },
+    }
+}
+
+/// `Group::of` for each call `seq` can make before eating input, in order: the calls of each element, up to and
+/// including the first element that cannot match empty input; in a fold whose item can, the delimiter's too.
+fn early(grammar: &Grammar, seq: &Seq) -> Vec<TokenStream> {
+    let mut found = Vec::new();
+    for elem in seq.front.iter().chain(seq.after.iter().flatten()) {
+        match elem {
+            Elem::Bound(_, group) | Elem::Group(group) => {
+                found.extend(early(grammar, &group.inner));
+                let inner = &group.inner;
+                if let Apply::Folds(fold) = &group.apply {
+                    if let Some(delim) = fold.delim.as_deref() {
+                        if inner.front.iter().chain(inner.after.iter().flatten()).all(blank) {
+                            found.extend(early(grammar, &Seq { front: vec![delim.clone()], after: None }));
+                        }
+                    }
+                }
+            }
+            other => found.extend(target(grammar, other)),
+        }
+        if !blank(elem) {
+            break;
+        }
+    }
+    found
+}
+
+/// `Group::of` for every call in `seq`, delimiters included, in order.
+fn calls(grammar: &Grammar, seq: &Seq) -> Vec<TokenStream> {
+    let mut found = Vec::new();
+    for elem in seq.front.iter().chain(seq.after.iter().flatten()) {
+        match elem {
+            Elem::Bound(_, group) | Elem::Group(group) => {
+                found.extend(calls(grammar, &group.inner));
+                if let Apply::Folds(fold) = &group.apply {
+                    if let Some(delim) = fold.delim.as_deref() {
+                        found.extend(calls(grammar, &Seq { front: vec![delim.clone()], after: None }));
+                    }
+                }
+            }
+            other => found.extend(target(grammar, other)),
+        }
+    }
+    found
+}
+
+/// Whether `seq` contains `%`, at its top or inside a group.
+fn split(seq: &Seq) -> bool {
+    seq.after.is_some() || seq.front.iter().any(|elem| match elem {
+        Elem::Bound(_, group) | Elem::Group(group) => {
+            let delim = match &group.apply {
+                Apply::Folds(fold) => fold.delim.as_deref().cloned(),
+                _ => None,
+            };
+            split(&group.inner) || delim.is_some_and(|delim| split(&Seq { front: vec![delim], after: None }))
+        }
+        _ => false,
+    })
+}
+
+/// `Group::of` for one call element: `listed` for a listed type, `<Ty as Match>::PARSE` for a bare type or a field;
+/// `None` for any other element.
+fn target(grammar: &Grammar, elem: &Elem) -> Option<TokenStream> {
+    let (ty, list) = match elem {
+        Elem::Field(_, ty) => (quote!(#ty), quote!(<#ty as ::peggen::Match>::PARSE)),
+        Elem::Typed(path, names) => {
+            let ty = if path.is_ident(&grammar.title) { quote!(Self) } else { quote!(#path) };
+            let list = match names.is_empty() {
+                true => quote!(<#ty as ::peggen::Match>::PARSE),
+                false => listed(grammar, path, names),
+            };
+            (ty, list)
+        }
+        _ => return None,
+    };
+    Some(quote!(::peggen::Group::of::<#ty>(#list)))
+}
+
+/// The list `&[…]` of `names` in `path`'s type: `VIx(n)` for this enum's names, `const { vix::<Ty>(…) }` for another
+/// type's.
+fn listed(grammar: &Grammar, path: &Path, names: &[Ident]) -> TokenStream {
+    let own = path.is_ident(&grammar.title);
+    let list = names.iter().map(|name| match grammar.cases.iter().position(|entry| entry.title == *name) {
+        Some(place) if own => {
+            let place = Literal::u16_unsuffixed(place as u16);
+            quote!(::peggen::VIx(#place))
+        }
+        _ => {
+            let name = name.to_string();
+            quote!(const { ::peggen::vix::<#path>(#name) })
+        }
+    });
+    quote!(&[#(#list),*])
 }
