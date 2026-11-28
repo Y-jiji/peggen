@@ -1,6 +1,6 @@
 [package]
 name    = "peggen-core"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 description = "PEG parsers generated from annotated Rust enums and structs. (runtime)"
 license     = "MIT OR Apache-2.0"
