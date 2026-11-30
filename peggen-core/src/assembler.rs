@@ -1,4 +1,4 @@
-use crate::{Tag, TVIx};
+use crate::{Tag, VIx};
 
 /// Phase 2 state, finalized from a `Matcher` by `Failable::end`: hands out tags from the front.
 pub struct Assembler<'a> {
@@ -12,9 +12,9 @@ impl<'a> Assembler<'a> {
         Assembler { stack, place: 0 }
     }
 
-    /// Takes a `Variant` tag and returns its `TVIx`. Panics on another tag or past the end.
+    /// Takes a `Variant` tag and returns its `VIx`. Panics on another tag or past the end.
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
-    pub fn variant(&mut self) -> TVIx {
+    pub fn variant(&mut self) -> VIx {
         match self.stack.get(self.place) {
             Some(&Tag::Variant(variant)) => {
                 self.place += 1;

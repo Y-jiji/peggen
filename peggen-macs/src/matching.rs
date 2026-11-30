@@ -108,9 +108,9 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
 }
 
 /// The `Failable` expression of one element: `literal`; `regex` with its own static; `choice` for a bare type;
-/// `variants` for a listed one, with the list from `listed`, its `branches` in `const { &… }`, and its own `static`
-/// `OnceLock<TGIx>` for the caller obligation of `variants`; `repeat`, or a closure call, for a group, whose inner
-/// sequence keeps `mode` only when it is `Mode::Error`.
+/// `variants` for a listed one, with the list from `listed`, and its `branches` and `tgix` each in `const { … }` for
+/// the caller obligation of `variants`; `repeat`, or a closure call, for a group, whose inner sequence keeps `mode`
+/// only when it is `Mode::Error`.
 fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     let out = quote!(::peggen::Failable<'peggen>);
     let error = matches!(mode, Mode::Error);
@@ -135,10 +135,11 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
             }
             let list = listed(grammar, path, names);
             let count = Literal::usize_unsuffixed(names.len());
-            quote!({
-                static PEGGEN_GROUP: ::std::sync::OnceLock<::peggen::TGIx> = ::std::sync::OnceLock::new();
-                m.variants::<#ty>(#list, const { &::peggen::branches::<#ty, #count>(#list) }, &PEGGEN_GROUP)
-            })
+            quote!(m.variants::<#ty>(
+                #list,
+                const { &::peggen::branches::<#ty, #count>(#list) },
+                const { <#ty as ::peggen::LeftRecursion>::BARE.with(#list).tgix() },
+            ))
         }
         Elem::Bound(_, group) | Elem::Group(group) => {
             let inner = sequence(grammar, &group.inner, false, error);
@@ -161,10 +162,9 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     }
 }
 
-/// `impl Match`: `VARIANTS`, `PARSE`, `tix` (a `LazyLock` of `TIx::next`), `space`, `errors` (one `match` over the
-/// `#[parse]` cases), and `variant`: one `match` over `vix.0` that calls `MatchVariant<N>::variant` for each case with
-/// `#[parse]` or `#[error]`, and panics for the others.
-/// SADDLER: SHAME(TALLFUNC)
+/// `impl Match`: `VARIANTS`, `PARSE`, `space`, `errors` (one `match` over the `#[parse]` cases), and `variant`: one
+/// `match` over `vix.0` that calls `MatchVariant<N>::variant` for each case with `#[parse]` or `#[error]`, and panics
+/// for the others.
 fn implement(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let name = title.to_string();
@@ -199,11 +199,6 @@ fn implement(grammar: &Grammar) -> TokenStream {
         impl #ig ::peggen::Match for #title #tg #wc {
             const VARIANTS: &'static [&'static str] = &[#(#names),*];
             const PARSE: &'static [::peggen::VIx] = &[#(::peggen::VIx(#every)),*];
-            fn tix() -> ::peggen::TIx {
-                static PEGGEN_TIX: ::std::sync::LazyLock<::peggen::TIx> =
-                    ::std::sync::LazyLock::new(::peggen::TIx::next);
-                *PEGGEN_TIX
-            }
             fn space() -> ::core::option::Option<&'static ::peggen::Regex> {
                 #space
             }

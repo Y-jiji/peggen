@@ -1,13 +1,11 @@
-use crate::{Assembler, Failable, LeftRecursion, Matcher, Regex, TIx, VIx};
+use crate::{Assembler, Failable, LeftRecursion, Matcher, Regex, VIx};
 
 /// Phase 1 of a peggen type: the rules collected on it, which `Matcher` calls; `LeftRecursion` feeds the skip rule.
 pub trait Match: LeftRecursion {
     /// Variant names in declaration order; `vix` finds a name's `VIx` here at compile time.
     const VARIANTS: &'static [&'static str];
-    /// The `#[parse]` variants in declaration order: what a bare `Type` tries, group `GIx::PARSE`.
+    /// The `#[parse]` variants in declaration order: what a bare `Type` tries.
     const PARSE: &'static [VIx];
-    /// This type's `TIx`; takes one from `TIx::next` on the first call.
-    fn tix() -> TIx;
     /// The `#[peggen(space = …)]` regex, if any; loop detection compares positions after the spaces it matches.
     fn space() -> Option<&'static Regex>;
     /// The `#[error]` variants after `#[parse]` variant `vix`, up to the next `#[parse]` one, in order; empty for any
@@ -30,9 +28,8 @@ pub trait MatchVariant<const VIX: u16> {
 /// Phase 2 of a peggen type.
 /// With `extra = T`, `#[peggen]` implements `Assemble<'a, T>`; without it, `Assemble<'a, Ex>` for every `Ex`.
 pub trait Assemble<'a, Ex>: Sized {
-    /// Takes the next `Variant` tag, panics if its `tix` is not this one, then reads the tags of the variant with its
-    /// `vix`, runs the closures in input order, and returns the variant. With `extra` declared, every closure gets
-    /// `&mut *extra` as its last argument.
+    /// Takes the next `Variant` tag, then reads the tags of the variant with its `VIx`, runs the closures in input
+    /// order, and returns the variant. With `extra` declared, every closure gets `&mut *extra` as its last argument.
     /// Caller obligation: the next tag was pushed for one of this type's variants.
     fn assemble(assembler: &mut Assembler<'a>, extra: &mut Ex) -> Self;
 }

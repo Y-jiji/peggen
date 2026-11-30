@@ -3,8 +3,8 @@ use proc_macro2::{Literal, Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{Expr, Fields, Ident, Lifetime};
 
-/// Phase 2: `impl Assemble`, whose `assemble` takes the `Variant` tag through `assembler.variant()`, panics unless its
-/// `TIx` is this one, and runs the `arm` of its `VIx` through one `match` over `vix().0`.
+/// Phase 2: `impl Assemble`, whose `assemble` takes the `Variant` tag's `VIx` through `assembler.variant()` and runs
+/// its `arm` through one `match` over its `.0`.
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let (ig, tg, input, extra) = header(grammar);
     let title = &grammar.title;
@@ -19,10 +19,7 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
             #[allow(unused_variables)]
             fn assemble(assembler: &mut ::peggen::Assembler<#input>, extra: &mut #extra) -> Self {
                 let variant = assembler.variant();
-                if variant.tix() != <Self as ::peggen::Match>::tix() {
-                    ::core::panic!("peggen: {:?} is not a variant of {}", variant, #name);
-                }
-                match variant.vix().0 {
+                match variant.0 {
                     #(#arms)*
                     _ => ::core::panic!("peggen: {:?} is not a variant of {}", variant, #name),
                 }

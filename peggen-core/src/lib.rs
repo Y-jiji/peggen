@@ -7,7 +7,7 @@ mod assembler;
 mod apply;
 mod leftrec;
 
-pub use tag::{Tag, TIx, VIx, GIx, TVIx, TGIx};
+pub use tag::{Tag, VIx, TGIx};
 pub use leftrec::{Branch, GroupStart, LeftRecursion, VariantStart, branches};
 pub use report::{Message, MessageKind};
 pub use matcher::{Matcher, Failable};

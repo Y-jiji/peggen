@@ -1,6 +1,5 @@
 use crate::chain::{self, Chain};
-use crate::{Assembler, Branch, GIx, Match, Message, MessageKind, Regex, Tag, TGIx, TVIx, VIx};
-use std::sync::OnceLock;
+use crate::{Assembler, Branch, Match, Message, MessageKind, Regex, Tag, TGIx, VIx};
 
 /// Phase 1 state. Each method for an element of a flat rule returns `Failable`.
 pub struct Matcher<'a> {
@@ -14,7 +13,7 @@ pub struct Matcher<'a> {
     track: Vec<Call>,
 }
 
-/// One running call of a variant group; 16 bytes.
+/// One running call of a variant group; 24 bytes.
 struct Call {
     /// The type and the ordered variants this call tries.
     group: TGIx,
@@ -129,19 +128,14 @@ impl<'a> Matcher<'a> {
         Failable::Success(m)
     }
 
-    /// A bare `Ty`: one call of `Ty::PARSE` with `Ty::BRANCHES`, as `TGIx::new(Ty::tix(), GIx::PARSE)`.
+    /// A bare `Ty`: one call of `Ty::PARSE` with `Ty::BRANCHES`, as the `tgix` of `Ty::BARE`.
     pub fn choice<Ty: Match>(self) -> Failable<'a> {
-        self.call::<Ty>(TGIx::new(Ty::tix(), GIx::PARSE), Ty::PARSE, Ty::BRANCHES)
+        self.call::<Ty>(const { Ty::BARE.tgix() }, Ty::PARSE, Ty::BRANCHES)
     }
 
-    /// `Ty@{…}`: one call of the variants `list`, in order, with their `kinds`; `group` caches the list's `TGIx` on
-    /// the first call.
-    /// Caller obligation: one `group` per call site, always with the same `Ty` and `list`; `kinds` is
-    /// `branches::<Ty, _>(list)`.
-    pub fn variants<Ty: Match>(
-        self, list: &[VIx], kinds: &[(Branch, Branch)], group: &OnceLock<TGIx>,
-    ) -> Failable<'a> {
-        let group = *group.get_or_init(|| TGIx::of(Ty::tix(), Ty::PARSE, list));
+    /// `Ty@{…}`: one call of the variants `list`, in order, as `group`, with their `kinds`.
+    /// Caller obligation: `group` is `Ty::BARE.with(list).tgix()`, and `kinds` is `branches::<Ty, _>(list)`.
+    pub fn variants<Ty: Match>(self, list: &[VIx], kinds: &[(Branch, Branch)], group: TGIx) -> Failable<'a> {
         self.call::<Ty>(group, list, kinds)
     }
 
@@ -152,16 +146,16 @@ impl<'a> Matcher<'a> {
         self
     }
 
-    /// Pushes `variant`'s tag linked before every tag since `base`, so the variant becomes their parent.
-    fn adopt(mut self, variant: TVIx, base: Snapshot<'a>) -> Self {
-        self.stack.push(Tag::Variant(variant), base.stack);
+    /// Pushes the tag of variant `vix` linked before every tag since `base`, so the variant becomes their parent.
+    fn adopt(mut self, vix: VIx, base: Snapshot<'a>) -> Self {
+        self.stack.push(Tag::Variant(vix), base.stack);
         self
     }
 
     /// One call of `group` over `list`. `Mismatch` at once, marking the running call, if a call of the same group runs
     /// at the same position, both measured after `Ty::space` (loop detection). Otherwise keeps an entry on `track`
     /// through `choose` and `grow` if the entry was marked, both with `kinds`; pops it whatever the state.
-    /// Caller obligation: `group` is `TGIx::of(Ty::tix(), Ty::PARSE, list)`, and `kinds` is `branches::<Ty, _>(list)`.
+    /// Caller obligation: `group` is `Ty::BARE.with(list).tgix()`, and `kinds` is `branches::<Ty, _>(list)`.
     fn call<Ty: Match>(mut self, group: TGIx, list: &[VIx], kinds: &[(Branch, Branch)]) -> Failable<'a> {
         let blank = Ty::space().and_then(|rx| rx.find(self.input))
             .filter(|found| found.start() == 0)
@@ -208,7 +202,7 @@ impl<'a> Matcher<'a> {
             }
             match Ty::variant(m, vix, None) {
                 Failable::Success(m) => {
-                    return (Failable::Success(m.adopt(TVIx::new(Ty::tix(), vix), start)), Some(vix));
+                    return (Failable::Success(m.adopt(vix, start)), Some(vix));
                 }
                 Failable::Mismatch(back) => m = back.rewind(start),
                 Failable::Failure(back) => return (back.rescue::<Ty>(start, vix), None),
@@ -235,7 +229,7 @@ impl<'a> Matcher<'a> {
                 }
                 match Ty::variant(m, vix, Some(seed)) {
                     Failable::Success(next) if next.input.len() < snap.input.len() => {
-                        m = next.adopt(TVIx::new(Ty::tix(), vix), start);
+                        m = next.adopt(vix, start);
                         seed = vix;
                         continue 'round;
                     }
@@ -256,7 +250,7 @@ impl<'a> Matcher<'a> {
         let mut m = self.rewind(start);
         for &fix in Ty::errors(vix) {
             match Ty::variant(m, fix, None) {
-                Failable::Success(m) => return Failable::Success(m.adopt(TVIx::new(Ty::tix(), fix), start)),
+                Failable::Success(m) => return Failable::Success(m.adopt(fix, start)),
                 Failable::Mismatch(back) | Failable::Failure(back) | Failable::Fatal(back) => m = back.rewind(start),
             }
         }

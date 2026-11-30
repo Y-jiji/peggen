@@ -1,4 +1,4 @@
-use crate::VIx;
+use crate::{TGIx, VIx};
 
 /// The most groups `reaches` can see; a group that can lead to more before eating input fails to compile.
 const SEEN_SIZE: usize = 256;
@@ -71,7 +71,12 @@ impl GroupStart {
         GroupStart { items, ..self }
     }
 
-    /// Whether both name the same type and the same list in the same order, which is when `TGIx::of` gives one `TGIx`.
+    /// This group's `TGIx`, from its type's name and its list.
+    pub const fn tgix(self) -> TGIx {
+        TGIx::of(self.title, self.items)
+    }
+
+    /// Whether both name the same type and the same list in the same order.
     const fn same(self, other: GroupStart) -> bool {
         equal(self.items, other.items) && alike(self.title, other.title)
     }

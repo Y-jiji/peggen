@@ -17,7 +17,7 @@ It manages that semantics of the language a **variant** can use.
 - Space `m.skip(&regex)`
 - Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`
 - Choice `m.choice::<Type>()`
-    - With limited variants `m.variants::<Type>(LIST, const { &branches::<Type, 2>(LIST) }, &GROUP)`, `LIST` being `&[vix::<Type>("V1"), vix::<Type>("V2")]`
+    - With limited variants `m.variants::<Type>(LIST, KINDS, TGIX)`, `LIST` being `&[vix::<Type>("V1"), vix::<Type>("V2")]`, `KINDS` being `const { &branches::<Type, 2>(LIST) }`, `TGIX` being `const { Type::BARE.with(LIST).tgix() }`
     - Handles [left recursion](LEFTREC.md)
 - Message `m.message(span, kind, text)`
     - kind `Error` or `Fatal`
@@ -30,7 +30,7 @@ It manages that semantics of the language a **variant** can use.
 
 Code generation: one `Matcher` call per element
 - `"abc"` -> `m.literal("abc")`, `r"abc"` -> `m.regex(&regex)`, space -> `m.skip(&space)` unless `_`
-- `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(LIST, const { &branches::<Type, 1>(LIST) }, &GROUP)` with `LIST` being `&[vix::<Type>("V1")]`
+- `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(LIST, KINDS, TGIX)` with `LIST` being `&[vix::<Type>("V1")]`, `KINDS` and `TGIX` as above
 - `(exp)?` -> `m.repeat(0, 1, ...)`, `(exp) sep *` -> `m.repeat(0, usize::MAX, ...)`
 
 ## Assemble Stage
