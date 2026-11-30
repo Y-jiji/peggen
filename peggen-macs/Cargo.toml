@@ -1,6 +1,6 @@
 [package]
 name = "peggen-macs"
-version = "0.4.2"
+version = "0.5.0"
 edition = "2024"
 description = "PEG parsers generated from annotated Rust enums and structs. (macros)"
 license     = "MIT OR Apache-2.0"
