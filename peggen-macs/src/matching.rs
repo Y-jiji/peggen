@@ -1,3 +1,4 @@
+use crate::automaton;
 use crate::syntax::{Apply, Attr, Elem, Grammar, Seq};
 use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
@@ -15,15 +16,12 @@ enum Mode {
     Error,
 }
 
-/// Phase 1: the space regex static, `impl Match`, one `impl MatchVariant` per variant from `single`, and
-/// `impl LeftRecursion` from `starts`.
+/// Phase 1: the space regex static from `automaton::compile`, `impl Match`, one `impl MatchVariant` per variant from
+/// `single`, and `impl LeftRecursion` from `starts`.
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let space = grammar.setup.space.as_ref().map(|space| {
-        let pattern = format!("^(?:{})", space.value());
-        quote! {
-            static PEGGEN_SPACE: ::std::sync::LazyLock<::peggen::Regex> =
-                ::std::sync::LazyLock::new(|| ::peggen::Regex::new(#pattern).unwrap());
-        }
+        let regex = automaton::compile(space).unwrap_or_else(syn::Error::into_compile_error);
+        quote! { static PEGGEN_SPACE: ::peggen::Regex = #regex; }
     });
     let implement = implement(grammar);
     let singles = (0..grammar.cases.len())
@@ -108,7 +106,8 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     }
 }
 
-/// The `Failable` expression of one element: `literal`; `regex` with its own static; `choice` for a bare type;
+/// The `Failable` expression of one element: `literal`; `regex` with its own static from `automaton::compile`;
+/// `choice` for a bare type;
 /// `variants` for a listed one, with the list from `listed`, and its `branches` and `tgix` each in `const { … }`
 /// spanned at its path, so a list out of declaration order fails to compile there; `repeat`, or a closure call, for a
 /// group, whose inner sequence keeps `mode` only when it is `Mode::Error`.
@@ -120,10 +119,9 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
         Elem::Plain(text) => quote!(m.literal(#text)),
         Elem::Regex(text, number) => {
             let name = format_ident!("PEGGEN_REGEX_{}", number);
-            let pattern = format!("^(?:{})", text.value());
+            let regex = automaton::compile(text).unwrap_or_else(syn::Error::into_compile_error);
             quote!({
-                static #name: ::std::sync::LazyLock<::peggen::Regex> =
-                    ::std::sync::LazyLock::new(|| ::peggen::Regex::new(#pattern).unwrap());
+                static #name: ::peggen::Regex = #regex;
                 m.regex(&#name)
             })
         }
@@ -188,7 +186,7 @@ fn implement(grammar: &Grammar) -> TokenStream {
         Some(quote!(#case => &[#(::peggen::VIx(#fixes)),*],))
     });
     let space = match grammar.setup.space {
-        Some(_) => quote!(::core::option::Option::Some(&*PEGGEN_SPACE)),
+        Some(_) => quote!(::core::option::Option::Some(&PEGGEN_SPACE)),
         None => quote!(::core::option::Option::None),
     };
     let calls = (0..grammar.cases.len()).filter(|&case| !matches!(grammar.cases[case].attrs, Attr::Empty)).map(|case| {

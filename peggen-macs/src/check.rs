@@ -3,9 +3,9 @@ use quote::format_ident;
 use syn::Ident;
 
 /// Turns a bare name that names a field into `Elem::Field`, numbers the regexes, and rejects with a spanned error:
-/// a regex that does not compile; an `@{…}` name that is not a `#[parse]` variant of this enum in a `#[parse]` rule,
-/// or not a `#[parse]` or `#[error]` variant in an `#[error]` rule; a field bound twice or never; `var =` next to an
-/// end-of-rule closure. Left recursion is handled at runtime.
+/// a regex that `automaton::compile` rejects; an `@{…}` name that is not a `#[parse]` variant of this enum in a
+/// `#[parse]` rule, or not a `#[parse]` or `#[error]` variant in an `#[error]` rule; a field bound twice or never;
+/// `var =` next to an end-of-rule closure. Left recursion is handled at runtime.
 pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.type_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
@@ -14,7 +14,7 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
     }
     if let Some(space) = &grammar.setup.space {
-        regex::Regex::new(&format!("^(?:{})", space.value())).map_err(|error| syn::Error::new(space.span(), error))?;
+        crate::automaton::compile(space)?;
     }
     let mut count = 0;
     for case in 0..grammar.cases.len() {
@@ -64,9 +64,9 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
 }
 
 /// Resolves one sequence of case `case`: a bare name that names a field becomes `Elem::Field` with its type,
-/// regexes get their numbers and must compile, `@{…}` names of this enum must be `#[parse]` variants, or also
-/// `#[error]` variants when `case` is an `#[error]` variant. `top` is false inside groups, where `var = (…)` is
-/// rejected.
+/// regexes get their numbers and must pass `automaton::compile`, `@{…}` names of this enum must be `#[parse]`
+/// variants, or also `#[error]` variants when `case` is an `#[error]` variant. `top` is false inside groups, where
+/// `var = (…)` is rejected.
 fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut usize) -> syn::Result<()> {
     for elem in seq.front.iter_mut().chain(seq.after.iter_mut().flatten()) {
         if let (false, Elem::Bound(name, _)) = (top, &*elem) {
@@ -89,8 +89,7 @@ fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut
         }
         match elem {
             Elem::Regex(text, number) => {
-                regex::Regex::new(&format!("^(?:{})", text.value()))
-                    .map_err(|error| syn::Error::new(text.span(), error))?;
+                crate::automaton::compile(text)?;
                 *number = *count;
                 *count += 1;
             }

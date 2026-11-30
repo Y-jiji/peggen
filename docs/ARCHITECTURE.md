@@ -53,9 +53,9 @@ Code generation: one read per part
 
 Peggen's syntax is macro-flavored. 
 
-* `r"abc"` matching a regex (a raw string literal, follow regex grammar; write `r#"..."#` when the regex contains `"`)
+* `r"abc"` matching a regex (a raw string literal, follow regex grammar; write `r#"..."#` when the regex contains `"`); the macro compiles it into a DFA at compile time, so a Unicode word boundary (`\b`, `\B`, `\b{…}`, `\<`, `\>`) fails to compile: write `(?-u:\b)` for an ASCII one
 * without `r`, simple `"abc"` matches plain text
-* no `!` / `&` predicates; exclude keywords inside the regex (e.g. `r"int\b"`) and by variant order
+* no `!` / `&` predicates; exclude keywords inside the regex (e.g. `r"int(?-u:\b)"`) and by variant order
 * whitespace (the `space` regex) is skipped automatically before, between and after the elements of each rule; `_` at one of these spots means no whitespace there
 * `var` parse and store as `var`
     * parse by default expression, follow the peggen expression binded to `var`'s type

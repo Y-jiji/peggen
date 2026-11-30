@@ -52,9 +52,6 @@ dependencies = [
 [[package]]
 name = "peggen-core"
 version = "0.5.0"
-dependencies = [
- "regex",
-]
 
 [[package]]
 name = "peggen-examples"
@@ -70,7 +67,7 @@ version = "0.5.0"
 dependencies = [
  "proc-macro2",
  "quote",
- "regex",
+ "regex-automata",
  "regex-syntax",
  "syn",
 ]
@@ -135,18 +132,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c"
 dependencies = [
  "getrandom",
-]
-
-[[package]]
-name = "regex"
-version = "1.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b91213439dad192326a0d7c6ee3955910425f441d7038e0d6933b0aec5c4517f"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-automata",
- "regex-syntax",
 ]
 
 [[package]]

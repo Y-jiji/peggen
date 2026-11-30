@@ -2,6 +2,7 @@ mod syntax;
 mod check;
 mod matching;
 mod assembling;
+mod automaton;
 
 use proc_macro::TokenStream;
 

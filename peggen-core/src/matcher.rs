@@ -67,12 +67,11 @@ impl<'a> Matcher<'a> {
     }
 
     /// Eats what `rx` matches at the front and pushes `Text`, or `skip`s past the first old `Text` that `ahead`
-    /// gives when it holds the same text. The macro compiles `^(?:…)`, so the search stops at the front. `Mismatch`
-    /// if nothing matches there.
+    /// gives when it holds the same text. `Mismatch` if nothing matches there.
     pub fn regex(mut self, rx: &Regex) -> Failable<'a> {
         match rx.find(self.input) {
-            Some(found) if found.start() == 0 => {
-                let (text, rest) = self.input.split_at(found.end());
+            Some(end) => {
+                let (text, rest) = self.input.split_at(end);
                 if matches!(self.stack.ahead().next(), Some(&Tag::Text(old)) if std::ptr::eq(old, text)) {
                     self.stack.skip();
                 } else {
@@ -88,8 +87,8 @@ impl<'a> Matcher<'a> {
 
     /// Eats the spaces `rx` matches at the front; pushes nothing; never misses.
     pub fn skip(mut self, rx: &Regex) -> Self {
-        if let Some(found) = rx.find(self.input).filter(|found| found.start() == 0) {
-            self.input = &self.input[found.end()..];
+        if let Some(end) = rx.find(self.input) {
+            self.input = &self.input[end..];
         }
         self
     }
@@ -175,9 +174,7 @@ impl<'a> Matcher<'a> {
             self.input = &self.input[span.len()..];
             return Failable::Success(self);
         }
-        let blank = Ty::space().and_then(|rx| rx.find(self.input))
-            .filter(|found| found.start() == 0)
-            .map_or(0, |found| found.end());
+        let blank = Ty::space().and_then(|rx| rx.find(self.input)).unwrap_or(0);
         let place = self.input.len() - blank;
         let looping = self.track.iter_mut().rev()
             .take_while(|call| call.place == place)
