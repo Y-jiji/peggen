@@ -1,6 +1,6 @@
 # Left Recursion
 
-We call `Type@{V1, V2, V3}` a **variant group**. 
+We call `Type@{V1, V2, V3}` a **variant group**. It lists its variants in the order `Type` declares them, each once.
 - Its number `tgix` is one hash of `Type`'s name and its list, computed at compile time: equal lists of one `Type` get one `tgix`, wherever they are written.
 
 Inside `Matcher`, we use a `track` field to track every `tgix` in from function call. Before we push a new `tgix`, we examine whether there exists the same `tgix` on `track` with the same progress. If so, we treat it as a mismatch and try the next branch. 

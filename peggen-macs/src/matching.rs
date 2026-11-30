@@ -1,6 +1,7 @@
 use crate::syntax::{Apply, Attr, Elem, Grammar, Seq};
 use proc_macro2::{Literal, TokenStream};
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, quote_spanned};
+use syn::spanned::Spanned;
 use syn::{Ident, Path};
 
 /// How a step handles a part that did not return `Success`.
@@ -108,9 +109,9 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
 }
 
 /// The `Failable` expression of one element: `literal`; `regex` with its own static; `choice` for a bare type;
-/// `variants` for a listed one, with the list from `listed`, and its `branches` and `tgix` each in `const { … }` for
-/// the caller obligation of `variants`; `repeat`, or a closure call, for a group, whose inner sequence keeps `mode`
-/// only when it is `Mode::Error`.
+/// `variants` for a listed one, with the list from `listed`, and its `branches` and `tgix` each in `const { … }`
+/// spanned at its path, so a list out of declaration order fails to compile there; `repeat`, or a closure call, for a
+/// group, whose inner sequence keeps `mode` only when it is `Mode::Error`.
 fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     let out = quote!(::peggen::Failable<'peggen>);
     let error = matches!(mode, Mode::Error);
@@ -135,11 +136,10 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
             }
             let list = listed(grammar, path, names);
             let count = Literal::usize_unsuffixed(names.len());
-            quote!(m.variants::<#ty>(
-                #list,
-                const { &::peggen::branches::<#ty, #count>(#list) },
-                const { <#ty as ::peggen::LeftRecursion>::BARE.with(#list).tgix() },
-            ))
+            let span = path.span();
+            let kinds = quote_spanned!(span=> const { &::peggen::branches::<#ty, #count>(#list) });
+            let group = quote_spanned!(span=> const { <#ty as ::peggen::LeftRecursion>::BARE.with(#list).tgix() });
+            quote!(m.variants::<#ty>(#list, #kinds, #group))
         }
         Elem::Bound(_, group) | Elem::Group(group) => {
             let inner = sequence(grammar, &group.inner, false, error);
@@ -395,14 +395,14 @@ fn target(grammar: &Grammar, elem: &Elem) -> Option<TokenStream> {
                 }
                 false => listed(grammar, path, names),
             };
-            Some(quote!(::peggen::GroupStart::new(
+            Some(quote_spanned!(path.span()=> ::peggen::GroupStart::new(
                 ::core::concat!(::core::module_path!(), "::", #name), &PEGGEN_STARTS, #list,
             )))
         }
         Elem::Typed(path, names) if names.is_empty() => Some(quote!(<#path as ::peggen::LeftRecursion>::BARE)),
         Elem::Typed(path, names) => {
             let list = listed(grammar, path, names);
-            Some(quote!(<#path as ::peggen::LeftRecursion>::BARE.with(#list)))
+            Some(quote_spanned!(path.span()=> <#path as ::peggen::LeftRecursion>::BARE.with(#list)))
         }
         _ => None,
     }

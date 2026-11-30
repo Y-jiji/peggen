@@ -68,7 +68,7 @@ Peggen's syntax is macro-flavored.
     * parts not bound with `var =` go to this closure
     * recursive fields are boxed explicitly, in a group closure (`; Box::new`) or in this closure
 * an expression can be a type directly; a bare `Type` tries every variant in declaration order
-* `Type@{V1, V2, ...}` parse `Type` using only the rules of variants `V1, V2, ...`, tried in the listed order
+* `Type@{V1, V2, ...}` parse `Type` using only the rules of variants `V1, V2, ...`, listed in the order `Type` declares them, each once; a list out of that order fails to compile
 * `prefix % rest` if `prefix` matches, `rest` must match, otherwise the input is wrong (an error, not a backtrack); `%` splits the sequence it appears in
 * `_` turns off the automatic space skip at that point: no whitespace is allowed there
 

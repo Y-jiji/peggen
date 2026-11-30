@@ -61,13 +61,23 @@ impl VariantStart {
 }
 
 impl GroupStart {
-    /// The start of group `items` of the type `title`, whose variants' starts `table` holds by `VIx`.
+    /// The start of group `items` of the type `title`, whose variants' starts `table` holds by `VIx`. Panics, failing
+    /// to compile, unless `items` follows declaration order without repeats.
     pub const fn new(title: &'static str, table: &'static [VariantStart], items: &'static [VIx]) -> GroupStart {
+        assert!(
+            ordered(items),
+            "peggen: a variant group `Type@{{…}}` must list its variants in the order `Type` declares them, each once",
+        );
         GroupStart { title, table: table as *const [VariantStart], items }
     }
 
-    /// The start of group `items` of the same type.
+    /// The start of group `items` of the same type. Panics, failing to compile, unless `items` follows declaration
+    /// order without repeats.
     pub const fn with(self, items: &'static [VIx]) -> GroupStart {
+        assert!(
+            ordered(items),
+            "peggen: a variant group `Type@{{…}}` must list its variants in the order `Type` declares them, each once",
+        );
         GroupStart { items, ..self }
     }
 
@@ -186,6 +196,18 @@ const fn reaches(from: &[GroupStart], goal: GroupStart) -> bool {
         calls = seen[node].variant(seen[node].items[item]).early;
         item += 1;
     }
+}
+
+/// Whether each `VIx` of `list` is greater than the one before it: declaration order without repeats.
+const fn ordered(list: &[VIx]) -> bool {
+    let mut place = 1;
+    while place < list.len() {
+        if list[place - 1].0 >= list[place].0 {
+            return false;
+        }
+        place += 1;
+    }
+    true
 }
 
 /// Byte equality usable in const evaluation.
