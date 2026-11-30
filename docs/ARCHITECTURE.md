@@ -4,12 +4,14 @@ We implement parsing in two stages:
 - **Match** Parse text into Polish prefix notation
     - Nothing smarter than DFS
     - Sometimes we prune
-    - We do not memorize
+    - We do not memorize across calls; inside one call, a later attempt keeps the tags an earlier attempt matched from the same place
 - **Assemble** Parse prefix notation into AST
 
 ## Match Stage
 
 `Matcher` tracks the current progress of match stage. 
+
+A rewind keeps the tags it goes back over as old ones. A call keeps an old tag when a call of the same group, which recorded no message, matched it from the same place; a regex keeps an old `Text` with the same text. Any push, and the end of every call, drops the old tags.
 
 It manages that semantics of the language a **variant** can use. 
 - Regex `m.regex(&regex)`

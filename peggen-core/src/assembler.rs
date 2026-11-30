@@ -16,9 +16,9 @@ impl<'a> Assembler<'a> {
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
     pub fn variant(&mut self) -> VIx {
         match self.stack.get(self.place) {
-            Some(&Tag::Variant(variant)) => {
+            Some(&Tag::Variant(vix, ..)) => {
                 self.place += 1;
-                variant
+                vix
             }
             other => panic!("peggen: expected a variant tag at {}, found {:?}", self.place, other),
         }

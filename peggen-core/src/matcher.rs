@@ -66,14 +66,19 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// Eats what `rx` matches at the front and pushes `Text`. The macro compiles `^(?:…)`, so the search stops at the
-    /// front. `Mismatch` if nothing matches there.
+    /// Eats what `rx` matches at the front and pushes `Text`, or `skip`s past the first old `Text` that `ahead`
+    /// gives when it holds the same text. The macro compiles `^(?:…)`, so the search stops at the front. `Mismatch`
+    /// if nothing matches there.
     pub fn regex(mut self, rx: &Regex) -> Failable<'a> {
         match rx.find(self.input) {
             Some(found) if found.start() == 0 => {
                 let (text, rest) = self.input.split_at(found.end());
-                let now = self.stack.snapshot();
-                self.stack.push(Tag::Text(text), now);
+                if matches!(self.stack.ahead().next(), Some(&Tag::Text(old)) if std::ptr::eq(old, text)) {
+                    self.stack.skip();
+                } else {
+                    let now = self.stack.snapshot();
+                    self.stack.push(Tag::Text(text), now);
+                }
                 self.input = rest;
                 Failable::Success(self)
             }
@@ -146,17 +151,30 @@ impl<'a> Matcher<'a> {
         self
     }
 
-    /// Pushes the tag of variant `vix` linked before every tag since `base`, so the variant becomes their parent.
+    /// Pushes the tag of variant `vix` linked before every tag since `base`, so the variant becomes their parent. The
+    /// tag holds the running call's `TGIx`, the text since `base`, and whether no message was recorded since `base`.
+    /// Caller obligation: `base` is where the running call started.
     fn adopt(mut self, vix: VIx, base: Snapshot<'a>) -> Self {
-        self.stack.push(Tag::Variant(vix), base.stack);
+        let group = self.track.last().expect("peggen: `adopt` runs inside `call`").group;
+        let span = &base.input[..base.input.len() - self.input.len()];
+        let quiet = self.error.len() == base.error;
+        self.stack.push(Tag::Variant(vix, group, span, quiet), base.stack);
         self
     }
 
-    /// One call of `group` over `list`. `Mismatch` at once, marking the running call, if a call of the same group runs
-    /// at the same position, both measured after `Ty::space` (loop detection). Otherwise keeps an entry on `track`
-    /// through `choose` and `grow` if the entry was marked, both with `kinds`; pops it whatever the state.
-    /// Caller obligation: `group` is `Ty::BARE.with(list).tgix()`, and `kinds` is `branches::<Ty, _>(list)`.
+    /// One call of `group`: `skip`s past the first old tag `ahead` gives when a quiet call of `group` matched it from
+    /// here. Else loop detection, `Mismatch` and a mark when `group` runs at this place after `Ty::space`; or
+    /// `choose`, and `grow` if marked, with `kinds`, on a `track` entry. `settle`s at the end.
+    /// Caller obligation: `group` is `Ty::BARE.with(list).tgix()`; `kinds` is `branches::<Ty, _>(list)`.
     fn call<Ty: Match>(mut self, group: TGIx, list: &[VIx], kinds: &[(Branch, Branch)]) -> Failable<'a> {
+        if let Some(&Tag::Variant(_, old, span, true)) = self.stack.ahead().next()
+            && old == group
+            && span.as_ptr() == self.input.as_ptr()
+        {
+            self.stack.skip();
+            self.input = &self.input[span.len()..];
+            return Failable::Success(self);
+        }
         let blank = Ty::space().and_then(|rx| rx.find(self.input))
             .filter(|found| found.start() == 0)
             .map_or(0, |found| found.end());
@@ -178,6 +196,7 @@ impl<'a> Matcher<'a> {
             (done, _) => done,
         };
         done.amend(|mut m| {
+            m.stack.settle();
             m.track.pop();
             m
         })
@@ -262,7 +281,8 @@ impl<'a> Matcher<'a> {
         Snapshot { stack: self.stack.snapshot(), error: self.error.len(), input: self.input }
     }
 
-    /// Rewinds stack, messages and input to `snap`. Panics if `snap` holds more tags or messages than the matcher.
+    /// Rewinds stack, messages and input to `snap`; the tags since `snap` stay as old ones for `ahead`. Panics if
+    /// `snap` holds more tags or messages than the matcher.
     /// Caller obligation: `snap` was taken from this matcher by a method that is still running.
     fn rewind(mut self, snap: Snapshot<'a>) -> Self {
         assert!(

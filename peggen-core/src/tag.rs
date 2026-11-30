@@ -3,9 +3,10 @@
 pub enum Tag<'a> {
     /// A regex match: the matched slice.
     Text(&'a str),
-    /// One variant's match: its `VIx`; the tag's place in the reading order gives its type. Read before its inner
-    /// tags, pushed after them.
-    Variant(VIx),
+    /// One variant's match: its `VIx`, the `TGIx` of the call it belongs to, the text that call matched up to here,
+    /// and whether that call recorded no message up to here. Its place in the reading order gives its type. Read
+    /// before its inner tags, pushed after them.
+    Variant(VIx, TGIx, &'a str, bool),
     /// One `repeat`: how many items matched. Read before the items, pushed after them.
     Many(usize),
 }
