@@ -15,7 +15,7 @@ enum Mode {
 }
 
 /// Phase 1: the space regex static, `impl Match`, one `impl MatchVariant` per variant from `single`, and
-/// `impl LeftRecursion` from `facts`.
+/// `impl LeftRecursion` from `starts`.
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let space = grammar.setup.space.as_ref().map(|space| {
         let pattern = format!("^(?:{})", space.value());
@@ -28,8 +28,8 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
     let singles = (0..grammar.cases.len())
         .filter(|&case| !matches!(grammar.cases[case].attrs, Attr::Empty))
         .map(|case| single(grammar, case));
-    let facts = facts(grammar);
-    quote! { #space #implement #(#singles)* #facts }
+    let starts = starts(grammar);
+    quote! { #space #implement #(#singles)* #starts }
 }
 
 /// The body of `variant` for one case. `#[parse]`: `sequence` with `skip` at both edges. `#[error]`: takes
@@ -108,9 +108,9 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
 }
 
 /// The `Failable` expression of one element: `literal`; `regex` with its own static; `choice` for a bare type;
-/// `variants` for a listed one, with the list from `listed` and its own `static` `OnceLock<TGIx>` for the caller
-/// obligation of `variants`; `repeat`, or a closure call, for a group, whose inner sequence keeps `mode` only when it
-/// is `Mode::Error`.
+/// `variants` for a listed one, with the list from `listed`, its `branches` in `const { &… }`, and its own `static`
+/// `OnceLock<TGIx>` for the caller obligation of `variants`; `repeat`, or a closure call, for a group, whose inner
+/// sequence keeps `mode` only when it is `Mode::Error`.
 fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     let out = quote!(::peggen::Failable<'peggen>);
     let error = matches!(mode, Mode::Error);
@@ -134,9 +134,10 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
                 return quote!(m.choice::<#ty>());
             }
             let list = listed(grammar, path, names);
+            let count = Literal::usize_unsuffixed(names.len());
             quote!({
                 static PEGGEN_GROUP: ::std::sync::OnceLock<::peggen::TGIx> = ::std::sync::OnceLock::new();
-                m.variants::<#ty>(#list, &PEGGEN_GROUP)
+                m.variants::<#ty>(#list, const { &::peggen::branches::<#ty, #count>(#list) }, &PEGGEN_GROUP)
             })
         }
         Elem::Bound(_, group) | Elem::Group(group) => {
@@ -296,39 +297,45 @@ fn left(grammar: &Grammar, seq: &Seq) -> Option<(Vec<usize>, Seq)> {
     Some((heads, rest))
 }
 
-/// `impl LeftRecursion`, each method one `match` over `vix.0`: `first` from what `left` accepts, `empty` from `blank`
-/// on what `left` leaves, `early` from `early`. Groups go inside `const { … }`, so they are `'static`.
-fn facts(grammar: &Grammar) -> TokenStream {
+/// `impl LeftRecursion`: `BARE` over a `static` `PEGGEN_STARTS` with one `VariantStart` per case, `first` from what
+/// `left` accepts, `empty` from `blank` on what `left` leaves, `early` from `early`; `BRANCHES` from `branches`.
+fn starts(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
+    let name = title.to_string();
     let (ig, tg, wc) = grammar.param.split_for_impl();
-    let (mut starting, mut hollow, mut leading) = (vec![], vec![], vec![]);
-    for (case, entry) in grammar.cases.iter().enumerate() {
-        let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs else { continue };
-        let place = Literal::u16_unsuffixed(case as u16);
+    let parse: Vec<Literal> = (0..grammar.cases.len())
+        .filter(|&case| matches!(grammar.cases[case].attrs, Attr::Parse(_)))
+        .map(|case| Literal::u16_unsuffixed(case as u16))
+        .collect();
+    let (count, total) = (Literal::usize_unsuffixed(grammar.cases.len()), Literal::usize_unsuffixed(parse.len()));
+    let cases = grammar.cases.iter().map(|entry| {
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs else {
+            return quote!(::peggen::VariantStart::new(::core::option::Option::None, true, &[]));
+        };
         let found = matches!(entry.attrs, Attr::Parse(_)).then(|| left(grammar, &body.items)).flatten();
-        if let Some((heads, rest)) = found.filter(|(heads, _)| !heads.is_empty()) {
-            let heads = heads.into_iter().map(|head| Literal::u16_unsuffixed(head as u16));
-            starting.push(quote!(#place => ::core::option::Option::Some(const { &[#(::peggen::VIx(#heads)),*] }),));
-            if !rest.front.iter().chain(rest.after.iter().flatten()).all(blank) {
-                hollow.push(quote!(#place => false,));
+        let (first, empty) = match found.filter(|(heads, _)| !heads.is_empty()) {
+            Some((heads, rest)) => {
+                let heads = heads.into_iter().map(|head| Literal::u16_unsuffixed(head as u16));
+                let empty = rest.front.iter().chain(rest.after.iter().flatten()).all(blank);
+                (quote!(::core::option::Option::Some(&[#(::peggen::VIx(#heads)),*])), empty)
             }
-        }
+            None => (quote!(::core::option::Option::None), true),
+        };
         let groups = early(grammar, &body.items);
-        if !groups.is_empty() {
-            leading.push(quote!(#place => const { &[#(#groups),*] },));
-        }
-    }
+        quote!(::peggen::VariantStart::new(#first, #empty, &[#(#groups),*]))
+    });
     quote! {
         impl #ig ::peggen::LeftRecursion for #title #tg #wc {
-            fn first(vix: ::peggen::VIx) -> ::core::option::Option<&'static [::peggen::VIx]> {
-                match vix.0 { #(#starting)* _ => ::core::option::Option::None }
-            }
-            fn empty(vix: ::peggen::VIx) -> ::core::primitive::bool {
-                match vix.0 { #(#hollow)* _ => true }
-            }
-            fn early(vix: ::peggen::VIx) -> &'static [::peggen::Group] {
-                match vix.0 { #(#leading)* _ => &[] }
-            }
+            const BARE: ::peggen::GroupStart = {
+                static PEGGEN_STARTS: [::peggen::VariantStart; #count] = [#(#cases),*];
+                ::peggen::GroupStart::new(
+                    ::core::concat!(::core::module_path!(), "::", #name),
+                    &PEGGEN_STARTS,
+                    &[#(::peggen::VIx(#parse)),*],
+                )
+            };
+            const BRANCHES: &'static [(::peggen::Branch, ::peggen::Branch)] =
+                &::peggen::branches::<Self, #total>(<Self as ::peggen::Match>::PARSE);
         }
     }
 }
@@ -350,7 +357,7 @@ fn blank(elem: &Elem) -> bool {
     }
 }
 
-/// `Group::of` for each call `seq` can make before eating input, in order: the calls of each element, up to and
+/// The `GroupStart` of each call `seq` can make before eating input, in order: the calls of each element, up to and
 /// including the first element that cannot match empty input; in a fold whose item can, the delimiter's too.
 fn early(grammar: &Grammar, seq: &Seq) -> Vec<TokenStream> {
     let mut found = Vec::new();
@@ -376,22 +383,34 @@ fn early(grammar: &Grammar, seq: &Seq) -> Vec<TokenStream> {
     found
 }
 
-/// `Group::of` for one call element: `listed` for a listed type, `<Ty as Match>::PARSE` for a bare type or a field;
+/// The `GroupStart` of one call element, inside `PEGGEN_STARTS`: this enum by `GroupStart::new` over
+/// `&PEGGEN_STARTS`, as `Self` cannot be named there; another type by its `BARE`, or `BARE.with` for a listed one;
 /// `None` for any other element.
 fn target(grammar: &Grammar, elem: &Elem) -> Option<TokenStream> {
-    let (ty, list) = match elem {
-        Elem::Field(_, ty) => (quote!(#ty), quote!(<#ty as ::peggen::Match>::PARSE)),
-        Elem::Typed(path, names) => {
-            let ty = if path.is_ident(&grammar.title) { quote!(Self) } else { quote!(#path) };
+    match elem {
+        Elem::Field(_, ty) => Some(quote!(<#ty as ::peggen::LeftRecursion>::BARE)),
+        Elem::Typed(path, names) if path.is_ident(&grammar.title) => {
+            let name = grammar.title.to_string();
             let list = match names.is_empty() {
-                true => quote!(<#ty as ::peggen::Match>::PARSE),
+                true => {
+                    let parse = (0..grammar.cases.len())
+                        .filter(|&case| matches!(grammar.cases[case].attrs, Attr::Parse(_)))
+                        .map(|case| Literal::u16_unsuffixed(case as u16));
+                    quote!(&[#(::peggen::VIx(#parse)),*])
+                }
                 false => listed(grammar, path, names),
             };
-            (ty, list)
+            Some(quote!(::peggen::GroupStart::new(
+                ::core::concat!(::core::module_path!(), "::", #name), &PEGGEN_STARTS, #list,
+            )))
         }
-        _ => return None,
-    };
-    Some(quote!(::peggen::Group::of::<#ty>(#list)))
+        Elem::Typed(path, names) if names.is_empty() => Some(quote!(<#path as ::peggen::LeftRecursion>::BARE)),
+        Elem::Typed(path, names) => {
+            let list = listed(grammar, path, names);
+            Some(quote!(<#path as ::peggen::LeftRecursion>::BARE.with(#list)))
+        }
+        _ => None,
+    }
 }
 
 /// The list `&[…]` of `names` in `path`'s type: `VIx(n)` for this enum's names, `const { vix::<Ty>(…) }` for another

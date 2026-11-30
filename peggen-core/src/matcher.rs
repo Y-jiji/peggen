@@ -1,6 +1,5 @@
 use crate::chain::{self, Chain};
-use crate::leftrec::{self, Branch};
-use crate::{Assembler, GIx, Match, Message, MessageKind, Regex, Tag, TGIx, TVIx, VIx};
+use crate::{Assembler, Branch, GIx, Match, Message, MessageKind, Regex, Tag, TGIx, TVIx, VIx};
 use std::sync::OnceLock;
 
 /// Phase 1 state. Each method for an element of a flat rule returns `Failable`.
@@ -130,16 +129,20 @@ impl<'a> Matcher<'a> {
         Failable::Success(m)
     }
 
-    /// A bare `Ty`: one call of `Ty::PARSE`, as `TGIx::new(Ty::tix(), GIx::PARSE)`.
+    /// A bare `Ty`: one call of `Ty::PARSE` with `Ty::BRANCHES`, as `TGIx::new(Ty::tix(), GIx::PARSE)`.
     pub fn choice<Ty: Match>(self) -> Failable<'a> {
-        self.call::<Ty>(TGIx::new(Ty::tix(), GIx::PARSE), Ty::PARSE)
+        self.call::<Ty>(TGIx::new(Ty::tix(), GIx::PARSE), Ty::PARSE, Ty::BRANCHES)
     }
 
-    /// `Ty@{…}`: one call of the variants `list`, in order; `group` caches the list's `TGIx` on the first call.
-    /// Caller obligation: one `group` per call site, always with the same `Ty` and `list`.
-    pub fn variants<Ty: Match>(self, list: &[VIx], group: &OnceLock<TGIx>) -> Failable<'a> {
+    /// `Ty@{…}`: one call of the variants `list`, in order, with their `kinds`; `group` caches the list's `TGIx` on
+    /// the first call.
+    /// Caller obligation: one `group` per call site, always with the same `Ty` and `list`; `kinds` is
+    /// `branches::<Ty, _>(list)`.
+    pub fn variants<Ty: Match>(
+        self, list: &[VIx], kinds: &[(Branch, Branch)], group: &OnceLock<TGIx>,
+    ) -> Failable<'a> {
         let group = *group.get_or_init(|| TGIx::of(Ty::tix(), Ty::PARSE, list));
-        self.call::<Ty>(group, list)
+        self.call::<Ty>(group, list, kinds)
     }
 
     /// Records a message of `kind` over `span`.
@@ -157,10 +160,9 @@ impl<'a> Matcher<'a> {
 
     /// One call of `group` over `list`. `Mismatch` at once, marking the running call, if a call of the same group runs
     /// at the same position, both measured after `Ty::space` (loop detection). Otherwise keeps an entry on `track`
-    /// through `choose` with the group's `leftrec::branch`, and `grow` if the entry was marked; pops it whatever the
-    /// state.
-    /// Caller obligation: `group` is `TGIx::of(Ty::tix(), Ty::PARSE, list)`, for `leftrec::branch`.
-    fn call<Ty: Match>(mut self, group: TGIx, list: &[VIx]) -> Failable<'a> {
+    /// through `choose` and `grow` if the entry was marked, both with `kinds`; pops it whatever the state.
+    /// Caller obligation: `group` is `TGIx::of(Ty::tix(), Ty::PARSE, list)`, and `kinds` is `branches::<Ty, _>(list)`.
+    fn call<Ty: Match>(mut self, group: TGIx, list: &[VIx], kinds: &[(Branch, Branch)]) -> Failable<'a> {
         let blank = Ty::space().and_then(|rx| rx.find(self.input))
             .filter(|found| found.start() == 0)
             .map_or(0, |found| found.end());
@@ -175,10 +177,9 @@ impl<'a> Matcher<'a> {
         }
         self.track.push(Call { group, place, found: false });
         let start = self.snapshot();
-        let kinds = leftrec::branch::<Ty>(group, list);
         let done = match self.choose::<Ty>(start, list, kinds) {
             (Failable::Success(m), Some(seed)) if m.track.last().is_some_and(|call| call.found) => {
-                m.grow::<Ty>(start, list, seed)
+                m.grow::<Ty>(start, list, kinds, seed)
             }
             (done, _) => done,
         };
@@ -189,12 +190,14 @@ impl<'a> Matcher<'a> {
     }
 
     /// Tries `Ty::variant(…, None)` for `list` in order from `start`, rewinding after each `Mismatch`; passes over a
-    /// variant whose branch in `kinds` is `Skips`, and marks the running call at one that is `Marks`. The first
+    /// variant whose first branch in `kinds` is `Skips`, and marks the running call at one that is `Marks`. The first
     /// `Success` becomes the parent of its match and the seed; a `Failure` goes to `rescue` with no seed; `Fatal`
     /// passes on. `Mismatch` if none matches.
-    fn choose<Ty: Match>(self, start: Snapshot<'a>, list: &[VIx], kinds: &[Branch]) -> (Failable<'a>, Option<VIx>) {
+    fn choose<Ty: Match>(
+        self, start: Snapshot<'a>, list: &[VIx], kinds: &[(Branch, Branch)],
+    ) -> (Failable<'a>, Option<VIx>) {
         let mut m = self;
-        for (&vix, &kind) in list.iter().zip(kinds) {
+        for (&vix, &(kind, _)) in list.iter().zip(kinds) {
             match kind {
                 Branch::Tries => {}
                 Branch::Skips => continue,
@@ -215,15 +218,21 @@ impl<'a> Matcher<'a> {
         (Failable::Mismatch(m), None)
     }
 
-    /// Grows the match since `start` from variant `seed`: each round tries `Ty::variant(…, Some(seed))` for `list` in
-    /// order, and the first that matches and eats input becomes the parent of everything since `start` and the next
-    /// seed. Stops at a round with no such variant; a `Failure` goes to `rescue`; `Fatal` passes on.
-    fn grow<Ty: Match>(self, start: Snapshot<'a>, list: &[VIx], seed: VIx) -> Failable<'a> {
+    /// Grows the match since `start` from variant `seed`: each round tries `Ty::variant(…, Some(seed))` for each
+    /// variant of `list` whose seeded branch in `kinds` is `Tries`, in order, and the first that matches and eats
+    /// input becomes the parent of everything since `start` and the next seed. Stops at a round with no such variant;
+    /// a `Failure` goes to `rescue`; `Fatal` passes on.
+    fn grow<Ty: Match>(
+        self, start: Snapshot<'a>, list: &[VIx], kinds: &[(Branch, Branch)], seed: VIx,
+    ) -> Failable<'a> {
         let mut m = self;
         let mut seed = seed;
         'round: loop {
             let snap = m.snapshot();
-            for &vix in list {
+            for (&vix, &(_, kind)) in list.iter().zip(kinds) {
+                if kind == Branch::Skips {
+                    continue;
+                }
                 match Ty::variant(m, vix, Some(seed)) {
                     Failable::Success(next) if next.input.len() < snap.input.len() => {
                         m = next.adopt(TVIx::new(Ty::tix(), vix), start);

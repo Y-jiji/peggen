@@ -17,7 +17,7 @@ It manages that semantics of the language a **variant** can use.
 - Space `m.skip(&regex)`
 - Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`
 - Choice `m.choice::<Type>()`
-    - With limited variants `m.variants::<Type>(&[vix::<Type>("V1"), vix::<Type>("V2")], &GROUP)`
+    - With limited variants `m.variants::<Type>(LIST, const { &branches::<Type, 2>(LIST) }, &GROUP)`, `LIST` being `&[vix::<Type>("V1"), vix::<Type>("V2")]`
     - Handles [left recursion](LEFTREC.md)
 - Message `m.message(span, kind, text)`
     - kind `Error` or `Fatal`
@@ -25,12 +25,12 @@ It manages that semantics of the language a **variant** can use.
 `Match` is the a set of rules collected on a type. It calls `Matcher` with the atomics in order.
 - `<Type as Match>::variant(m, vix, first)` will apply one variant with `vix` (`v` for variant, `ix` means index), through `<Type as MatchVariant<VIX>>::variant(m, first)`, one function per variant
 - `variant` calls `Matcher` methods internally to parse content.
-- `Match` requires `LeftRecursion`, whose `first`, `empty` and `early` describe each variant to the [skip rule](LEFTREC.md#optimization).
+- `Match` requires `LeftRecursion`: `BARE` is the `GroupStart` of a bare call, and `BRANCHES` are its branches for the [skip rule](LEFTREC.md#optimization).
 - We put [error handling](ERROR.md) in a separate chapter.
 
 Code generation: one `Matcher` call per element
 - `"abc"` -> `m.literal("abc")`, `r"abc"` -> `m.regex(&regex)`, space -> `m.skip(&space)` unless `_`
-- `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(&[vix::<Type>("V1")], &GROUP)`
+- `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(LIST, const { &branches::<Type, 1>(LIST) }, &GROUP)` with `LIST` being `&[vix::<Type>("V1")]`
 - `(exp)?` -> `m.repeat(0, 1, ...)`, `(exp) sep *` -> `m.repeat(0, usize::MAX, ...)`
 
 ## Assemble Stage

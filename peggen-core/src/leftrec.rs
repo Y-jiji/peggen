@@ -1,38 +1,50 @@
-use crate::{Match, TGIx, TIx, VIx};
-use std::sync::RwLock;
+use crate::VIx;
 
-/// What the skip rule in LEFTREC.md reads about each variant of a peggen type; `#[peggen]` implements it next to
+/// The most groups `reaches` can see; a group that can lead to more before eating input fails to compile.
+const SEEN_SIZE: usize = 256;
+
+/// What the skip rule in LEFTREC.md reads about a peggen type, as constants; `#[peggen]` implements it next to
 /// `Match`, which requires it.
 pub trait LeftRecursion {
-    /// When `vix` is a `#[parse]` variant whose first element calls a group of this type, directly or inside a plain
-    /// or closure group: that group's list, the seeds `variant(…, Some(seed))` accepts. Else `None`.
-    fn first(vix: VIx) -> Option<&'static [VIx]>;
-    /// Whether variant `vix` without its first element can match empty input, a call of any group counting as able
-    /// to; `true` when `first(vix)` is `None`.
-    fn empty(vix: VIx) -> bool;
-    /// The groups variant `vix` can call before eating input, in order, a call of any group counting as able to match
-    /// empty input; when `first(vix)` is `Some`, that call comes first.
-    fn early(vix: VIx) -> &'static [Group];
+    /// The start of a bare call's group, over `Match::PARSE`; `#[peggen]` emits its variants' starts as a `static` in
+    /// this const.
+    const BARE: GroupStart;
+    /// `branches` of `BARE`.
+    const BRANCHES: &'static [(Branch, Branch)];
 }
 
-/// A variant group as the skip rule sees it: its type's facts as function pointers, and the list it tries.
+/// What one variant does before it eats input.
+pub struct VariantStart {
+    /// When the variant is `#[parse]` and its first element calls a group of its type, directly or inside a plain or
+    /// closure group: that group's list, the seeds `variant(…, Some(seed))` accepts. Else `None`.
+    first: Option<&'static [VIx]>,
+    /// Whether the variant without its first element can match empty input, a call of any group counting as able
+    /// to; `true` when `first` is `None`.
+    empty: bool,
+    /// The groups the variant can call before eating input, in order, a call of any group counting as able to match
+    /// empty input; when `first` is `Some`, that call comes first.
+    early: &'static [GroupStart],
+}
+
+/// The start of one variant group: its type, by name and by the starts of the type's variants, and the list it tries.
 #[derive(Clone, Copy)]
-pub struct Group {
-    /// `Match::tix` of the type.
-    index: fn() -> TIx,
-    /// `LeftRecursion::first` of the type.
-    first: fn(VIx) -> Option<&'static [VIx]>,
-    /// `LeftRecursion::empty` of the type.
-    empty: fn(VIx) -> bool,
-    /// `LeftRecursion::early` of the type.
-    early: fn(VIx) -> &'static [Group],
+pub struct GroupStart {
+    /// `module_path!()` and the type's name; const evaluation tells types apart by it, as it cannot compare addresses.
+    title: &'static str,
+    /// The starts of the type's variants, one per variant by `VIx`. A raw pointer: as a reference, the consts of types
+    /// that call each other would be a cycle (E0391).
+    table: *const [VariantStart],
     /// The variants the group tries, in order.
     items: &'static [VIx],
 }
 
-/// How a call of a variant group treats one variant before its first match.
+/// Safety: `GroupStart::new` takes `table` as `&'static`, so the pointer is to immutable data that lives forever.
+unsafe impl Sync for GroupStart {}
+
+/// How a call of a variant group treats one of its variants: before its first match any of the three, in a seeded
+/// round `Tries` or `Skips`. `branches` gives each variant of a group one of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Branch {
+pub enum Branch {
     /// Tries the variant.
     Tries,
     /// Does not look at the variant.
@@ -41,105 +53,175 @@ pub(crate) enum Branch {
     Marks,
 }
 
-/// The branches of every group asked for so far, with its `TGIx`.
-static BRANCH_LIST: RwLock<Vec<(TGIx, &'static [Branch])>> = RwLock::new(Vec::new());
+impl VariantStart {
+    /// One variant's start, each argument as the field of its name says.
+    pub const fn new(first: Option<&'static [VIx]>, empty: bool, early: &'static [GroupStart]) -> VariantStart {
+        VariantStart { first, empty, early }
+    }
+}
 
-impl Group {
-    /// Group `items` of `Ty`; usable in const evaluation, so the macro emits these inside `const { … }`.
-    pub const fn of<Ty: Match>(items: &'static [VIx]) -> Group {
-        Group {
-            index: Ty::tix,
-            first: Ty::first,
-            empty: Ty::empty,
-            early: Ty::early,
-            items,
-        }
+impl GroupStart {
+    /// The start of group `items` of the type `title`, whose variants' starts `table` holds by `VIx`.
+    pub const fn new(title: &'static str, table: &'static [VariantStart], items: &'static [VIx]) -> GroupStart {
+        GroupStart { title, table: table as *const [VariantStart], items }
+    }
+
+    /// The start of group `items` of the same type.
+    pub const fn with(self, items: &'static [VIx]) -> GroupStart {
+        GroupStart { items, ..self }
     }
 
     /// Whether both name the same type and the same list in the same order, which is when `TGIx::of` gives one `TGIx`.
-    fn same(self, other: Group) -> bool {
-        (self.index)() == (other.index)() && self.items == other.items
+    const fn same(self, other: GroupStart) -> bool {
+        equal(self.items, other.items) && alike(self.title, other.title)
+    }
+
+    /// The start of variant `vix` of the type.
+    const fn variant(self, vix: VIx) -> &'static VariantStart {
+        let table: &'static [VariantStart] = unsafe { &*self.table };
+        &table[vix.0 as usize]
     }
 }
 
-/// The branch of each variant of `list`, in order, for a call of `group` of `Ty`. The first ask for `group` runs
-/// `branches` on a copy of `list` kept for good; later asks read `BRANCH_LIST`.
-/// Caller obligation: `group` is `TGIx::of(Ty::tix(), Ty::PARSE, list)`.
-pub(crate) fn branch<Ty: Match>(group: TGIx, list: &[VIx]) -> &'static [Branch] {
-    let poisoned = "peggen: the branch list was poisoned by an earlier panic";
-    let known = BRANCH_LIST.read().expect(poisoned);
-    if let Some(&(_, kinds)) = known.iter().find(|(found, _)| *found == group) {
-        return kinds;
-    }
-    drop(known);
-    let items: &'static [VIx] = Box::leak(list.to_vec().into_boxed_slice());
-    let kinds = branches(Group::of::<Ty>(items));
-    let mut known = BRANCH_LIST.write().expect(poisoned);
-    if let Some(&(_, kinds)) = known.iter().find(|(found, _)| *found == group) {
-        return kinds;
-    }
-    let kinds: &'static [Branch] = Box::leak(kinds);
-    known.push((group, kinds));
-    kinds
-}
-
-/// The branch of every variant of `group`, in its order: `Marks` when its first element calls `group`, `Skips` when
-/// `skips` holds, `Tries` otherwise.
-fn branches(group: Group) -> Box<[Branch]> {
-    group.items.iter()
-        .map(|&vix| {
-            if (group.first)(vix) == Some(group.items) {
-                Branch::Marks
+/// The two branches of each variant of group `items` of `Ty`, in order. Before the first match: `Marks` when its first
+/// element calls the group, `Skips` when `skips` holds, `Tries` otherwise. In a seeded round: `Tries` when its first
+/// element takes a variant of the group as seed, `Skips` otherwise. Panics, failing to compile, unless `items` has `N`.
+pub const fn branches<Ty: LeftRecursion, const N: usize>(items: &'static [VIx]) -> [(Branch, Branch); N] {
+    assert!(items.len() == N, "peggen: `branches` got a list whose length is not `N`");
+    let group = Ty::BARE.with(items);
+    let mut kinds = [(Branch::Tries, Branch::Skips); N];
+    let mut place = 0;
+    while place < N {
+        let vix = items[place];
+        if let Some(first) = group.variant(vix).first {
+            if equal(first, items) {
+                kinds[place].0 = Branch::Marks;
             } else if skips(group, vix) {
-                Branch::Skips
-            } else {
-                Branch::Tries
+                kinds[place].0 = Branch::Skips;
             }
-        })
-        .collect()
+            let mut seed = 0;
+            while seed < N {
+                if holds(first, items[seed]) {
+                    kinds[place].1 = Branch::Tries;
+                }
+                seed += 1;
+            }
+        }
+        place += 1;
+    }
+    kinds
 }
 
 /// Whether `group` skips its variant `vix` by the second rule in LEFTREC.md. Checks reach before `grows`, so every
 /// `grows` it starts is on a group that cannot lead back to `group`, and the recursion ends.
-fn skips(group: Group, vix: VIx) -> bool {
-    let Some(items) = (group.first)(vix) else { return false };
-    let head = Group { items, ..group };
-    if head.same(group) || !items.contains(&vix) || (group.empty)(vix) {
+const fn skips(group: GroupStart, vix: VIx) -> bool {
+    let start = group.variant(vix);
+    let Some(items) = start.first else { return false };
+    let head = group.with(items);
+    if head.same(group) || !holds(items, vix) || start.empty {
         return false;
     }
-    let rest = (group.early)(vix).get(1..).unwrap_or(&[]);
+    let rest = match start.early.split_first() {
+        Some((_, rest)) => rest,
+        None => &[],
+    };
     !reaches(&[head], group) && !reaches(rest, head) && grows(head)
 }
 
 /// Whether a call of `group` marks itself before its first match: in its order, a variant whose first element calls
 /// `group` comes before every variant it tries. Looks no further than the first variant it tries.
-fn grows(group: Group) -> bool {
-    for &vix in group.items {
-        if (group.first)(vix) == Some(group.items) {
-            return true;
+const fn grows(group: GroupStart) -> bool {
+    let mut place = 0;
+    while place < group.items.len() {
+        let vix = group.items[place];
+        if let Some(first) = group.variant(vix).first {
+            if equal(first, group.items) {
+                return true;
+            }
         }
         if !skips(group, vix) {
             return false;
         }
+        place += 1;
     }
     false
 }
 
-/// Whether one of `from`, or a call that one of them can lead to through `LeftRecursion::early`, is a call of `goal`.
-fn reaches(from: &[Group], goal: Group) -> bool {
-    let mut seen: Vec<Group> = Vec::new();
-    let mut todo: Vec<Group> = from.to_vec();
-    while let Some(call) = todo.pop() {
-        if call.same(goal) {
+/// Whether one of `from`, or a call that one of them can lead to through `early`, is a call of `goal`. Panics, failing
+/// to compile, past `SEEN_SIZE` groups.
+const fn reaches(from: &[GroupStart], goal: GroupStart) -> bool {
+    let mut seen = [goal; SEEN_SIZE];
+    let mut count = 0;
+    let (mut node, mut item) = (0, 0);
+    let mut calls = from;
+    loop {
+        let mut place = 0;
+        while place < calls.len() {
+            let call = calls[place];
+            if call.same(goal) {
+                return true;
+            }
+            let mut known = 0;
+            while known < count && !seen[known].same(call) {
+                known += 1;
+            }
+            if known == count {
+                assert!(count < SEEN_SIZE, "peggen: a group leads to over `SEEN_SIZE` groups before eating input");
+                seen[count] = call;
+                count += 1;
+            }
+            place += 1;
+        }
+        while node < count && item == seen[node].items.len() {
+            (node, item) = (node + 1, 0);
+        }
+        if node == count {
+            return false;
+        }
+        calls = seen[node].variant(seen[node].items[item]).early;
+        item += 1;
+    }
+}
+
+/// Byte equality usable in const evaluation.
+const fn alike(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut place = 0;
+    while place < a.len() {
+        if a[place] != b[place] {
+            return false;
+        }
+        place += 1;
+    }
+    true
+}
+
+/// Element equality of two lists, usable in const evaluation.
+const fn equal(a: &[VIx], b: &[VIx]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut place = 0;
+    while place < a.len() {
+        if a[place].0 != b[place].0 {
+            return false;
+        }
+        place += 1;
+    }
+    true
+}
+
+/// Whether `list` holds `vix`, usable in const evaluation.
+const fn holds(list: &[VIx], vix: VIx) -> bool {
+    let mut place = 0;
+    while place < list.len() {
+        if list[place].0 == vix.0 {
             return true;
         }
-        if seen.iter().any(|done| done.same(call)) {
-            continue;
-        }
-        seen.push(call);
-        for &vix in call.items {
-            todo.extend_from_slice((call.early)(vix));
-        }
+        place += 1;
     }
     false
 }

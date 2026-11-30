@@ -13,6 +13,8 @@ After its first match, such a call grows: it retries its variants with the match
 To avoid backtracking work, we analyze and skip some variants in side a group if it is not seeded. 
 We say group `G` skips variant `v` if we do not look at `v` when encountering `G`. 
 
+The **start** of a variant is what it does before it eats input: the group its first element calls, whether the rest after that element can match empty input, and the groups it can call (`VariantStart`). The start of a group is its type, the starts of that type's variants, and its list (`GroupStart`).
+
 Group `G` skips every variant `v` whose first element is `G` itself, and marks its call to grow in place of trying `v`: trying `v` would only reach loop detection, which mismatches at once and sets that same mark.
 
 Group `G` also skips variant `v` when:
@@ -26,3 +28,7 @@ Group `G` also skips variant `v` when:
 In these conditions, a call of any group counts as able to match empty input.
 
 Both rules ignore `%`: when a skipped variant would have failed after `%`, the group goes on to its next variant.
+
+In a seeded round, group `G` skips variant `v` when the first element of `v` takes no variant of `G` as its seed.
+
+Each variant of each group has two **branches**, one before the first match and one for seeded rounds: whether a call of the group tries the variant, skips it, or, before the first match only, marks the call to grow in place of trying it. Const evaluation works out every branch at compile time.

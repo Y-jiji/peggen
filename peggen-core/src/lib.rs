@@ -8,7 +8,7 @@ mod apply;
 mod leftrec;
 
 pub use tag::{Tag, TIx, VIx, GIx, TVIx, TGIx};
-pub use leftrec::{Group, LeftRecursion};
+pub use leftrec::{Branch, GroupStart, LeftRecursion, VariantStart, branches};
 pub use report::{Message, MessageKind};
 pub use matcher::{Matcher, Failable};
 pub use grammar::{Match, MatchVariant, Assemble, vix};
