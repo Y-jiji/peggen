@@ -5,6 +5,8 @@ A PEG parser generator for Rust, with left recursion and error recovery.
 - [Architecture](docs/ARCHITECTURE.md): syntax, stages, code generation
 - [Error Handling](docs/ERROR.md)
 - [Left Recursion](docs/LEFTREC.md)
+- [Prefix Reuse](docs/PREFIXREUSE.md)
+- [Hot Cache](docs/HOTCACHE.md)
 
 ## Examples
 

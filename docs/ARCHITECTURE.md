@@ -4,23 +4,18 @@ We implement parsing in two stages:
 - **Match** Parse text into Polish prefix notation
     - Nothing smarter than DFS
     - Sometimes we prune
-    - We memorize decisions, never tags, and only at places hit often, for runs with many forks
-    - Inside one call, a later attempt keeps the tags an earlier attempt matched from the same place
+    - Sometimes we reuse earlier matches: [prefix reuse](PREFIXREUSE.md), [hot cache](HOTCACHE.md)
 - **Assemble** Parse prefix notation into AST
 
 ## Match Stage
 
 `Matcher` tracks the current progress of match stage. 
 
-A rewind keeps the tags it goes back over as old ones. A call keeps an old tag when a call of the same group, which recorded no message, matched it from the same place; a regex keeps an old `Text` with the same text. Any push, and the end of every call, drops the old tags.
-
-A call, or a repetition item, is cacheable where no running call started at its place. `Memo` counts hits per place; once a place passes `Hotness`'s hits, a cacheable run there with more than its forks keeps its decision: `Mismatch`, or how many bytes it took. A later cacheable visit by the same group or repetition skips them and pushes a `Hole`; `end` runs each hole again after the match and links its tags into the chain in its place. `Hotness::default()` is 1 hit and 16 forks; `parsewith` and `Matcher::with` take another.
-
 It manages that semantics of the language a **variant** can use. 
 - Regex `m.regex(&regex)`
 - Literal `m.literal(&str)`
 - Space `m.skip(&regex)`
-- Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`; `sep` and `item` are functions, whose addresses name the repetition
+- Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`
 - Choice `m.choice::<Type>()`
     - With limited variants `m.variants::<Type>(LIST, KINDS, TGIX)`, `LIST` being `const { &[vix::<Type>("V1"), vix::<Type>("V2")] }`, `KINDS` being `const { &branches::<Type, 2>(LIST) }`, `TGIX` being `const { Type::BARE.with(LIST).tgix() }`
     - Handles [left recursion](LEFTREC.md)
@@ -41,7 +36,7 @@ Code generation: one `Matcher` call per element
 
 ## Assemble Stage
 
-`Assembler` is finalized from `Matcher`; it reads the tags through the chain's links, in reading order, with no copy.
+`Assembler` is finalized from `Matcher`.
 - Variant `assembler.variant()`
 - Regex `assembler.text()`
 - Repetition `assembler.many()`
