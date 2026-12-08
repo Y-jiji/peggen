@@ -7,6 +7,7 @@ A PEG parser generator for Rust, with left recursion and error recovery.
 - [Left Recursion](docs/LEFTREC.md)
 - [Prefix Reuse](docs/PREFIXREUSE.md)
 - [Hot Cache](docs/HOTCACHE.md)
+- [Rust Grammar](docs/RUST.md): Rust after the Rust Reference, in peggen and in pest
 
 ## Examples
 

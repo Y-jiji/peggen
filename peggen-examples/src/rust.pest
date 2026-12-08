@@ -1,0 +1,855 @@
+// Rust after the grammar summary of the Rust Reference: lexer, attributes, items, expressions, macros, paths,
+// patterns, statements, types. Each alternative of a syntax rule sits on its own line, named in its comment. A
+// `rewrite:` comment marks each departure from the Reference; `docs/RUST.md` lists them all.
+
+// ---- Lexer ----
+
+WHITESPACE = _{
+    " " | "\t" | "\n" | "\r" | "\u{0B}" | "\u{0C}" | "\u{85}" | "\u{200E}" | "\u{200F}" | "\u{2028}" | "\u{2029}"
+}
+COMMENT = _{ LINE_COMMENT | BLOCK_COMMENT }
+LINE_COMMENT = _{ "//" ~ (!"\n" ~ ANY)* }
+BLOCK_COMMENT = _{ "/*" ~ (BLOCK_COMMENT | !"*/" ~ ANY)* ~ "*/" }
+
+SHEBANG = @{ "#!" ~ !(WHITESPACE* ~ "[") ~ (!"\n" ~ ANY)* }
+
+IDENTIFIER_OR_KEYWORD = @{ (XID_START | "_") ~ XID_CONTINUE* }
+RAW_IDENTIFIER = @{ "r#" ~ IDENTIFIER_OR_KEYWORD }
+NON_KEYWORD_IDENTIFIER = @{ !KEYWORD ~ IDENTIFIER_OR_KEYWORD }
+IDENTIFIER = @{ RAW_IDENTIFIER | NON_KEYWORD_IDENTIFIER }
+KEYWORD = @{
+    KW_AS | KW_ASYNC | KW_AWAIT | KW_BREAK | KW_CONST | KW_CONTINUE | KW_CRATE | KW_DYN | KW_ELSE | KW_ENUM
+  | KW_EXTERN | KW_FALSE | KW_FN | KW_FOR | KW_IF | KW_IMPL | KW_IN | KW_LET | KW_LOOP | KW_MATCH | KW_MOD
+  | KW_MOVE | KW_MUT | KW_PUB | KW_REF | KW_RETURN | KW_SELF_VALUE | KW_SELF_TYPE | KW_STATIC | KW_STRUCT
+  | KW_SUPER | KW_TRAIT | KW_TRUE | KW_TYPE | KW_UNSAFE | KW_USE | KW_WHERE | KW_WHILE | KW_UNDERSCORE
+  | RESERVED_KEYWORD
+}
+// rewrite: `gen` and `try` stay identifiers, as in editions before 2024 and 2018.
+RESERVED_KEYWORD = @{
+    "abstract" ~ !XID_CONTINUE | "become" ~ !XID_CONTINUE | "box" ~ !XID_CONTINUE | "do" ~ !XID_CONTINUE
+  | "final" ~ !XID_CONTINUE | "macro" ~ !XID_CONTINUE | "override" ~ !XID_CONTINUE | "priv" ~ !XID_CONTINUE
+  | "typeof" ~ !XID_CONTINUE | "unsized" ~ !XID_CONTINUE | "virtual" ~ !XID_CONTINUE | "yield" ~ !XID_CONTINUE
+}
+
+KW_AS = @{ "as" ~ !XID_CONTINUE }
+KW_ASYNC = @{ "async" ~ !XID_CONTINUE }
+KW_AWAIT = @{ "await" ~ !XID_CONTINUE }
+KW_BREAK = @{ "break" ~ !XID_CONTINUE }
+KW_CONST = @{ "const" ~ !XID_CONTINUE }
+KW_CONTINUE = @{ "continue" ~ !XID_CONTINUE }
+KW_CRATE = @{ "crate" ~ !XID_CONTINUE }
+KW_DYN = @{ "dyn" ~ !XID_CONTINUE }
+KW_ELSE = @{ "else" ~ !XID_CONTINUE }
+KW_ENUM = @{ "enum" ~ !XID_CONTINUE }
+KW_EXTERN = @{ "extern" ~ !XID_CONTINUE }
+KW_FALSE = @{ "false" ~ !XID_CONTINUE }
+KW_FN = @{ "fn" ~ !XID_CONTINUE }
+KW_FOR = @{ "for" ~ !XID_CONTINUE }
+KW_IF = @{ "if" ~ !XID_CONTINUE }
+KW_IMPL = @{ "impl" ~ !XID_CONTINUE }
+KW_IN = @{ "in" ~ !XID_CONTINUE }
+KW_LET = @{ "let" ~ !XID_CONTINUE }
+KW_LOOP = @{ "loop" ~ !XID_CONTINUE }
+KW_MATCH = @{ "match" ~ !XID_CONTINUE }
+KW_MOD = @{ "mod" ~ !XID_CONTINUE }
+KW_MOVE = @{ "move" ~ !XID_CONTINUE }
+KW_MUT = @{ "mut" ~ !XID_CONTINUE }
+KW_PUB = @{ "pub" ~ !XID_CONTINUE }
+KW_REF = @{ "ref" ~ !XID_CONTINUE }
+KW_RETURN = @{ "return" ~ !XID_CONTINUE }
+KW_SELF_VALUE = @{ "self" ~ !XID_CONTINUE }
+KW_SELF_TYPE = @{ "Self" ~ !XID_CONTINUE }
+KW_STATIC = @{ "static" ~ !XID_CONTINUE }
+KW_STRUCT = @{ "struct" ~ !XID_CONTINUE }
+KW_SUPER = @{ "super" ~ !XID_CONTINUE }
+KW_TRAIT = @{ "trait" ~ !XID_CONTINUE }
+KW_TRUE = @{ "true" ~ !XID_CONTINUE }
+KW_TYPE = @{ "type" ~ !XID_CONTINUE }
+KW_UNSAFE = @{ "unsafe" ~ !XID_CONTINUE }
+KW_USE = @{ "use" ~ !XID_CONTINUE }
+KW_WHERE = @{ "where" ~ !XID_CONTINUE }
+KW_WHILE = @{ "while" ~ !XID_CONTINUE }
+KW_UNDERSCORE = @{ "_" ~ !XID_CONTINUE }
+KW_MACRO_RULES = @{ "macro_rules" ~ !XID_CONTINUE }
+KW_RAW = @{ "raw" ~ !XID_CONTINUE }
+KW_SAFE = @{ "safe" ~ !XID_CONTINUE }
+KW_UNION = @{ "union" ~ !XID_CONTINUE }
+KW_DOLLAR_CRATE = @{ "$crate" ~ !XID_CONTINUE }
+
+SUFFIX = @{ IDENTIFIER_OR_KEYWORD }
+SUFFIX_NO_E = @{ !("e" | "E") ~ SUFFIX }
+
+CHAR_LITERAL = @{
+    "'" ~ (QUOTE_ESCAPE | ASCII_ESCAPE | UNICODE_ESCAPE | !("'" | "\\" | "\n" | "\r" | "\t") ~ ANY) ~ "'" ~ SUFFIX?
+}
+QUOTE_ESCAPE = @{ "\\'" | "\\\"" }
+ASCII_ESCAPE = @{ "\\x" ~ ASCII_OCT_DIGIT ~ ASCII_HEX_DIGIT | "\\n" | "\\r" | "\\t" | "\\\\" | "\\0" }
+UNICODE_ESCAPE = @{ "\\u{" ~ (ASCII_HEX_DIGIT ~ "_"*){1, 6} ~ "}" }
+STRING_LITERAL = @{
+    "\"" ~ (QUOTE_ESCAPE | ASCII_ESCAPE | UNICODE_ESCAPE | STRING_CONTINUE | !("\"" | "\\") ~ ANY)* ~ "\"" ~ SUFFIX?
+}
+STRING_CONTINUE = @{ "\\" ~ "\r"? ~ "\n" }
+RAW_STRING_LITERAL = @{ "r" ~ PUSH("#"*) ~ "\"" ~ (!("\"" ~ PEEK) ~ ANY)* ~ "\"" ~ POP ~ SUFFIX? }
+BYTE_LITERAL = @{ "b'" ~ (BYTE_ESCAPE | !("'" | "\\" | "\n" | "\r" | "\t") ~ ASCII) ~ "'" ~ SUFFIX? }
+BYTE_ESCAPE = @{ "\\x" ~ ASCII_HEX_DIGIT{2} | "\\n" | "\\r" | "\\t" | "\\\\" | "\\0" | "\\'" | "\\\"" }
+BYTE_STRING_LITERAL = @{ "b\"" ~ (BYTE_ESCAPE | STRING_CONTINUE | !("\"" | "\\") ~ ASCII)* ~ "\"" ~ SUFFIX? }
+RAW_BYTE_STRING_LITERAL = @{ "br" ~ PUSH("#"*) ~ "\"" ~ (!("\"" ~ PEEK) ~ ASCII)* ~ "\"" ~ POP ~ SUFFIX? }
+C_STRING_LITERAL = @{
+    "c\"" ~ (BYTE_ESCAPE | UNICODE_ESCAPE | STRING_CONTINUE | !("\"" | "\\") ~ ANY)* ~ "\"" ~ SUFFIX?
+}
+RAW_C_STRING_LITERAL = @{ "cr" ~ PUSH("#"*) ~ "\"" ~ (!("\"" ~ PEEK) ~ ANY)* ~ "\"" ~ POP ~ SUFFIX? }
+
+INTEGER_LITERAL = @{ (BIN_LITERAL | OCT_LITERAL | HEX_LITERAL | DEC_LITERAL) ~ SUFFIX_NO_E? }
+DEC_LITERAL = @{ ASCII_DIGIT ~ (ASCII_DIGIT | "_")* }
+BIN_LITERAL = @{ "0b" ~ "_"* ~ ASCII_BIN_DIGIT ~ (ASCII_BIN_DIGIT | "_")* }
+OCT_LITERAL = @{ "0o" ~ "_"* ~ ASCII_OCT_DIGIT ~ (ASCII_OCT_DIGIT | "_")* }
+HEX_LITERAL = @{ "0x" ~ "_"* ~ ASCII_HEX_DIGIT ~ (ASCII_HEX_DIGIT | "_")* }
+TUPLE_INDEX = @{ BIN_LITERAL | OCT_LITERAL | HEX_LITERAL | DEC_LITERAL }
+FLOAT_LITERAL = @{
+    DEC_LITERAL ~ ("." ~ DEC_LITERAL)? ~ FLOAT_EXPONENT ~ SUFFIX?
+  | DEC_LITERAL ~ "." ~ DEC_LITERAL ~ SUFFIX_NO_E?
+  | DEC_LITERAL ~ "." ~ !("." | "_" | XID_START)
+}
+FLOAT_EXPONENT = @{ ("e" | "E") ~ ("+" | "-")? ~ "_"* ~ ASCII_DIGIT ~ (ASCII_DIGIT | "_")* }
+
+LIFETIME_TOKEN = @{ RAW_LIFETIME | "'" ~ IDENTIFIER_OR_KEYWORD ~ !"'" }
+LIFETIME_OR_LABEL = @{ RAW_LIFETIME | "'" ~ NON_KEYWORD_IDENTIFIER ~ !"'" }
+RAW_LIFETIME = @{ "'r#" ~ IDENTIFIER_OR_KEYWORD ~ !"'" }
+
+PUNCTUATION = @{
+    "..." | "..=" | "<<=" | ">>=" | "!=" | "%=" | "&&" | "&=" | "*=" | "+=" | "-=" | "->" | ".." | "/=" | "::"
+  | "<-" | "<<" | "<=" | "==" | "=>" | ">=" | ">>" | "^=" | "|=" | "||" | "!" | "#" | "%" | "&" | "," | "-"
+  | "." | "/" | ":" | ";" | "<" | "=" | ">" | "@" | "^" | "|" | "~"
+}
+DOLLAR = @{ "$" }
+// rewrite: the token `:`, which never starts `::`, as the lexer takes the longest token.
+COLON = @{ ":" ~ !":" }
+REPETITION_OPERATOR = @{ "*" | "+" | "?" }
+
+// ---- Macros ----
+
+Token = {
+    RAW_IDENTIFIER          // RawIdentifier
+  | CHAR_LITERAL            // CharLiteral
+  | STRING_LITERAL          // StringLiteral
+  | RAW_STRING_LITERAL      // RawStringLiteral
+  | BYTE_LITERAL            // ByteLiteral
+  | BYTE_STRING_LITERAL     // ByteStringLiteral
+  | RAW_BYTE_STRING_LITERAL // RawByteStringLiteral
+  | C_STRING_LITERAL        // CStringLiteral
+  | RAW_C_STRING_LITERAL    // RawCStringLiteral
+  | FLOAT_LITERAL           // FloatLiteral
+  | INTEGER_LITERAL         // IntegerLiteral
+  | LIFETIME_TOKEN          // LifetimeToken
+  | PUNCTUATION             // Punctuation
+  | REPETITION_OPERATOR     // RepetitionOperator
+  | DOLLAR                  // Dollar
+  | IDENTIFIER_OR_KEYWORD   // IdentifierOrKeyword
+}
+TokenExceptDollar = {
+    RAW_IDENTIFIER          // RawIdentifier
+  | CHAR_LITERAL            // CharLiteral
+  | STRING_LITERAL          // StringLiteral
+  | RAW_STRING_LITERAL      // RawStringLiteral
+  | BYTE_LITERAL            // ByteLiteral
+  | BYTE_STRING_LITERAL     // ByteStringLiteral
+  | RAW_BYTE_STRING_LITERAL // RawByteStringLiteral
+  | C_STRING_LITERAL        // CStringLiteral
+  | RAW_C_STRING_LITERAL    // RawCStringLiteral
+  | FLOAT_LITERAL           // FloatLiteral
+  | INTEGER_LITERAL         // IntegerLiteral
+  | LIFETIME_TOKEN          // LifetimeToken
+  | PUNCTUATION             // Punctuation
+  | REPETITION_OPERATOR     // RepetitionOperator
+  | IDENTIFIER_OR_KEYWORD   // IdentifierOrKeyword
+}
+TokenExceptRepetitionOperator = {
+    RAW_IDENTIFIER          // RawIdentifier
+  | CHAR_LITERAL            // CharLiteral
+  | STRING_LITERAL          // StringLiteral
+  | RAW_STRING_LITERAL      // RawStringLiteral
+  | BYTE_LITERAL            // ByteLiteral
+  | BYTE_STRING_LITERAL     // ByteStringLiteral
+  | RAW_BYTE_STRING_LITERAL // RawByteStringLiteral
+  | C_STRING_LITERAL        // CStringLiteral
+  | RAW_C_STRING_LITERAL    // RawCStringLiteral
+  | FLOAT_LITERAL           // FloatLiteral
+  | INTEGER_LITERAL         // IntegerLiteral
+  | LIFETIME_TOKEN          // LifetimeToken
+  | PUNCTUATION             // Punctuation
+  | DOLLAR                  // Dollar
+  | IDENTIFIER_OR_KEYWORD   // IdentifierOrKeyword
+}
+
+MacroRulesDefinition = { KW_MACRO_RULES ~ "!" ~ IDENTIFIER ~ MacroRulesDef }
+MacroRulesDef = {
+    "(" ~ MacroRules ~ ")" ~ ";" // Parenthesized
+  | "[" ~ MacroRules ~ "]" ~ ";" // Bracketed
+  | "{" ~ MacroRules ~ "}"       // Braced
+}
+MacroRules = { MacroRule ~ (";" ~ MacroRule)* ~ ";"? }
+MacroRule = { MacroMatcher ~ "=>" ~ MacroTranscriber }
+MacroMatcher = {
+    "(" ~ MacroMatch* ~ ")" // Parenthesized
+  | "[" ~ MacroMatch* ~ "]" // Bracketed
+  | "{" ~ MacroMatch* ~ "}" // Braced
+}
+MacroMatch = {
+    TokenExceptDollar                                                           // Token
+  | MacroMatcher                                                                // Matcher
+  | DOLLAR ~ MacroMatchName ~ ":" ~ MacroFragSpec                               // Fragment
+  | DOLLAR ~ "(" ~ MacroMatch+ ~ ")" ~ MacroRepSep? ~ REPETITION_OPERATOR       // Repetition
+  | DOLLAR                                                                      // Dollar
+}
+MacroMatchName = {
+    RAW_IDENTIFIER        // RawIdentifier
+  | IDENTIFIER_OR_KEYWORD // IdentifierOrKeyword
+}
+MacroFragSpec = @{
+    "block" ~ !XID_CONTINUE | "expr" ~ !XID_CONTINUE | "expr_2021" ~ !XID_CONTINUE | "ident" ~ !XID_CONTINUE
+  | "item" ~ !XID_CONTINUE | "lifetime" ~ !XID_CONTINUE | "literal" ~ !XID_CONTINUE | "meta" ~ !XID_CONTINUE
+  | "pat" ~ !XID_CONTINUE | "pat_param" ~ !XID_CONTINUE | "path" ~ !XID_CONTINUE | "stmt" ~ !XID_CONTINUE
+  | "tt" ~ !XID_CONTINUE | "ty" ~ !XID_CONTINUE | "vis" ~ !XID_CONTINUE
+}
+MacroRepSep = { TokenExceptRepetitionOperator }
+MacroTranscriber = { DelimTokenTree }
+MacroInvocation = { SimplePath ~ "!" ~ DelimTokenTree }
+DelimTokenTree = {
+    "(" ~ TokenTree* ~ ")" // Parenthesized
+  | "[" ~ TokenTree* ~ "]" // Bracketed
+  | "{" ~ TokenTree* ~ "}" // Braced
+}
+TokenTree = {
+    DelimTokenTree // Delimited
+  | Token          // Token
+}
+MacroInvocationSemi = {
+    SimplePath ~ "!" ~ "(" ~ TokenTree* ~ ")" ~ ";" // Parenthesized
+  | SimplePath ~ "!" ~ "[" ~ TokenTree* ~ "]" ~ ";" // Bracketed
+  | SimplePath ~ "!" ~ "{" ~ TokenTree* ~ "}" ~ !("." | "?") // Braced
+}
+
+// ---- Attributes ----
+
+InnerAttribute = { "#" ~ "!" ~ "[" ~ Attr ~ "]" }
+OuterAttribute = { "#" ~ "[" ~ Attr ~ "]" }
+Attr = {
+    SimplePath ~ AttrInput?                          // Safe
+  | KW_UNSAFE ~ "(" ~ SimplePath ~ AttrInput? ~ ")"  // Unsafe
+}
+AttrInput = {
+    DelimTokenTree   // DelimTokenTree
+  | "=" ~ Expression // Expression
+}
+
+// ---- Items ----
+
+Crate = { SOI ~ "\u{FEFF}"? ~ SHEBANG? ~ InnerAttribute* ~ Item* ~ EOI }
+Item = {
+    OuterAttribute* ~ VisItem   // VisItem
+  | OuterAttribute* ~ MacroItem // MacroItem
+}
+VisItem = {
+    Visibility? ~ Module          // Module
+  | Visibility? ~ ExternCrate     // ExternCrate
+  | Visibility? ~ UseDeclaration  // UseDeclaration
+  | Visibility? ~ Function        // Function
+  | Visibility? ~ TypeAlias       // TypeAlias
+  | Visibility? ~ Struct          // Struct
+  | Visibility? ~ Enumeration     // Enumeration
+  | Visibility? ~ Union           // Union
+  | Visibility? ~ ConstantItem    // ConstantItem
+  | Visibility? ~ StaticItem      // StaticItem
+  | Visibility? ~ Trait           // Trait
+  | Visibility? ~ Implementation  // Implementation
+  | Visibility? ~ ExternBlock     // ExternBlock
+}
+MacroItem = {
+    MacroInvocationSemi  // MacroInvocationSemi
+  | MacroRulesDefinition // MacroRulesDefinition
+}
+Visibility = {
+    KW_PUB ~ "(" ~ KW_CRATE ~ ")"             // Crate
+  | KW_PUB ~ "(" ~ KW_SELF_VALUE ~ ")"        // Own
+  | KW_PUB ~ "(" ~ KW_SUPER ~ ")"             // Super
+  | KW_PUB ~ "(" ~ KW_IN ~ SimplePath ~ ")"   // Path
+  | KW_PUB                                    // Public
+}
+Module = {
+    KW_UNSAFE? ~ KW_MOD ~ IDENTIFIER ~ ";"                                     // Outline
+  | KW_UNSAFE? ~ KW_MOD ~ IDENTIFIER ~ "{" ~ InnerAttribute* ~ Item* ~ "}"     // Inline
+}
+ExternCrate = { KW_EXTERN ~ KW_CRATE ~ CrateRef ~ AsClause? ~ ";" }
+CrateRef = {
+    IDENTIFIER    // Identifier
+  | KW_SELF_VALUE // Own
+}
+AsClause = {
+    KW_AS ~ IDENTIFIER    // Identifier
+  | KW_AS ~ KW_UNDERSCORE // Underscore
+}
+UseDeclaration = { KW_USE ~ UseTree ~ ";" }
+UseTree = {
+    (SimplePath? ~ "::")? ~ "*"                                          // Glob
+  | (SimplePath? ~ "::")? ~ "{" ~ (UseTree ~ ("," ~ UseTree)* ~ ","?)? ~ "}" // Group
+  | SimplePath ~ KW_AS ~ IDENTIFIER                                      // Rename
+  | SimplePath ~ KW_AS ~ KW_UNDERSCORE                                   // Underscore
+  | SimplePath                                                           // Path
+}
+Function = {
+    FunctionQualifiers ~ KW_FN ~ IDENTIFIER ~ GenericParams? ~ "(" ~ FunctionParameters? ~ ")"
+  ~ FunctionReturnType? ~ WhereClause? ~ FunctionBody
+}
+FunctionBody = {
+    BlockExpression // Block
+  | ";"             // Semicolon
+}
+FunctionQualifiers = { KW_CONST? ~ KW_ASYNC? ~ ItemSafety? ~ (KW_EXTERN ~ Abi?)? }
+ItemSafety = {
+    KW_SAFE   // Safe
+  | KW_UNSAFE // Unsafe
+}
+Abi = {
+    STRING_LITERAL     // StringLiteral
+  | RAW_STRING_LITERAL // RawStringLiteral
+}
+FunctionParameters = {
+    SelfParam ~ "," ~ FunctionParam ~ ("," ~ FunctionParam)* ~ ","? // Both
+  | SelfParam ~ ","?                                               // Receiver
+  | FunctionParam ~ ("," ~ FunctionParam)* ~ ","?                   // Plain
+}
+SelfParam = {
+    OuterAttribute* ~ TypedSelf     // TypedSelf
+  | OuterAttribute* ~ ShorthandSelf // ShorthandSelf
+}
+ShorthandSelf = { ("&" ~ Lifetime?)? ~ KW_MUT? ~ KW_SELF_VALUE }
+TypedSelf = { KW_MUT? ~ KW_SELF_VALUE ~ ":" ~ Type }
+FunctionParam = {
+    OuterAttribute* ~ FunctionParamPattern // Pattern
+  | OuterAttribute* ~ "..."                // Variadic
+  | OuterAttribute* ~ Type                 // Type
+}
+FunctionParamPattern = {
+    PatternNoTopAlt ~ ":" ~ Type  // Typed
+  | PatternNoTopAlt ~ ":" ~ "..." // Variadic
+}
+FunctionReturnType = { "->" ~ Type }
+GenericParams = { "<" ~ (GenericParam ~ ("," ~ GenericParam)* ~ ","?)? ~ ">" }
+GenericParam = {
+    OuterAttribute* ~ LifetimeParam // LifetimeParam
+  | OuterAttribute* ~ ConstParam    // ConstParam
+  | OuterAttribute* ~ TypeParam     // TypeParam
+}
+LifetimeParam = { Lifetime ~ (":" ~ LifetimeBounds?)? }
+TypeParam = { IDENTIFIER ~ (":" ~ Bounds?)? ~ ("=" ~ Type)? }
+ConstParam = { KW_CONST ~ IDENTIFIER ~ ":" ~ Type ~ ("=" ~ ConstParamDefault)? }
+ConstParamDefault = {
+    BlockExpression           // Block
+  | IDENTIFIER                // Identifier
+  | "-"? ~ LiteralExpression  // Literal
+}
+WhereClause = { KW_WHERE ~ (WhereClauseItem ~ ",")* ~ WhereClauseItem? }
+WhereClauseItem = {
+    LifetimeWhereClauseItem  // Lifetime
+  | TypeBoundWhereClauseItem // TypeBound
+}
+LifetimeWhereClauseItem = { Lifetime ~ ":" ~ LifetimeBounds? }
+TypeBoundWhereClauseItem = { ForLifetimes? ~ Type ~ ":" ~ Bounds? }
+Implementation = {
+    InherentImpl // Inherent
+  | TraitImpl    // Trait
+}
+InherentImpl = { KW_IMPL ~ GenericParams? ~ Type ~ WhereClause? ~ "{" ~ InnerAttribute* ~ AssociatedItem* ~ "}" }
+TraitImpl = {
+    KW_UNSAFE? ~ KW_IMPL ~ GenericParams? ~ "!"? ~ TypePath ~ KW_FOR ~ Type ~ WhereClause?
+  ~ "{" ~ InnerAttribute* ~ AssociatedItem* ~ "}"
+}
+AssociatedItem = {
+    OuterAttribute* ~ MacroInvocationSemi        // MacroInvocationSemi
+  | OuterAttribute* ~ Visibility? ~ TypeAlias    // TypeAlias
+  | OuterAttribute* ~ Visibility? ~ ConstantItem // ConstantItem
+  | OuterAttribute* ~ Visibility? ~ Function     // Function
+}
+Struct = {
+    StructStruct // StructStruct
+  | TupleStruct  // TupleStruct
+}
+StructStruct = {
+    KW_STRUCT ~ IDENTIFIER ~ GenericParams? ~ WhereClause? ~ "{" ~ StructFields? ~ "}" // Braced
+  | KW_STRUCT ~ IDENTIFIER ~ GenericParams? ~ WhereClause? ~ ";"                     // Unit
+}
+TupleStruct = { KW_STRUCT ~ IDENTIFIER ~ GenericParams? ~ "(" ~ TupleFields? ~ ")" ~ WhereClause? ~ ";" }
+StructFields = { StructField ~ ("," ~ StructField)* ~ ","? }
+StructField = { OuterAttribute* ~ Visibility? ~ IDENTIFIER ~ ":" ~ Type }
+TupleFields = { TupleField ~ ("," ~ TupleField)* ~ ","? }
+TupleField = { OuterAttribute* ~ Visibility? ~ Type }
+Enumeration = { KW_ENUM ~ IDENTIFIER ~ GenericParams? ~ WhereClause? ~ "{" ~ EnumVariants? ~ "}" }
+EnumVariants = { EnumVariant ~ ("," ~ EnumVariant)* ~ ","? }
+EnumVariant = { OuterAttribute* ~ Visibility? ~ IDENTIFIER ~ EnumVariantFields? ~ EnumVariantDiscriminant? }
+EnumVariantFields = {
+    EnumVariantTuple  // Tuple
+  | EnumVariantStruct // Struct
+}
+EnumVariantTuple = { "(" ~ TupleFields? ~ ")" }
+EnumVariantStruct = { "{" ~ StructFields? ~ "}" }
+EnumVariantDiscriminant = { "=" ~ Expression }
+Union = { KW_UNION ~ IDENTIFIER ~ GenericParams? ~ WhereClause? ~ "{" ~ StructFields? ~ "}" }
+ConstantItem = {
+    KW_CONST ~ IDENTIFIER ~ ":" ~ Type ~ ("=" ~ Expression)? ~ ";"    // Named
+  | KW_CONST ~ KW_UNDERSCORE ~ ":" ~ Type ~ ("=" ~ Expression)? ~ ";" // Unnamed
+}
+StaticItem = { ItemSafety? ~ KW_STATIC ~ KW_MUT? ~ IDENTIFIER ~ ":" ~ Type ~ ("=" ~ Expression)? ~ ";" }
+Trait = {
+    KW_UNSAFE? ~ KW_TRAIT ~ IDENTIFIER ~ GenericParams? ~ (":" ~ Bounds?)? ~ WhereClause?
+  ~ "{" ~ InnerAttribute* ~ AssociatedItem* ~ "}"
+}
+TypeAlias = {
+    KW_TYPE ~ IDENTIFIER ~ GenericParams? ~ (":" ~ Bounds?)? ~ WhereClause? ~ ("=" ~ Type ~ WhereClause?)? ~ ";"
+}
+ExternBlock = { KW_UNSAFE? ~ KW_EXTERN ~ Abi? ~ "{" ~ InnerAttribute* ~ ExternalItem* ~ "}" }
+ExternalItem = {
+    OuterAttribute* ~ MacroInvocationSemi      // MacroInvocationSemi
+  | OuterAttribute* ~ Visibility? ~ StaticItem // StaticItem
+  | OuterAttribute* ~ Visibility? ~ Function   // Function
+}
+
+// ---- Statements ----
+
+Statement = {
+    ";"                                    // Empty
+  | Item                                   // Item
+  | LetStatement                           // LetStatement
+  | ExpressionStatement                    // ExpressionStatement
+  | OuterAttribute* ~ MacroInvocationSemi  // MacroInvocationSemi
+}
+LetStatement = {
+    OuterAttribute* ~ KW_LET ~ PatternNoTopAlt ~ (":" ~ Type)? ~ ("=" ~ Expression ~ (KW_ELSE ~ BlockExpression)?)?
+  ~ ";"
+}
+// rewrite: a block-like expression ends its statement unless `.` or `?` follows; an expression before `}` is the
+// tail of `Statements`, read here so it is parsed once.
+ExpressionStatement = {
+    ExpressionWithBlock ~ !("." | "?") ~ ";"? // WithBlock
+  | Expression ~ (";" | &"}")               // WithoutBlock
+}
+
+// ---- Expressions ----
+
+// rewrite: `OperatorExpression` and the range and postfix expressions as precedence levels: assignment in
+// `Expression`, then `ExpressionRange`, `ExpressionBinary`, and `ExpressionUnary` with its `ExpressionPostfix`
+// forms. The binary operators share one level, as accepting a text needs no order among them.
+Expression = { ExpressionRange ~ (AssignmentOperator ~ Expression)? }
+ExpressionRange = {
+    RangeOperator ~ ExpressionBinary?                                // Leading
+  | ExpressionBinary ~ (RangeOperator ~ ExpressionBinary?)?          // Trailing
+}
+ExpressionBinary = { ExpressionUnary ~ (BinaryOperator ~ ExpressionUnary)* }
+ExpressionUnary = { OuterAttribute* ~ UnaryOperator* ~ ExpressionPrimary ~ ExpressionPostfix* }
+ExpressionPrimary = {
+    LiteralExpression          // LiteralExpression
+  | ExpressionWithBlockNoAttrs // ExpressionWithBlockNoAttrs
+  | AsyncBlockExpression       // AsyncBlockExpression
+  | ClosureExpression          // ClosureExpression
+  | GroupedExpression          // GroupedExpression
+  | TupleExpression            // TupleExpression
+  | ArrayExpression            // ArrayExpression
+  | StructExpression           // StructExpression
+  | MacroInvocation            // MacroInvocation
+  | PathExpression             // PathExpression
+  | ContinueExpression         // ContinueExpression
+  | BreakExpression            // BreakExpression
+  | ReturnExpression           // ReturnExpression
+  | UnderscoreExpression       // UnderscoreExpression
+}
+ExpressionPostfix = {
+    TryPropagationExpression // TryPropagationExpression
+  | AwaitExpression          // AwaitExpression
+  | MethodCallExpression     // MethodCallExpression
+  | FieldExpression          // FieldExpression
+  | TupleIndexingExpression  // TupleIndexingExpression
+  | CallExpression           // CallExpression
+  | IndexExpression          // IndexExpression
+  | TypeCastExpression       // TypeCastExpression
+}
+
+ExpressionExceptStruct = { ExpressionRangeExceptStruct ~ (AssignmentOperator ~ ExpressionExceptStruct)? }
+ExpressionRangeExceptStruct = {
+    RangeOperator ~ (!"{" ~ ExpressionBinaryExceptStruct)?                                  // Leading
+  | ExpressionBinaryExceptStruct ~ (RangeOperator ~ (!"{" ~ ExpressionBinaryExceptStruct)?)? // Trailing
+}
+ExpressionBinaryExceptStruct = { ExpressionUnaryExceptStruct ~ (BinaryOperator ~ ExpressionUnaryExceptStruct)* }
+ExpressionUnaryExceptStruct = {
+    OuterAttribute* ~ UnaryOperator* ~ ExpressionPrimaryExceptStruct ~ ExpressionPostfix*
+}
+ExpressionPrimaryExceptStruct = {
+    LiteralExpression          // LiteralExpression
+  | ExpressionWithBlockNoAttrs // ExpressionWithBlockNoAttrs
+  | AsyncBlockExpression       // AsyncBlockExpression
+  | ClosureExpression          // ClosureExpression
+  | GroupedExpression          // GroupedExpression
+  | TupleExpression            // TupleExpression
+  | ArrayExpression            // ArrayExpression
+  | MacroInvocation            // MacroInvocation
+  | PathExpression             // PathExpression
+  | ContinueExpression         // ContinueExpression
+  | BreakExpression            // BreakExpression
+  | ReturnExpression           // ReturnExpression
+  | UnderscoreExpression       // UnderscoreExpression
+}
+
+ExpressionWithBlock = { OuterAttribute* ~ ExpressionWithBlockNoAttrs }
+ExpressionWithBlockNoAttrs = {
+    BlockExpression       // BlockExpression
+  | ConstBlockExpression  // ConstBlockExpression
+  | UnsafeBlockExpression // UnsafeBlockExpression
+  | LoopExpression        // LoopExpression
+  | IfExpression          // IfExpression
+  | MatchExpression       // MatchExpression
+}
+
+UnaryOperator = {
+    BorrowExpression      // BorrowExpression
+  | DereferenceExpression // DereferenceExpression
+  | NegationExpression    // NegationExpression
+}
+BorrowExpression = { "&" ~ (KW_RAW ~ (KW_CONST | KW_MUT) | KW_MUT)? }
+DereferenceExpression = { "*" }
+NegationExpression = { "-" | "!" }
+BinaryOperator = @{
+    "||" | "&&" | "<<" ~ !"=" | ">>" ~ !"=" | "==" | "!=" | "<=" | ">=" | "<" | ">"
+  | ("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^") ~ !"="
+}
+AssignmentOperator = @{ "<<=" | ">>=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "=" ~ !("=" | ">") }
+RangeOperator = @{ "..=" | ".." ~ !"." }
+
+TryPropagationExpression = { "?" }
+AwaitExpression = { "." ~ KW_AWAIT }
+MethodCallExpression = { "." ~ PathExprSegment ~ "(" ~ CallParams? ~ ")" }
+FieldExpression = { "." ~ IDENTIFIER }
+TupleIndexingExpression = { "." ~ TUPLE_INDEX }
+CallExpression = { "(" ~ CallParams? ~ ")" }
+IndexExpression = { "[" ~ Expression ~ "]" }
+TypeCastExpression = { KW_AS ~ TypeNoBounds }
+CallParams = { Expression ~ ("," ~ Expression)* ~ ","? }
+
+LiteralExpression = {
+    CHAR_LITERAL            // CharLiteral
+  | STRING_LITERAL          // StringLiteral
+  | RAW_STRING_LITERAL      // RawStringLiteral
+  | BYTE_LITERAL            // ByteLiteral
+  | BYTE_STRING_LITERAL     // ByteStringLiteral
+  | RAW_BYTE_STRING_LITERAL // RawByteStringLiteral
+  | C_STRING_LITERAL        // CStringLiteral
+  | RAW_C_STRING_LITERAL    // RawCStringLiteral
+  | FLOAT_LITERAL           // FloatLiteral
+  | INTEGER_LITERAL         // IntegerLiteral
+  | KW_TRUE                 // True
+  | KW_FALSE                // False
+}
+PathExpression = {
+    PathInExpression          // PathInExpression
+  | QualifiedPathInExpression // QualifiedPathInExpression
+}
+BlockExpression = { "{" ~ InnerAttribute* ~ Statements? ~ "}" }
+// rewrite: `ExpressionStatement` reads the tail expression.
+Statements = { Statement+ }
+AsyncBlockExpression = { KW_ASYNC ~ KW_MOVE? ~ BlockExpression }
+ConstBlockExpression = { KW_CONST ~ BlockExpression }
+UnsafeBlockExpression = { KW_UNSAFE ~ BlockExpression }
+ArrayExpression = { "[" ~ ArrayElements? ~ "]" }
+ArrayElements = {
+    Expression ~ ";" ~ Expression                 // Repeated
+  | Expression ~ ("," ~ Expression)* ~ ","?       // Listed
+}
+GroupedExpression = { "(" ~ Expression ~ ")" }
+TupleExpression = { "(" ~ TupleElements? ~ ")" }
+TupleElements = { (Expression ~ ",")+ ~ Expression? }
+StructExpression = { PathInExpression ~ "{" ~ StructExpressionBody? ~ "}" }
+StructExpressionBody = {
+    StructExprFields // Fields
+  | StructBase       // Base
+}
+StructExprFields = { StructExprField ~ ("," ~ StructExprField)* ~ ("," ~ StructBase?)? }
+StructExprField = {
+    OuterAttribute* ~ IDENTIFIER ~ ":" ~ Expression  // Named
+  | OuterAttribute* ~ TUPLE_INDEX ~ ":" ~ Expression // Numbered
+  | OuterAttribute* ~ IDENTIFIER                     // Shorthand
+}
+StructBase = { ".." ~ Expression }
+ClosureExpression = { KW_ASYNC? ~ KW_MOVE? ~ ClosureParams ~ ClosureBody }
+ClosureParams = {
+    "||"                              // Empty
+  | "|" ~ ClosureParameters? ~ "|"    // Listed
+}
+ClosureBody = {
+    "->" ~ TypeNoBounds ~ BlockExpression // Typed
+  | Expression                            // Expression
+}
+ClosureParameters = { ClosureParam ~ ("," ~ ClosureParam)* ~ ","? }
+ClosureParam = { OuterAttribute* ~ PatternNoTopAlt ~ (":" ~ Type)? }
+LoopExpression = {
+    LoopLabel? ~ InfiniteLoopExpression  // InfiniteLoopExpression
+  | LoopLabel? ~ PredicateLoopExpression // PredicateLoopExpression
+  | LoopLabel? ~ IteratorLoopExpression  // IteratorLoopExpression
+  | LoopLabel ~ LabelBlockExpression     // LabelBlockExpression
+}
+InfiniteLoopExpression = { KW_LOOP ~ BlockExpression }
+PredicateLoopExpression = { KW_WHILE ~ Conditions ~ BlockExpression }
+IteratorLoopExpression = { KW_FOR ~ Pattern ~ KW_IN ~ ExpressionExceptStruct ~ BlockExpression }
+LoopLabel = { LIFETIME_OR_LABEL ~ ":" }
+LabelBlockExpression = { BlockExpression }
+BreakExpression = { KW_BREAK ~ LIFETIME_OR_LABEL? ~ Expression? }
+ContinueExpression = { KW_CONTINUE ~ LIFETIME_OR_LABEL? }
+ReturnExpression = { KW_RETURN ~ Expression? }
+UnderscoreExpression = { KW_UNDERSCORE }
+IfExpression = { KW_IF ~ Conditions ~ BlockExpression ~ (KW_ELSE ~ ElseBranch)? }
+ElseBranch = {
+    BlockExpression // Block
+  | IfExpression    // If
+}
+Conditions = { LetChain }
+LetChain = { LetChainCondition ~ ("&&" ~ LetChainCondition)* }
+LetChainCondition = {
+    OuterAttribute* ~ KW_LET ~ Pattern ~ "=" ~ Scrutinee // Let
+  | ExpressionExceptStruct                              // Expression
+}
+MatchExpression = { KW_MATCH ~ Scrutinee ~ "{" ~ InnerAttribute* ~ MatchArms? ~ "}" }
+Scrutinee = { ExpressionExceptStruct }
+MatchArms = { (MatchArm ~ "=>" ~ MatchArmExpression)+ }
+// rewrite: a block-like expression ends its arm unless `.` or `?` follows; any other arm takes `,` unless `}` ends
+// the match.
+MatchArmExpression = {
+    ExpressionWithBlock ~ !("." | "?") ~ ","? // WithBlock
+  | Expression ~ ("," | &"}")               // WithoutBlock
+}
+MatchArm = { OuterAttribute* ~ Pattern ~ MatchArmGuard? }
+MatchArmGuard = { KW_IF ~ MatchConditions }
+MatchConditions = { MatchGuardChain }
+MatchGuardChain = { MatchGuardCondition ~ ("&&" ~ MatchGuardCondition)* }
+MatchGuardCondition = {
+    OuterAttribute* ~ KW_LET ~ Pattern ~ "=" ~ MatchGuardScrutinee // Let
+  | Expression                                                     // Expression
+}
+MatchGuardScrutinee = { Expression }
+
+// ---- Paths ----
+
+SimplePath = { "::"? ~ SimplePathSegment ~ ("::" ~ SimplePathSegment)* }
+SimplePathSegment = {
+    IDENTIFIER      // Identifier
+  | KW_SUPER        // Super
+  | KW_SELF_VALUE   // Own
+  | KW_CRATE        // Crate
+  | KW_DOLLAR_CRATE // DollarCrate
+}
+PathInExpression = { "::"? ~ PathExprSegment ~ ("::" ~ PathExprSegment)* }
+PathExprSegment = { PathIdentSegment ~ ("::" ~ GenericArgs)? }
+PathIdentSegment = {
+    IDENTIFIER      // Identifier
+  | KW_SUPER        // Super
+  | KW_SELF_VALUE   // Own
+  | KW_SELF_TYPE    // OwnType
+  | KW_CRATE        // Crate
+  | KW_DOLLAR_CRATE // DollarCrate
+}
+GenericArgs = {
+    "<" ~ GenericArgList? ~ ">"                            // Angle
+  | "(" ~ TypeList? ~ ")" ~ ("->" ~ TypeNoBounds)?          // Parenthesized
+}
+GenericArgList = { GenericArg ~ ("," ~ GenericArg)* ~ ","? }
+TypeList = { Type ~ ("," ~ Type)* ~ ","? }
+// rewrite: binding and bounds before `Type`, which takes their `TypePathSegment`; `GenericArgsConst` before `Type`,
+// its path form read as a type.
+GenericArg = {
+    Lifetime           // Lifetime
+  | GenericArgsConst   // GenericArgsConst
+  | GenericArgsBinding // GenericArgsBinding
+  | GenericArgsBounds  // GenericArgsBounds
+  | Type               // Type
+}
+GenericArgsConst = {
+    BlockExpression         // Block
+  | LiteralExpression       // Literal
+  | "-" ~ LiteralExpression // Negative
+}
+GenericArgsBinding = { TypePathSegment ~ "=" ~ Type }
+// rewrite: `COLON`, so `S::Ok` stays a type.
+GenericArgsBounds = { TypePathSegment ~ COLON ~ Bounds? }
+QualifiedPathInExpression = { QualifiedPathType ~ ("::" ~ PathExprSegment)+ }
+QualifiedPathType = { "<" ~ Type ~ (KW_AS ~ TypePath)? ~ ">" }
+QualifiedPathInType = { QualifiedPathType ~ ("::" ~ TypePathSegment)+ }
+TypePath = { "::"? ~ TypePathSegment ~ ("::" ~ TypePathSegment)* }
+TypePathSegment = { PathIdentSegment ~ ("::"? ~ GenericArgs)? }
+
+// ---- Patterns ----
+
+Pattern = { "|"? ~ PatternNoTopAlt ~ ("|" ~ PatternNoTopAlt)* }
+PatternNoTopAlt = {
+    ObsoleteRangePattern      // ObsoleteRangePattern
+  | ModernRangePattern        // ModernRangePattern
+  | PatternWithoutModernRange // PatternWithoutModernRange
+}
+PatternWithoutModernRange = {
+    LiteralPattern     // LiteralPattern
+  | StructPattern      // StructPattern
+  | TupleStructPattern // TupleStructPattern
+  | MacroInvocation    // MacroInvocation
+  | PathPattern        // PathPattern
+  | IdentifierPattern  // IdentifierPattern
+  | WildcardPattern    // WildcardPattern
+  | RestPattern        // RestPattern
+  | ReferencePattern   // ReferencePattern
+  | TuplePattern       // TuplePattern
+  | GroupedPattern     // GroupedPattern
+  | SlicePattern       // SlicePattern
+}
+LiteralPattern = { "-"? ~ LiteralExpression }
+IdentifierPattern = { KW_REF? ~ KW_MUT? ~ IDENTIFIER ~ ("@" ~ PatternNoTopAlt)? }
+WildcardPattern = { KW_UNDERSCORE }
+RestPattern = { ".." }
+ModernRangePattern = {
+    RangeInclusivePattern   // RangeInclusivePattern
+  | RangeExclusivePattern   // RangeExclusivePattern
+  | RangeFromPattern        // RangeFromPattern
+  | RangeToInclusivePattern // RangeToInclusivePattern
+  | RangeToExclusivePattern // RangeToExclusivePattern
+}
+RangeInclusivePattern = { RangePatternBound ~ "..=" ~ RangePatternBound }
+RangeExclusivePattern = { RangePatternBound ~ ".." ~ RangePatternBound }
+RangeFromPattern = { RangePatternBound ~ ".." }
+RangeToInclusivePattern = { "..=" ~ RangePatternBound }
+RangeToExclusivePattern = { ".." ~ RangePatternBound }
+ObsoleteRangePattern = { RangePatternBound ~ "..." ~ RangePatternBound }
+RangePatternBound = {
+    LiteralPattern // LiteralPattern
+  | PathExpression // PathExpression
+}
+ReferencePattern = { "&" ~ KW_MUT? ~ PatternWithoutModernRange }
+StructPattern = { PathInExpression ~ "{" ~ StructPatternElements? ~ "}" }
+StructPatternElements = {
+    StructPatternFields ~ ("," ~ StructPatternEtCetera?)? // Fields
+  | StructPatternEtCetera                                 // EtCetera
+}
+StructPatternFields = { StructPatternField ~ ("," ~ StructPatternField)* }
+StructPatternField = {
+    OuterAttribute* ~ TUPLE_INDEX ~ ":" ~ Pattern      // Numbered
+  | OuterAttribute* ~ IDENTIFIER ~ ":" ~ Pattern       // Named
+  | OuterAttribute* ~ KW_REF? ~ KW_MUT? ~ IDENTIFIER   // Shorthand
+}
+StructPatternEtCetera = { ".." }
+TupleStructPattern = { PathInExpression ~ "(" ~ TupleStructItems? ~ ")" }
+TupleStructItems = { Pattern ~ ("," ~ Pattern)* ~ ","? }
+TuplePattern = { "(" ~ TuplePatternItems? ~ ")" }
+TuplePatternItems = {
+    Pattern ~ ("," ~ Pattern)+ ~ ","? // Many
+  | Pattern ~ ","                     // One
+  | RestPattern                       // Rest
+}
+GroupedPattern = { "(" ~ Pattern ~ ")" }
+SlicePattern = { "[" ~ SlicePatternItems? ~ "]" }
+SlicePatternItems = { Pattern ~ ("," ~ Pattern)* ~ ","? }
+PathPattern = {
+    QualifiedPathInExpression                              // Qualified
+  | "::" ~ PathExprSegment ~ ("::" ~ PathExprSegment)*     // Global
+  | PathExprSegment ~ ("::" ~ PathExprSegment)+            // Nested
+}
+
+// ---- Types ----
+
+// rewrite: `TypeNoBounds` gives way when a `+` follows, so `dyn A + B` and `impl A + B` reach their bounds.
+Type = {
+    TypeNoBounds ~ !"+" // TypeNoBounds
+  | ImplTraitType       // ImplTraitType
+  | TraitObjectType     // TraitObjectType
+}
+TypeNoBounds = {
+    ParenthesizedType       // ParenthesizedType
+  | ImplTraitTypeOneBound   // ImplTraitTypeOneBound
+  | MacroInvocation         // MacroInvocation
+  | TraitObjectTypeOneBound // TraitObjectTypeOneBound
+  | TypePath                // TypePath
+  | TupleType               // TupleType
+  | NeverType               // NeverType
+  | RawPointerType          // RawPointerType
+  | ReferenceType           // ReferenceType
+  | ArrayType               // ArrayType
+  | SliceType               // SliceType
+  | InferredType            // InferredType
+  | QualifiedPathInType     // QualifiedPathInType
+  | BareFunctionType        // BareFunctionType
+}
+ParenthesizedType = { "(" ~ Type ~ ")" }
+ImplTraitType = { KW_IMPL ~ Bounds }
+ImplTraitTypeOneBound = { KW_IMPL ~ TraitBound }
+TraitObjectType = {
+    KW_DYN ~ Bounds // Dyn
+  | Bounds          // Bare
+}
+TraitObjectTypeOneBound = {
+    KW_DYN ~ TraitBound // Dyn
+  | TraitBound          // Bare
+}
+TupleType = {
+    "(" ~ ")"                         // Unit
+  | "(" ~ (Type ~ ",")+ ~ Type? ~ ")" // Listed
+}
+NeverType = { "!" }
+RawPointerType = { "*" ~ (KW_MUT | KW_CONST) ~ TypeNoBounds }
+ReferenceType = { "&" ~ Lifetime? ~ KW_MUT? ~ TypeNoBounds }
+ArrayType = { "[" ~ Type ~ ";" ~ Expression ~ "]" }
+SliceType = { "[" ~ Type ~ "]" }
+InferredType = { KW_UNDERSCORE }
+BareFunctionType = {
+    ForLifetimes? ~ FunctionTypeQualifiers ~ KW_FN ~ "(" ~ FunctionParametersMaybeNamedVariadic? ~ ")"
+  ~ BareFunctionReturnType?
+}
+FunctionTypeQualifiers = { KW_UNSAFE? ~ (KW_EXTERN ~ Abi?)? }
+BareFunctionReturnType = { "->" ~ TypeNoBounds }
+FunctionParametersMaybeNamedVariadic = {
+    MaybeNamedFunctionParametersVariadic // Variadic
+  | MaybeNamedFunctionParameters         // Plain
+}
+MaybeNamedFunctionParameters = { MaybeNamedParam ~ ("," ~ MaybeNamedParam)* ~ ","? }
+// rewrite: the name ends at `COLON`, so `libc::size_t` stays a type.
+MaybeNamedParam = { OuterAttribute* ~ (MaybeNamedParamName ~ COLON)? ~ Type }
+MaybeNamedParamName = {
+    IDENTIFIER    // Identifier
+  | KW_UNDERSCORE // Underscore
+}
+MaybeNamedFunctionParametersVariadic = {
+    MaybeNamedParam ~ ("," ~ MaybeNamedParam)* ~ "," ~ OuterAttribute* ~ "..."
+}
+
+// ---- Miscellaneous ----
+
+Bounds = { Bound ~ ("+" ~ Bound)* ~ "+"? }
+Bound = {
+    Lifetime   // Lifetime
+  | TraitBound // TraitBound
+  | UseBound   // UseBound
+}
+TraitBound = {
+    TraitBoundModifier? ~ TypePath               // Plain
+  | "(" ~ TraitBoundModifier? ~ TypePath ~ ")"   // Parenthesized
+}
+TraitBoundModifier = {
+    "?"          // Maybe
+  | ForLifetimes // ForLifetimes
+}
+LifetimeBounds = { (Lifetime ~ "+")* ~ Lifetime? }
+Lifetime = {
+    LIFETIME_OR_LABEL // LifetimeOrLabel
+  | "'static"         // Static
+  | "'_"              // Elided
+}
+UseBound = { KW_USE ~ UseBoundGenericArgs }
+UseBoundGenericArgs = {
+    "<" ~ ">"                                                                // Empty
+  | "<" ~ UseBoundGenericArg ~ ("," ~ UseBoundGenericArg)* ~ ","? ~ ">"    // Listed
+}
+UseBoundGenericArg = {
+    Lifetime     // Lifetime
+  | IDENTIFIER   // Identifier
+  | KW_SELF_TYPE // OwnType
+}
+ForLifetimes = { KW_FOR ~ GenericParams }
