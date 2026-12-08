@@ -9,7 +9,8 @@
 Over the 6436 `.rs` files of a cargo registry, 106 MB:
 
 - syn reads 6435 files, and both grammars read 6430 of them. The other 5 use unstable features: `default fn` (specialization) in ahash and smallvec, and `type` in an `extern` block (extern types) in getrandom.
-- 12870 mutants of each kind, each a file with one edit. Both grammars agree on every mutant but 32, each with `:::`.
+- 12870 mutants of each kind, each a file with one edit. Both grammars agree on every mutant except 32, each with `:::`.
+- Both grammars also read the one file syn rejects, fxhash 0.2.1 `lib.rs`: its trait method `fn hash_word(&mut self, Self);` has a parameter with no pattern, as the 2015 edition allows.
 
 | edit | syn rejects | pest accepts | peggen accepts | syn accepts | pest rejects | peggen rejects |
 |---|---|---|---|---|---|---|
@@ -17,7 +18,7 @@ Over the 6436 `.rs` files of a cargo registry, 106 MB:
 | drop a word | 4940 | 116 | 116 | 7930 | 28 | 28 |
 | double a punctuation | 8079 | 251 | 283 | 4791 | 24 | 24 |
 
-Throughput over the 6430 files, on one thread pinned to one core (`taskset -c 2`), best of 3 runs:
+Throughput over the 6431 files both grammars read, on one thread pinned to one core (`taskset -c 2`), best of 3 runs:
 
 | parser | MB/s |
 |---|---|

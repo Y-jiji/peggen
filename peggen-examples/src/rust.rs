@@ -1,7 +1,7 @@
 //! Rust after the Rust Reference's grammar summary. One type per production, named as the Reference names it,
 //! matching without keeping anything; character productions sit inside regexes, attribute inputs and `asm!` operands
 //! stay token trees, and the operator and postfix expressions are variants of `Expression`. Each type's comment says
-//! where it departs from the Reference; `docs/RUST.md` lists every change.
+//! where it departs from the Reference; `docs/RUST.md` lists the changes to what it reads.
 use peggen::peggen;
 
 /// Puts `#[peggen(space = …, trim = false)]` on each item: Rust's whitespace, line comments, and block comments

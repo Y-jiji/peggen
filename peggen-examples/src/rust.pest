@@ -1,6 +1,6 @@
 // Rust after the grammar summary of the Rust Reference: lexer, attributes, items, expressions, macros, paths,
 // patterns, statements, types. Each alternative of a syntax rule sits on its own line, named in its comment. A
-// `rewrite:` comment marks each departure from the Reference; `docs/RUST.md` lists them all.
+// `rewrite:` comment marks each departure from the Reference; `docs/RUST.md` lists the changes to what it reads.
 
 // ---- Lexer ----
 
