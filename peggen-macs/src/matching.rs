@@ -31,18 +31,18 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
     quote! { #space #implement #(#singles)* #starts }
 }
 
-/// The body of `variant` for one case. `#[parse]`: `sequence` with `skip` at both edges. `#[error]`: takes
-/// `m.input()` at its start, runs `sequence` in `Mode::Error`, then records its message over what it matched with
-/// `MessageKind::Error`.
+/// The body of `variant` for one case. `#[parse]`: `sequence` with no `skip` at its edges, which `call` skips as
+/// `trim` says. `#[error]`: takes `m.input()` at its start, runs `sequence` in `Mode::Error`, then records its message
+/// over what it matched with `MessageKind::Error`.
 fn arm(grammar: &Grammar, case: usize) -> TokenStream {
     match &grammar.cases[case].attrs {
         Attr::Empty => TokenStream::new(),
         Attr::Parse(body) => {
-            let steps = sequence(grammar, &body.items, true, false);
+            let steps = sequence(grammar, &body.items, false, false);
             quote!({ #steps ::peggen::Failable::Success })
         }
         Attr::Error(message, body) => {
-            let steps = sequence(grammar, &body.items, true, true);
+            let steps = sequence(grammar, &body.items, false, true);
             quote!({
                 let from = m.input();
                 #steps
@@ -54,13 +54,12 @@ fn arm(grammar: &Grammar, case: usize) -> TokenStream {
     }
 }
 
-/// One statement per element; `skip` between elements, and also before the first and after the last when `edges`,
-/// unless `_` stands there. Elements before `%` take `Mode::Front` and after it `Mode::After`, or all `Mode::Error`
-/// when `error`.
-fn sequence(grammar: &Grammar, seq: &Seq, edges: bool, error: bool) -> TokenStream {
+/// One statement per element; `skip` between elements, and also before the first when `lead`, unless `_` stands
+/// there. Elements before `%` take `Mode::Front` and after it `Mode::After`, or all `Mode::Error` when `error`.
+fn sequence(grammar: &Grammar, seq: &Seq, lead: bool, error: bool) -> TokenStream {
     let skip = grammar.setup.space.as_ref().map(|_| quote! { m.skip(&PEGGEN_SPACE); });
     let (front, after) = if error { (Mode::Error, Mode::Error) } else { (Mode::Front, Mode::After) };
-    let mut glued = !edges;
+    let mut glued = !lead;
     let mut steps = TokenStream::new();
     let items = seq.front.iter().map(|elem| (elem, front)).chain(seq.after.iter().flatten().map(|elem| (elem, after)));
     for (elem, mode) in items {
@@ -73,9 +72,6 @@ fn sequence(grammar: &Grammar, seq: &Seq, edges: bool, error: bool) -> TokenStre
         }
         steps.extend(element(grammar, elem, mode));
         glued = false;
-    }
-    if edges && !glued {
-        steps.extend(skip);
     }
     steps
 }
@@ -160,9 +156,9 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     }
 }
 
-/// `impl Match`: `VARIANTS`, `PARSE`, `space`, `errors` (one `match` over the `#[parse]` cases), and `variant`: one
-/// `match` over `vix.0` that calls `MatchVariant<N>::variant` for each case with `#[parse]` or `#[error]`, and panics
-/// for the others.
+/// `impl Match`: `VARIANTS`, `PARSE`, `head`, `tail`, `errors` (one `match` over the `#[parse]` cases), and
+/// `variant`: one `match` over `vix.0` that calls `MatchVariant<N>::variant` for each case with `#[parse]` or
+/// `#[error]`, and panics for the others.
 fn implement(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let name = title.to_string();
@@ -185,10 +181,11 @@ fn implement(grammar: &Grammar) -> TokenStream {
         let case = number(case);
         Some(quote!(#case => &[#(::peggen::VIx(#fixes)),*],))
     });
-    let space = match grammar.setup.space {
-        Some(_) => quote!(::core::option::Option::Some(&PEGGEN_SPACE)),
-        None => quote!(::core::option::Option::None),
+    let edge = |side: bool| match (&grammar.setup.space, side) {
+        (Some(_), true) => quote!(::core::option::Option::Some(&PEGGEN_SPACE)),
+        _ => quote!(::core::option::Option::None),
     };
+    let (head, tail) = (edge(grammar.setup.start), edge(grammar.setup.trail));
     let calls = (0..grammar.cases.len()).filter(|&case| !matches!(grammar.cases[case].attrs, Attr::Empty)).map(|case| {
         let case = number(case);
         quote!(#case => <Self as ::peggen::MatchVariant<#case>>::variant(m, first),)
@@ -197,8 +194,11 @@ fn implement(grammar: &Grammar) -> TokenStream {
         impl #ig ::peggen::Match for #title #tg #wc {
             const VARIANTS: &'static [&'static str] = &[#(#names),*];
             const PARSE: &'static [::peggen::VIx] = &[#(::peggen::VIx(#every)),*];
-            fn space() -> ::core::option::Option<&'static ::peggen::Regex> {
-                #space
+            fn head() -> ::core::option::Option<&'static ::peggen::Regex> {
+                #head
+            }
+            fn tail() -> ::core::option::Option<&'static ::peggen::Regex> {
+                #tail
             }
             fn errors(vix: ::peggen::VIx) -> &'static [::peggen::VIx] {
                 match vix.0 {

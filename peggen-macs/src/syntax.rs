@@ -1,12 +1,16 @@
 use syn::parse::{Parse, ParseStream};
-use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitStr, Path, Token, Type};
+use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitBool, LitStr, Path, Token, Type};
 
 /// `#[peggen(…)]` arguments.
 pub struct Setup {
-    /// `space = r"…"`: the regex skipped before, between and after the elements of each rule.
+    /// `space = r"…"`: the regex skipped between the elements of each rule, and around a call as `trim` says.
     pub space: Option<LitStr>,
     /// `extra = T`: closures get `&mut T` as their last argument.
     pub extra: Option<Type>,
+    /// Whether a call skips `space` before its match: `trim = true` or `trim = start`.
+    pub start: bool,
+    /// Whether a call skips `space` after its match: `trim = true` or `trim = end`.
+    pub trail: bool,
 }
 
 /// The annotated enum or struct.
@@ -56,7 +60,7 @@ pub enum Elem {
     Plain(LitStr),
     /// `r"abc"`: a regex and the index of its static.
     Regex(LitStr, usize),
-    /// `_`: no space here.
+    /// `_`: no space here, between two elements.
     Glued,
     /// `Type` or `Type@{V1, V2}`; an empty list means every `#[parse]` variant.
     Typed(Path, Vec<Ident>),
@@ -147,22 +151,41 @@ pub fn grammar(attr: proc_macro2::TokenStream, item: &mut Item) -> syn::Result<G
 
 impl Parse for Setup {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let mut setup = Setup { space: None, extra: None };
+        let mut setup = Setup { space: None, extra: None, start: false, trail: false };
+        let (mut trim, mut space) = (None, None);
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
             if key == "space" {
                 setup.space = Some(input.parse()?);
+                space = Some(key.span());
             } else if key == "extra" {
                 setup.extra = Some(input.parse()?);
+            } else if key == "trim" {
+                (setup.start, setup.trail) = if input.peek(LitBool) {
+                    let both = input.parse::<LitBool>()?.value;
+                    (both, both)
+                } else {
+                    let side: Ident = input.parse()?;
+                    match side.to_string().as_str() {
+                        "start" => (true, false),
+                        "end" => (false, true),
+                        _ => return Err(syn::Error::new(side.span(), "expected `true`, `false`, `start` or `end`")),
+                    }
+                };
+                trim = Some(key.span());
             } else {
-                return Err(syn::Error::new(key.span(), "expected `space` or `extra`"));
+                return Err(syn::Error::new(key.span(), "expected `space`, `extra` or `trim`"));
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
             }
         }
-        Ok(setup)
+        match (trim, space) {
+            (Some(span), None) => Err(syn::Error::new(span, "`trim` needs `space`")),
+            (None, Some(span)) => Err(syn::Error::new(span, "`space` needs `trim = true | false | start | end`")),
+            _ => Ok(setup),
+        }
     }
 }
 

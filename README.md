@@ -12,7 +12,7 @@ JSON (RFC 8259), from `peggen-examples/src/json.rs` (`unescape` decodes the esca
 
 ```rust
 /// A JSON text (RFC 8259): one value, with whitespace skipped around it and between its parts.
-#[peggen(space = r"[ \t\n\r]*")]
+#[peggen(space = r"[ \t\n\r]*", trim = true)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
     #[parse("null")]
@@ -47,7 +47,7 @@ A calculator with precedence, left recursion and recovery from an unclosed paren
 
 ```rust
 /// The README calculator: `+` and `-` bind looser than `*` and `/`; all four associate to the left.
-#[peggen(space = r"\s*")]
+#[peggen(space = r"\s*", trim = true)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum CalcEx {
     #[parse(

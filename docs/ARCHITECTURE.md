@@ -34,7 +34,8 @@ It manages that semantics of the language a **variant** can use.
 - We put [error handling](ERROR.md) in a separate chapter.
 
 Code generation: one `Matcher` call per element
-- `"abc"` -> `m.literal("abc")`, `r"abc"` -> `m.regex(&regex)`, space -> `m.skip(&space)` unless `_`
+- `"abc"` -> `m.literal("abc")`, `r"abc"` -> `m.regex(&regex)`, space between elements -> `m.skip(&space)` unless `_`
+- around a call, `call` skips `Type::head()` before and `Type::tail()` after, once for all its variants
 - `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(LIST, KINDS, TGIX)` with `LIST` being `const { &[vix::<Type>("V1")] }`, `KINDS` and `TGIX` as above
 - `(exp)?` -> `m.repeat(0, 1, ...)`, `(exp) sep *` -> `m.repeat(0, usize::MAX, ...)`
 
@@ -59,7 +60,7 @@ Peggen's syntax is macro-flavored.
 * `r"abc"` matching a regex (a raw string literal, follow regex grammar; write `r#"..."#` when the regex contains `"`); the macro compiles it into a DFA at compile time, so a Unicode word boundary (`\b`, `\B`, `\b{…}`, `\<`, `\>`) fails to compile: write `(?-u:\b)` for an ASCII one
 * without `r`, simple `"abc"` matches plain text
 * no `!` / `&` predicates; exclude keywords inside the regex (e.g. `r"int(?-u:\b)"`) and by variant order
-* whitespace (the `space` regex) is skipped automatically before, between and after the elements of each rule; `_` at one of these spots means no whitespace there
+* whitespace (the `space` regex) is skipped automatically between the elements of each rule, unless `_` stands there; around a whole call of the type, `trim` decides
 * `var` parse and store as `var`
     * parse by default expression, follow the peggen expression binded to `var`'s type
 * `var = (exp)` parse and store as `var`
@@ -75,12 +76,13 @@ Peggen's syntax is macro-flavored.
 * an expression can be a type directly; a bare `Type` tries every variant in declaration order
 * `Type@{V1, V2, ...}` parse `Type` using only the rules of variants `V1, V2, ...`, listed in the order `Type` declares them, each once; a list out of that order fails to compile
 * `prefix % rest` if `prefix` matches, `rest` must match, otherwise the input is wrong (an error, not a backtrack); `%` splits the sequence it appears in
-* `_` turns off the automatic space skip at that point: no whitespace is allowed there
+* `_` turns off the automatic space skip between two elements: no whitespace is allowed there; at a rule's start or end it fails to compile
 
 Attributes: 
 * `#[peggen(extra = T)]` passes `&mut T` to every closure as its last argument. 
-* `#[peggen(space = r"\s*")]` matching spaces. 
+* `#[peggen(space = r"\s*", trim = true)]` matching spaces. 
     * without `space`, no whitespace is skipped
+    * `trim = true | false | start | end`: whether a call of the type skips spaces before and after its match; required with `space`, rejected without it
 * `#[parse(...)]` fills peggen expression: on each variant of an enum, or once on a struct for its single rule. 
 * `#[error("..." : ...)]` is the fallback of the `#[parse]` variant before it. 
     * message and pattern. 

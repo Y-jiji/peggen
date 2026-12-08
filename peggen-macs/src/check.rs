@@ -5,7 +5,8 @@ use syn::Ident;
 /// Turns a bare name that names a field into `Elem::Field`, numbers the regexes, and rejects with a spanned error:
 /// a regex that `automaton::compile` rejects; an `@{…}` name that is not a `#[parse]` variant of this enum in a
 /// `#[parse]` rule, or not a `#[parse]` or `#[error]` variant in an `#[error]` rule; a field bound twice or never;
-/// `var =` next to an end-of-rule closure. Left recursion is handled at runtime.
+/// `var =` next to an end-of-rule closure; `_` at a rule's start or end, where `trim` decides. Left recursion is
+/// handled at runtime.
 pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.type_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
@@ -31,6 +32,10 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
         done?;
         let entry = &grammar.cases[case];
         let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs else { continue };
+        let mut elems = body.items.front.iter().chain(body.items.after.iter().flatten());
+        if matches!(elems.next(), Some(Elem::Glued)) || matches!(elems.last(), Some(Elem::Glued)) {
+            return Err(syn::Error::new(entry.title.span(), "`_` at a rule's edge: use `#[peggen(trim = …)]`"));
+        }
         let bound: Vec<&Ident> = body.items.front.iter().chain(body.items.after.iter().flatten())
             .filter_map(|elem| match elem {
                 Elem::Field(name, _) | Elem::Bound(name, _) => Some(name),

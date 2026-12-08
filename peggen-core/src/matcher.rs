@@ -22,7 +22,7 @@ pub struct Matcher<'a> {
 struct Call {
     /// The type and the ordered variants this call tries.
     group: TGIx,
-    /// Input left where it started, measured after the type's spaces.
+    /// Input left where it started, after `Ty::head`.
     place: usize,
     /// A call of the same group started at the same position inside it, so it grows after the first match.
     found: bool,
@@ -242,11 +242,36 @@ impl<'a> Matcher<'a> {
         self.stack.push(Tag::Variant(vix, group, span, quiet), base.stack);
     }
 
-    /// One call of `group`. It `skip`s a quiet `Variant` or a `Hole` of `group` from here that `ahead` gives first.
-    /// Where no running call started at its place after `Ty::space`, `Memo::skip` may give `Mismatch` or a `Hole`,
-    /// and else `run`'s quiet `Success` or `Mismatch` goes to `Memo::cache`. Elsewhere it just `run`s.
+    /// One call of `group`: skips `Ty::head`, matches through `trimmed`, then skips `Ty::tail` after `Success`, or
+    /// puts the input back where it was after `Mismatch`.
     /// Caller obligation: `group` is `Ty::BARE.with(list).tgix()`; `kinds` is `branches::<Ty, _>(list)`.
     fn call<Ty: Match>(
+        &mut self, group: TGIx, list: &'static [VIx], kinds: &'static [(Branch, Branch)],
+    ) -> Failable {
+        let before = self.input;
+        if let Some(rx) = Ty::head() {
+            self.skip(rx);
+        }
+        match self.trimmed::<Ty>(group, list, kinds) {
+            Failable::Success => {
+                if let Some(rx) = Ty::tail() {
+                    self.skip(rx);
+                }
+                Failable::Success
+            }
+            Failable::Mismatch => {
+                self.input = before;
+                Failable::Mismatch
+            }
+            done => done,
+        }
+    }
+
+    /// The call after `Ty::head`. It `skip`s a quiet `Variant` or a `Hole` of `group` from here that `ahead` gives
+    /// first. Where no running call started here, `Memo::skip` may give `Mismatch` or a `Hole`, and else `run`'s
+    /// quiet `Success` or `Mismatch` goes to `Memo::cache`. Elsewhere it just `run`s.
+    /// Caller obligation: as `call`.
+    fn trimmed<Ty: Match>(
         &mut self, group: TGIx, list: &'static [VIx], kinds: &'static [(Branch, Branch)],
     ) -> Failable {
         let reuse = match self.stack.ahead().next() {
@@ -261,13 +286,11 @@ impl<'a> Matcher<'a> {
             self.input = &self.input[len..];
             return Failable::Success;
         }
-        let blank = Ty::space().and_then(|rx| rx.find(self.input)).unwrap_or(0);
-        let place = self.input.len() - blank;
+        let place = self.input.len();
         if !self.free(place) {
-            return self.run::<Ty>(group, place, list, kinds).0;
+            return self.run::<Ty>(group, list, kinds).0;
         }
-        let pos = self.input.len();
-        match self.cache.skip(pos, group) {
+        match self.cache.skip(place, group) {
             Some(Known::Fails) => return Failable::Mismatch,
             Some(Known::Takes(len, Rerun::Group(..))) => {
                 self.hole(group, len);
@@ -276,38 +299,35 @@ impl<'a> Matcher<'a> {
             _ => {}
         }
         let error = self.error.len();
-        match self.run::<Ty>(group, place, list, kinds) {
+        match self.run::<Ty>(group, list, kinds) {
             (Failable::Success, forks) if self.error.len() == error => {
                 let rerun = Rerun::Group(Self::again::<Ty>, list, kinds);
-                self.cache.cache(pos, group, Known::Takes(pos - self.input.len(), rerun), forks);
+                self.cache.cache(place, group, Known::Takes(place - self.input.len(), rerun), forks);
                 Failable::Success
             }
             (Failable::Mismatch, forks) => {
-                self.cache.cache(pos, group, Known::Fails, forks);
+                self.cache.cache(place, group, Known::Fails, forks);
                 Failable::Mismatch
             }
             (done, _) => done,
         }
     }
 
-    /// `call` with neither reuse nor `Memo`: finds the place after `Ty::space`, then `run`s. A `Hole` of `group` runs
-    /// through it in `end`.
+    /// `call` with no spaces skipped, no reuse and no `Memo`: `run`s here. A `Hole` of `group`, whose text lies
+    /// between the call's spaces, runs through it in `end`.
     /// Caller obligation: as `call`.
     fn again<Ty: Match>(
         &mut self, group: TGIx, list: &'static [VIx], kinds: &'static [(Branch, Branch)],
     ) -> Failable {
-        let blank = Ty::space().and_then(|rx| rx.find(self.input)).unwrap_or(0);
-        let place = self.input.len() - blank;
-        self.run::<Ty>(group, place, list, kinds).0
+        self.run::<Ty>(group, list, kinds).0
     }
 
-    /// Loop detection: `Mismatch` and a mark if a call of `group` runs at `place`. Else `choose`, and `grow` if
-    /// marked, with `kinds`, on a `track` entry; at the end it `settle`s and pops the entry, adding its forks to its
-    /// caller's. Returns the call's forks too.
-    /// Caller obligation: as `call`; `place` is the input left after `Ty::space`.
-    fn run<Ty: Match>(
-        &mut self, group: TGIx, place: usize, list: &[VIx], kinds: &[(Branch, Branch)],
-    ) -> (Failable, usize) {
+    /// Loop detection: `Mismatch` and a mark if a call of `group` runs at the input left now. Else `choose`, and
+    /// `grow` if marked, with `kinds`, on a `track` entry; at the end it `settle`s and pops the entry, adding its
+    /// forks to its caller's. Returns the call's forks too.
+    /// Caller obligation: as `call`.
+    fn run<Ty: Match>(&mut self, group: TGIx, list: &[VIx], kinds: &[(Branch, Branch)]) -> (Failable, usize) {
+        let place = self.input.len();
         let looping = self.track.iter_mut().rev()
             .take_while(|call| call.place == place)
             .find(|call| call.group == group)

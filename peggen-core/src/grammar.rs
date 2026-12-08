@@ -6,8 +6,11 @@ pub trait Match: LeftRecursion {
     const VARIANTS: &'static [&'static str];
     /// The `#[parse]` variants in declaration order: what a bare `Type` tries.
     const PARSE: &'static [VIx];
-    /// The `#[peggen(space = …)]` regex, if any; loop detection compares positions after the spaces it matches.
-    fn space() -> Option<&'static Regex>;
+    /// The `space` regex a call skips before its match, under `trim = true` or `start`; loop detection and `Memo`
+    /// key a call by the place after it.
+    fn head() -> Option<&'static Regex>;
+    /// The `space` regex a call skips after its match, under `trim = true` or `end`.
+    fn tail() -> Option<&'static Regex>;
     /// The `#[error]` variants after `#[parse]` variant `vix`, up to the next `#[parse]` one, in order; empty for any
     /// other `vix`.
     fn errors(vix: VIx) -> &'static [VIx];

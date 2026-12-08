@@ -1,7 +1,7 @@
 use peggen::{peggen, Message};
 
 /// The README calculator: `+` and `-` bind looser than `*` and `/`; all four associate to the left.
-#[peggen(space = r"\s*")]
+#[peggen(space = r"\s*", trim = true)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum CalcEx {
     #[parse(

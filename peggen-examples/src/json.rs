@@ -1,7 +1,7 @@
 use peggen::{peggen, Message};
 
 /// A JSON text (RFC 8259): one value, with whitespace skipped around it and between its parts.
-#[peggen(space = r"[ \t\n\r]*")]
+#[peggen(space = r"[ \t\n\r]*", trim = true)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
     #[parse("null")]
