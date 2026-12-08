@@ -1,22 +1,25 @@
+use crate::chain::Chain;
 use crate::{Tag, VIx};
 
-/// Phase 2 state, finalized from a `Matcher` by `Matcher::end`: hands out tags from the front.
+/// Phase 2 state, finalized from a `Matcher` by `Matcher::end`: hands out the chain's tags in reading order.
 pub struct Assembler<'a> {
-    stack: Vec<Tag<'a>>,
+    /// The tags left, read through the chain's links.
+    stack: <Chain<Tag<'a>> as IntoIterator>::IntoIter,
+    /// How many tags it handed out, for panic messages.
     place: usize,
 }
 
 impl<'a> Assembler<'a> {
-    /// Starts at the first tag of `stack`.
-    pub fn new(stack: Vec<Tag<'a>>) -> Self {
-        Assembler { stack, place: 0 }
+    /// Starts at the first tag of `stack` in reading order.
+    pub(crate) fn new(stack: Chain<Tag<'a>>) -> Self {
+        Assembler { stack: stack.into_iter(), place: 0 }
     }
 
     /// Takes a `Variant` tag and returns its `VIx`. Panics on another tag or past the end.
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
     pub fn variant(&mut self) -> VIx {
-        match self.stack.get(self.place) {
-            Some(&Tag::Variant(vix, ..)) => {
+        match self.stack.next() {
+            Some(Tag::Variant(vix, ..)) => {
                 self.place += 1;
                 vix
             }
@@ -27,8 +30,8 @@ impl<'a> Assembler<'a> {
     /// Takes a `Text` tag and returns its text. Panics on another tag or past the end.
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
     pub fn text(&mut self) -> &'a str {
-        match self.stack.get(self.place) {
-            Some(&Tag::Text(text)) => {
+        match self.stack.next() {
+            Some(Tag::Text(text)) => {
                 self.place += 1;
                 text
             }
@@ -39,8 +42,8 @@ impl<'a> Assembler<'a> {
     /// Takes a `Many` tag and returns its item count. Panics on another tag or past the end.
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
     pub fn many(&mut self) -> usize {
-        match self.stack.get(self.place) {
-            Some(&Tag::Many(count)) => {
+        match self.stack.next() {
+            Some(Tag::Many(count)) => {
                 self.place += 1;
                 count
             }

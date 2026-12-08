@@ -9,9 +9,9 @@ pub enum Tag<'a> {
     Variant(VIx, TGIx, &'a str, bool),
     /// One `repeat`: how many items matched. Read before the items, pushed after them.
     Many(usize),
-    /// A call, or a repetition's remaining items, that a kept decision skipped: its `TGIx`, the input from its start,
-    /// and how many bytes it took. `end` puts its tags in its place, so `Assembler` never reads one.
-    Hole(TGIx, &'a str, usize),
+    /// A call, or a repetition's remaining items, that a kept decision skipped: its `TGIx` and the text it took.
+    /// `end` links its tags into its place, so `Assembler` never reads one.
+    Hole(TGIx, &'a str),
 }
 
 /// A variant's declaration index within its type.

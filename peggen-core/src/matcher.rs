@@ -1,4 +1,4 @@
-use crate::chain::{self, Chain};
+use crate::chain::{self, Chain, Scan};
 use crate::memo::{Known, Memo, Rerun, Step};
 use crate::{Assembler, Branch, Hotness, Match, Message, MessageKind, Regex, Tag, TGIx, VIx};
 
@@ -12,8 +12,10 @@ pub struct Matcher<'a> {
     input: &'a str,
     /// Calls of variant groups still running, outermost first; for loop detection. Rewinding leaves it alone.
     track: Vec<Call>,
-    /// Hits and decisions, kept across calls and rewinds; boxed, so `fill` can lend it to a matcher of its own.
-    cache: Box<Memo<'a>>,
+    /// Hits and decisions, kept across calls and rewinds.
+    cache: Memo<'a>,
+    /// The input given to `with`; `fill` cuts a hole's rest from it.
+    whole: &'a str,
 }
 
 /// One running call of a variant group; 32 bytes.
@@ -67,8 +69,8 @@ impl<'a> Matcher<'a> {
 
     /// Starts at the front of `input` with no tags, no messages, and nothing remembered; keeps decisions by `hot`.
     pub fn with(input: &'a str, hot: Hotness) -> Self {
-        let cache = Box::new(Memo::new(input.len(), hot));
-        Matcher { stack: Chain::new(), error: Vec::new(), input, track: Vec::new(), cache }
+        let cache = Memo::new(input.len(), hot);
+        Matcher { stack: Chain::new(), error: Vec::new(), input, track: Vec::new(), cache, whole: input }
     }
 
     /// The input not yet matched; an `#[error]` variant takes it at its start to find its span.
@@ -211,15 +213,15 @@ impl<'a> Matcher<'a> {
         self.error.push(Message { span, kind, text });
     }
 
-    /// Ends phase 1 after matching returned `done`. `Success` with no input left: `Ok` with an `Assembler` over the
-    /// tags from `expand`, and the messages. `Success` with input left, `Mismatch` or `Failure`: `Err` with the
-    /// messages and a `Fatal` "parsing stops here" over the input left. `Fatal`: `Err` with the messages.
-    /// Caller obligation: `done` is what the last element matched on this matcher returned.
+    /// Ends phase 1. `Success` with no input left: `Ok` with an `Assembler` over the chain after `expand`, and the
+    /// messages. Else `Err` with the messages, plus a `Fatal` "parsing stops here" over the input left unless `done`
+    /// is `Fatal`. Caller obligation: `done` is what the last element matched here returned. Holding the matcher by
+    /// value, it fulfills `expand`'s.
     pub fn end(mut self, done: Failable) -> Result<(Assembler<'a>, Vec<Message<'a>>), Vec<Message<'a>>> {
         match done {
             Failable::Success if self.input.is_empty() => {
-                let (tags, error) = self.expand();
-                Ok((Assembler::new(tags), error))
+                self.expand();
+                Ok((Assembler::new(self.stack), self.error))
             }
             Failable::Fatal => Err(self.error),
             _ => {
@@ -251,7 +253,7 @@ impl<'a> Matcher<'a> {
             Some(&Tag::Variant(_, old, span, true)) if old == group && span.as_ptr() == self.input.as_ptr() => {
                 Some(span.len())
             }
-            Some(&Tag::Hole(old, rest, len)) if old == group && rest.as_ptr() == self.input.as_ptr() => Some(len),
+            Some(&Tag::Hole(old, text)) if old == group && text.as_ptr() == self.input.as_ptr() => Some(text.len()),
             _ => None,
         };
         if let Some(len) = reuse {
@@ -426,30 +428,35 @@ impl<'a> Matcher<'a> {
     /// Pushes a `Hole` of `owner` over the next `len` bytes, and eats them.
     fn hole(&mut self, owner: TGIx, len: usize) {
         let now = self.stack.snapshot();
-        self.stack.push(Tag::Hole(owner, self.input, len), now);
+        self.stack.push(Tag::Hole(owner, &self.input[..len]), now);
         self.input = &self.input[len..];
     }
 
-    /// Runs the `Hole` of `owner` over `len` bytes of `rest` again, on a matcher of its own over `rest` with `cache`;
-    /// returns its tags in reading order and `cache`. Panics unless `Memo::skip` gives a `Takes` for it, and the run,
-    /// with no message, eats exactly `len` bytes and, for items, the decided count.
-    fn fill(cache: Box<Memo<'a>>, owner: TGIx, rest: &'a str, len: usize) -> (Vec<Tag<'a>>, Box<Memo<'a>>) {
-        let mut m = Matcher { stack: Chain::new(), error: Vec::new(), input: rest, track: Vec::new(), cache };
-        let (done, found, wanted) = match m.cache.skip(rest.len(), owner) {
+    /// Runs the `Hole` of `owner` over `text` again on this matcher, from `text` to the end of `whole`, pushing its
+    /// tags at the current point. Panics unless `Memo::skip` gives a `Takes` for it, and the run, with no new
+    /// message, eats exactly `text` and, for items, the decided count.
+    /// Caller obligation: as `expand`; `Chain::open` gave this hole.
+    fn fill(&mut self, owner: TGIx, text: &'a str) {
+        let from = (text.as_ptr() as usize).checked_sub(self.whole.as_ptr() as usize);
+        let from = from.filter(|&from| from + text.len() <= self.whole.len());
+        let rest = &self.whole[from.expect("peggen: a hole's text lies outside the input")..];
+        let (error, len) = (self.error.len(), text.len());
+        self.input = rest;
+        let (done, found, wanted) = match self.cache.skip(rest.len(), owner) {
             Some(Known::Takes(took, Rerun::Group(again, list, kinds))) if took == len => {
-                (again(&mut m, owner, list, kinds), 0, 0)
+                (again(self, owner, list, kinds), 0, 0)
             }
             Some(Known::Takes(took, Rerun::Items(sep, item, after, max, count))) if took == len && count > 0 => {
                 let step = match after {
-                    true => match sep(&mut m) {
-                        Failable::Success => item(&mut m),
+                    true => match sep(self) {
+                        Failable::Success => item(self),
                         other => other,
                     },
-                    false => item(&mut m),
+                    false => item(self),
                 };
                 match step {
-                    Failable::Success if m.input.len() < rest.len() => {
-                        let (done, more) = m.items(sep, item, true, max - 1);
+                    Failable::Success if self.input.len() < rest.len() => {
+                        let (done, more) = self.items(sep, item, true, max - 1);
                         (done, more + 1, count)
                     }
                     other => (other, 0, count),
@@ -457,34 +464,25 @@ impl<'a> Matcher<'a> {
             }
             _ => panic!("peggen: a hole has no decision that takes its text"),
         };
-        match done {
-            Failable::Success if m.error.is_empty() && rest.len() - m.input.len() == len && found == wanted => {
-                (m.stack.iter().copied().collect(), m.cache)
-            }
-            _ => panic!("peggen: a hole ran again to another result"),
-        }
+        let same = self.error.len() == error && rest.len() - self.input.len() == len && found == wanted;
+        assert!(done == Failable::Success && same, "peggen: a hole ran again to another result");
     }
 
-    /// Its tags in reading order, each `Hole` replaced by its tags from `fill`, whose holes are replaced in turn
-    /// (one list of pending tags per open hole, no recursion), and its messages.
-    fn expand(self) -> (Vec<Tag<'a>>, Vec<Message<'a>>) {
-        let Matcher { stack, error, mut cache, .. } = self;
-        let mut tags = Vec::new();
-        let mut pending = vec![stack.iter().copied().collect::<Vec<_>>().into_iter()];
-        while let Some(top) = pending.last_mut() {
-            match top.next() {
-                Some(Tag::Hole(owner, rest, len)) => {
-                    let (inner, back) = Self::fill(cache, owner, rest, len);
-                    cache = back;
-                    pending.push(inner.into_iter());
-                }
-                Some(tag) => tags.push(tag),
-                None => {
-                    pending.pop();
-                }
-            }
+    /// If `Memo::everskip`, replaces each `Hole` in reading order with the tags `fill` pushes in its place, through
+    /// `Chain::open` and `Chain::close`, holes among those tags included, in one walk. Fulfills `Chain::open`'s
+    /// obligation: it closes each gap before the next `open`. Caller obligation: no call runs.
+    fn expand(&mut self) {
+        if !self.cache.everskip() {
+            return;
         }
-        (tags, error)
+        let mut from = Scan::FRONT;
+        while let Some((tag, gap)) = self.stack.open(from, |tag| matches!(tag, Tag::Hole(..))) {
+            let Tag::Hole(owner, text) = tag else {
+                unreachable!("peggen: `Chain::open` gave a tag that is not a `Hole`");
+            };
+            self.fill(owner, text);
+            from = self.stack.close(gap);
+        }
     }
 
     /// The current stack length, message count and input.

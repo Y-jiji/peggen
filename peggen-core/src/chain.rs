@@ -1,5 +1,6 @@
 /// Items in reading order. They are stored in push order; links let an item pushed later be read before earlier ones.
 /// A rewind only moves the current point back: the items past it stay, for `ahead`, until a push clears them.
+/// `open` and `close` replace one item with the items pushed between them.
 pub(crate) struct Chain<T> {
     /// Every item pushed and not cleared, in push order; the items past `limit` are old ones.
     stack: Vec<Node<T>>,
@@ -16,9 +17,40 @@ struct Node<T> {
     /// The item read after it.
     next: usize,
     /// How many items it was linked before, itself included: the items of its subtree.
+    /// Stale for an item whose subtree held an item `open` unlinked; `ahead` and `skip` read sizes only past the
+    /// current point, where no such item lies.
     size: usize,
     /// The item.
     data: T,
+}
+
+/// Where `Chain::open` starts looking: right after an item in reading order, or at the front.
+#[derive(Clone, Copy)]
+pub(crate) struct Scan {
+    /// The item read right before it, or `NO_NODE` at the front.
+    place: usize,
+}
+
+/// An item `Chain::open` unlinked, for `Chain::close`.
+pub(crate) struct Gap {
+    /// The item read before it, or `NO_NODE` if it was first.
+    front: usize,
+    /// The item read after it, or `NO_NODE` if it was last.
+    after: usize,
+    /// The last item in reading order, or `NO_NODE` if that was the unlinked one.
+    trail: usize,
+}
+
+/// Holds `Reader`, so no path outside this file names it; other modules reach it as
+/// `<Chain<T> as IntoIterator>::IntoIter`.
+mod read {
+    /// A chain's items in reading order, taken by value from the front; owns the chain.
+    pub(crate) struct Reader<T> {
+        /// The chain read; its items stay where they are.
+        pub(super) chain: super::Chain<T>,
+        /// The next item to give, or `NO_NODE` after the last.
+        pub(super) place: usize,
+    }
 }
 
 /// The old items past a chain's current point, one per subtree, in reading order.
@@ -40,6 +72,11 @@ pub(crate) struct Snapshot {
 
 /// Stands for "no item" in `first`, `trail` and `next`.
 const NO_NODE: usize = usize::MAX;
+
+impl Scan {
+    /// The front of any chain's reading order.
+    pub(crate) const FRONT: Scan = Scan { place: NO_NODE };
+}
 
 impl<T> Chain<T> {
     /// No items.
@@ -121,19 +158,84 @@ impl<T> Chain<T> {
         place
     }
 
-    /// The items in reading order.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &T> {
-        let mut place = self.first;
-        let mut done = self.trail == NO_NODE;
-        std::iter::from_fn(move || {
-            if done {
+    /// Clears the items past the current point; walks the reading order from `from` to the first item `find`
+    /// accepts, unlinks it, and moves the current point to where it was, so pushes take its place. Returns a copy of
+    /// it and a `Gap`; `None` if none. Caller obligation: `close` takes the `Gap` before the next `open`;
+    /// meanwhile, only snapshots taken after this call are used.
+    pub(crate) fn open(&mut self, from: Scan, find: impl Fn(&T) -> bool) -> Option<(T, Gap)>
+    where
+        T: Copy,
+    {
+        self.settle();
+        if self.trail == NO_NODE || from.place == self.trail {
+            return None;
+        }
+        let mut front = from.place;
+        let mut place = match front {
+            NO_NODE => self.first,
+            front => self.stack[front].next,
+        };
+        loop {
+            let last = place == self.trail;
+            let node = &self.stack[place];
+            if find(&node.data) {
+                let data = node.data;
+                let (after, trail) = if last { (NO_NODE, NO_NODE) } else { (node.next, self.trail) };
+                match front {
+                    NO_NODE => self.first = after,
+                    front => self.stack[front].next = after,
+                }
+                self.trail = front;
+                return Some((data, Gap { front, after, trail }));
+            }
+            if last {
                 return None;
             }
-            let node = &self.stack[place];
-            done = place == self.trail;
+            front = place;
             place = node.next;
-            Some(&node.data)
-        })
+        }
+    }
+
+    /// Links the last item pushed since `open` gave `gap`, or the item before the unlinked one if none, to the item
+    /// after it; clears the items past the current point and moves it back to the end of the reading order. Returns
+    /// where the next `open` starts: right before the items pushed since, so those are searched too.
+    /// Caller obligation: as `open`.
+    pub(crate) fn close(&mut self, gap: Gap) -> Scan {
+        self.settle();
+        match self.trail {
+            NO_NODE => self.first = gap.after,
+            trail => self.stack[trail].next = gap.after,
+        }
+        if gap.trail != NO_NODE {
+            self.trail = gap.trail;
+        }
+        Scan { place: gap.front }
+    }
+}
+
+impl<T: Copy> IntoIterator for Chain<T> {
+    type Item = T;
+    type IntoIter = read::Reader<T>;
+
+    /// Its items in reading order, as a `Reader` that owns it.
+    fn into_iter(self) -> read::Reader<T> {
+        let place = match self.trail {
+            NO_NODE => NO_NODE,
+            _ => self.first,
+        };
+        read::Reader { chain: self, place }
+    }
+}
+
+impl<T: Copy> Iterator for read::Reader<T> {
+    type Item = T;
+
+    /// The next item, then the one read after it; none after the last item of the reading order, since `trail`'s
+    /// link may point at a cleared item.
+    fn next(&mut self) -> Option<T> {
+        let node = self.chain.stack.get(self.place)?;
+        self.place = if self.place == self.chain.trail { NO_NODE } else { node.next };
+        Some(node.data)
     }
 }
 

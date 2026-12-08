@@ -24,6 +24,8 @@ pub(crate) struct Memo<'a> {
     map: FxHashMap<usize, Vec<Entry<'a>>>,
     /// When a place is hot, and when a hot run keeps its decision.
     hot: Hotness,
+    /// Whether `skip` gave a `Takes`, the only decision that makes a `Hole`.
+    got: bool,
 }
 
 /// One kept decision: the `TGIx` of its call's group or of its repetition, and the decision.
@@ -67,18 +69,25 @@ impl Default for Hotness {
 impl<'a> Memo<'a> {
     /// No hits and no decisions, for an input of `len` bytes, with the thresholds `hot`.
     pub(crate) fn new(len: usize, hot: Hotness) -> Memo<'a> {
-        Memo { hit: vec![0; len + 1], map: FxHashMap::default(), hot }
+        Memo { hit: vec![0; len + 1], map: FxHashMap::default(), hot, got: false }
     }
 
-    /// Counts a hit at `pos`; once `pos` is hot, the decision kept there for `owner`, if any. Panics if `pos` is past
-    /// the input given to `new`.
+    /// Counts a hit at `pos`; once `pos` is hot, the decision kept there for `owner`, if any, noting a `Takes` for
+    /// `everskip`. Panics if `pos` is past the input given to `new`.
     pub(crate) fn skip(&mut self, pos: usize, owner: TGIx) -> Option<Known<'a>> {
         let hit = &mut self.hit[pos];
         *hit = hit.saturating_add(1);
         if *hit <= self.hot.hits {
             return None;
         }
-        self.map.get(&pos)?.iter().find(|entry| entry.owner == owner).map(|entry| entry.known)
+        let known = self.map.get(&pos)?.iter().find(|entry| entry.owner == owner).map(|entry| entry.known);
+        self.got |= matches!(known, Some(Known::Takes(..)));
+        known
+    }
+
+    /// Whether `skip` ever gave a `Takes`; if not, the parse holds no `Hole`.
+    pub(crate) fn everskip(&self) -> bool {
+        self.got
     }
 
     /// Keeps `known` for `owner` at `pos` when `pos` is hot and `forks` passes `hot`'s; the first decision kept
