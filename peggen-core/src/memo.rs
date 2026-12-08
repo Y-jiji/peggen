@@ -12,9 +12,9 @@ pub struct Hotness {
 }
 
 /// Runs a call again for its hole: `Matcher::again::<Ty>`.
-pub(crate) type Again<'a> = fn(Matcher<'a>, TGIx, &'static [VIx], &'static [(Branch, Branch)]) -> Failable<'a>;
+pub(crate) type Again<'a> = fn(&mut Matcher<'a>, TGIx, &'static [VIx], &'static [(Branch, Branch)]) -> Failable;
 /// A repetition's separator or item.
-pub(crate) type Step<'a> = fn(Matcher<'a>) -> Failable<'a>;
+pub(crate) type Step<'a> = fn(&mut Matcher<'a>) -> Failable;
 
 /// What one parse remembers across calls: hits per place, and decisions at hot places. A place is the input left.
 pub(crate) struct Memo<'a> {

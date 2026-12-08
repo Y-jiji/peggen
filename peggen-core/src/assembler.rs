@@ -1,6 +1,6 @@
 use crate::{Tag, VIx};
 
-/// Phase 2 state, finalized from a `Matcher` by `Failable::end`: hands out tags from the front.
+/// Phase 2 state, finalized from a `Matcher` by `Matcher::end`: hands out tags from the front.
 pub struct Assembler<'a> {
     stack: Vec<Tag<'a>>,
     place: usize,

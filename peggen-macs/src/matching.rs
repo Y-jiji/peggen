@@ -39,7 +39,7 @@ fn arm(grammar: &Grammar, case: usize) -> TokenStream {
         Attr::Empty => TokenStream::new(),
         Attr::Parse(body) => {
             let steps = sequence(grammar, &body.items, true, false);
-            quote!({ #steps ::peggen::Failable::Success(m) })
+            quote!({ #steps ::peggen::Failable::Success })
         }
         Attr::Error(message, body) => {
             let steps = sequence(grammar, &body.items, true, true);
@@ -47,7 +47,8 @@ fn arm(grammar: &Grammar, case: usize) -> TokenStream {
                 let from = m.input();
                 #steps
                 let span = &from[..from.len() - m.input().len()];
-                ::peggen::Failable::Success(m.message(span, ::peggen::MessageKind::Error, #message))
+                m.message(span, ::peggen::MessageKind::Error, #message);
+                ::peggen::Failable::Success
             })
         }
     }
@@ -57,7 +58,7 @@ fn arm(grammar: &Grammar, case: usize) -> TokenStream {
 /// unless `_` stands there. Elements before `%` take `Mode::Front` and after it `Mode::After`, or all `Mode::Error`
 /// when `error`.
 fn sequence(grammar: &Grammar, seq: &Seq, edges: bool, error: bool) -> TokenStream {
-    let skip = grammar.setup.space.as_ref().map(|_| quote! { let m = m.skip(&PEGGEN_SPACE); });
+    let skip = grammar.setup.space.as_ref().map(|_| quote! { m.skip(&PEGGEN_SPACE); });
     let (front, after) = if error { (Mode::Error, Mode::Error) } else { (Mode::Front, Mode::After) };
     let mut glued = !edges;
     let mut steps = TokenStream::new();
@@ -79,8 +80,8 @@ fn sequence(grammar: &Grammar, seq: &Seq, edges: bool, error: bool) -> TokenStre
     steps
 }
 
-/// One element as `let m = match … { Failable::Success(m) => m, … };`, returning any other state from the arm or
-/// closure as `mode` says.
+/// One element as `match … { Failable::Success => {} … }`, returning any other state from the arm or closure as
+/// `mode` says.
 fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     if let Elem::Glued = elem {
         return TokenStream::new();
@@ -89,20 +90,16 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     let other = match mode {
         Mode::Front => quote!(other => return other,),
         Mode::After => quote! {
-            ::peggen::Failable::Mismatch(m) => return ::peggen::Failable::Failure(m),
+            ::peggen::Failable::Mismatch => return ::peggen::Failable::Failure,
             other => return other,
         },
-        Mode::Error => quote! {
-            ::peggen::Failable::Mismatch(m) | ::peggen::Failable::Failure(m) | ::peggen::Failable::Fatal(m) => {
-                return ::peggen::Failable::Mismatch(m)
-            }
-        },
+        Mode::Error => quote!(_ => return ::peggen::Failable::Mismatch,),
     };
     quote! {
-        let m = match #step {
-            ::peggen::Failable::Success(m) => m,
+        match #step {
+            ::peggen::Failable::Success => {}
             #other
-        };
+        }
     }
 }
 
@@ -112,10 +109,10 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
 /// spanned at its path, so a list out of declaration order fails to compile there; `repeat`, or a closure call, for a
 /// group, whose inner sequence keeps `mode` only when it is `Mode::Error`.
 fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
-    let out = quote!(::peggen::Failable<'peggen>);
+    let out = quote!(::peggen::Failable);
     let error = matches!(mode, Mode::Error);
     match elem {
-        Elem::Glued => quote!(::peggen::Failable::Success(m)),
+        Elem::Glued => quote!(::peggen::Failable::Success),
         Elem::Plain(text) => quote!(m.literal(#text)),
         Elem::Regex(text, number) => {
             let name = format_ident!("PEGGEN_REGEX_{}", number);
@@ -141,17 +138,20 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
         }
         Elem::Bound(_, group) | Elem::Group(group) => {
             let inner = sequence(grammar, &group.inner, false, error);
-            let item = quote!(|m: ::peggen::Matcher<'peggen>| -> #out { #inner ::peggen::Failable::Success(m) });
+            let item = quote!(|m: &mut ::peggen::Matcher<'peggen>| -> #out { #inner ::peggen::Failable::Success });
             match &group.apply {
-                Apply::Plain | Apply::Close(_) => quote!((#item)(m)),
-                Apply::Maybe(_) => quote!(m.repeat(0, 1, ::peggen::Failable::Success, #item)),
+                Apply::Plain | Apply::Close(_) => quote!((#item)(&mut *m)),
+                Apply::Maybe(_) => {
+                    let none = quote!(|_: &mut ::peggen::Matcher<'peggen>| -> #out { ::peggen::Failable::Success });
+                    quote!(m.repeat(0, 1, #none, #item))
+                }
                 Apply::Folds(fold) => {
-                    let skip = grammar.setup.space.as_ref().map(|_| quote!(let m = m.skip(&PEGGEN_SPACE);));
+                    let skip = grammar.setup.space.as_ref().map(|_| quote!(m.skip(&PEGGEN_SPACE);));
                     let inner = if error { Mode::Error } else { Mode::Front };
                     let delim = fold.delim.as_deref().map(|delim| element(grammar, delim, inner));
                     let least = Literal::usize_unsuffixed(fold.least);
                     let sep = quote! {
-                        |m: ::peggen::Matcher<'peggen>| -> #out { #skip #delim #skip ::peggen::Failable::Success(m) }
+                        |m: &mut ::peggen::Matcher<'peggen>| -> #out { #skip #delim #skip ::peggen::Failable::Success }
                     };
                     quote!(m.repeat(#least, ::core::primitive::usize::MAX, #sep, #item))
                 }
@@ -206,11 +206,11 @@ fn implement(grammar: &Grammar) -> TokenStream {
                     _ => &[],
                 }
             }
-            fn variant<'peggen>(
-                m: ::peggen::Matcher<'peggen>,
+            fn variant(
+                m: &mut ::peggen::Matcher<'_>,
                 vix: ::peggen::VIx,
                 first: ::core::option::Option<::peggen::VIx>,
-            ) -> ::peggen::Failable<'peggen> {
+            ) -> ::peggen::Failable {
                 match vix.0 {
                     #(#calls)*
                     _ => ::core::panic!("peggen: {:?} of {} has no `#[parse]` or `#[error]`", vix, #name),
@@ -236,7 +236,7 @@ fn single(grammar: &Grammar, case: usize) -> TokenStream {
         quote! {
             ::core::option::Option::Some(seed) if matches!(seed.0, #(#heads)|*) => {
                 #steps
-                ::peggen::Failable::Success(m)
+                ::peggen::Failable::Success
             }
         }
     });
@@ -244,13 +244,14 @@ fn single(grammar: &Grammar, case: usize) -> TokenStream {
     let place = Literal::u16_unsuffixed(case as u16);
     quote! {
         impl #ig ::peggen::MatchVariant<#place> for #title #tg #wc {
+            #[allow(unused_variables)]
             fn variant<'peggen>(
-                m: ::peggen::Matcher<'peggen>,
+                m: &mut ::peggen::Matcher<'peggen>,
                 first: ::core::option::Option<::peggen::VIx>,
-            ) -> ::peggen::Failable<'peggen> {
+            ) -> ::peggen::Failable {
                 match first {
                     #grows
-                    ::core::option::Option::Some(_) => ::peggen::Failable::Mismatch(m),
+                    ::core::option::Option::Some(_) => ::peggen::Failable::Mismatch,
                     ::core::option::Option::None => #body,
                 }
             }

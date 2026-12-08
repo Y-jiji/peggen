@@ -15,14 +15,14 @@ pub trait Match: LeftRecursion {
     /// far is variant `seed` of this type and stands for the first element, which is skipped; `Mismatch` unless that
     /// element calls this type with `seed` in its list. An `#[error]` variant returns only `Success` or `Mismatch`.
     /// Panics for a variant without `#[parse]` or `#[error]`. Calls `MatchVariant<VIX>::variant` for `vix`.
-    fn variant<'a>(m: Matcher<'a>, vix: VIx, first: Option<VIx>) -> Failable<'a>;
+    fn variant(m: &mut Matcher<'_>, vix: VIx, first: Option<VIx>) -> Failable;
 }
 
 /// One variant of a peggen type, by its number `VIX` in `Match::VARIANTS`. `#[peggen]` implements it for each
 /// `#[parse]` and `#[error]` variant, so each variant is its own function with its own stack frame.
 pub trait MatchVariant<const VIX: u16> {
     /// Applies the variant at the front of the input, as `Match::variant` does for `VIx(VIX)`.
-    fn variant<'a>(m: Matcher<'a>, first: Option<VIx>) -> Failable<'a>;
+    fn variant(m: &mut Matcher<'_>, first: Option<VIx>) -> Failable;
 }
 
 /// Phase 2 of a peggen type.

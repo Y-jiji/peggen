@@ -2,7 +2,7 @@ use crate::chain::{self, Chain};
 use crate::memo::{Known, Memo, Rerun, Step};
 use crate::{Assembler, Branch, Hotness, Match, Message, MessageKind, Regex, Tag, TGIx, VIx};
 
-/// Phase 1 state. Each method for an element of a flat rule returns `Failable`.
+/// Phase 1 state. Each method for an element of a flat rule works on it in place and returns `Failable`.
 pub struct Matcher<'a> {
     /// Tags so far, parent before children.
     stack: Chain<Tag<'a>>,
@@ -12,7 +12,7 @@ pub struct Matcher<'a> {
     input: &'a str,
     /// Calls of variant groups still running, outermost first; for loop detection. Rewinding leaves it alone.
     track: Vec<Call>,
-    /// Hits and decisions, kept across calls and rewinds; boxed, so moving a matcher stays cheap.
+    /// Hits and decisions, kept across calls and rewinds; boxed, so `fill` can lend it to a matcher of its own.
     cache: Box<Memo<'a>>,
 }
 
@@ -37,17 +37,18 @@ struct Mark {
     index: usize,
 }
 
-/// The state after matching. Every state carries the matcher, so the caller can always rewind or go on.
-pub enum Failable<'a> {
+/// How matching an element ended. The matcher stays with the caller, which can always rewind or go on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failable {
     /// Matched; the next element goes on from here.
-    Success(Matcher<'a>),
+    Success,
     /// No match before `%`; the choice rewinds and tries the next variant.
-    Mismatch(Matcher<'a>),
+    Mismatch,
     /// An element after `%` failed, or a part returned `Failure`; the choice tries the `#[error]` variants after it.
-    Failure(Matcher<'a>),
+    Failure,
     /// No `#[error]` variant recovered; the parse ends, unless an `#[error]` pattern called it, which makes it
     /// `Mismatch`.
-    Fatal(Matcher<'a>),
+    Fatal,
 }
 
 /// A point to rewind to: stack, message count and input. It stays on the call stack of the method that took it.
@@ -76,19 +77,19 @@ impl<'a> Matcher<'a> {
     }
 
     /// Eats `lit` at the front. `Mismatch` if the input does not start with it.
-    pub fn literal(mut self, lit: &str) -> Failable<'a> {
+    pub fn literal(&mut self, lit: &str) -> Failable {
         match self.input.strip_prefix(lit) {
             Some(rest) => {
                 self.input = rest;
-                Failable::Success(self)
+                Failable::Success
             }
-            None => Failable::Mismatch(self),
+            None => Failable::Mismatch,
         }
     }
 
     /// Eats what `rx` matches at the front and pushes `Text`, or `skip`s past the first old `Text` that `ahead`
     /// gives when it holds the same text. `Mismatch` if nothing matches there.
-    pub fn regex(mut self, rx: &Regex) -> Failable<'a> {
+    pub fn regex(&mut self, rx: &Regex) -> Failable {
         match rx.find(self.input) {
             Some(end) => {
                 let (text, rest) = self.input.split_at(end);
@@ -99,32 +100,34 @@ impl<'a> Matcher<'a> {
                     self.stack.push(Tag::Text(text), now);
                 }
                 self.input = rest;
-                Failable::Success(self)
+                Failable::Success
             }
-            _ => Failable::Mismatch(self),
+            _ => Failable::Mismatch,
         }
     }
 
     /// Eats the spaces `rx` matches at the front; pushes nothing; never misses.
-    pub fn skip(mut self, rx: &Regex) -> Self {
+    pub fn skip(&mut self, rx: &Regex) {
         if let Some(end) = rx.find(self.input) {
             self.input = &self.input[end..];
         }
-        self
     }
 
     /// Matches at most `max` items through `items`; an item that misses or eats nothing is rewound and ends them.
     /// Then pushes a `Many` tag, linked before the items. `Failure` and `Fatal` pass on; `Mismatch`, rewound, if
     /// fewer than `min` matched. `sep` and `item` are functions: their addresses name the repetition.
     pub fn repeat(
-        self, min: usize, max: usize, sep: fn(Self) -> Failable<'a>, item: fn(Self) -> Failable<'a>,
-    ) -> Failable<'a> {
+        &mut self, min: usize, max: usize, sep: fn(&mut Self) -> Failable, item: fn(&mut Self) -> Failable,
+    ) -> Failable {
         let start = self.snapshot();
         match self.items(sep, item, false, max) {
-            (Failable::Success(m), count) if count < min => Failable::Mismatch(m.rewind(start)),
-            (Failable::Success(mut m), count) => {
-                m.stack.push(Tag::Many(count), start.stack);
-                Failable::Success(m)
+            (Failable::Success, count) if count < min => {
+                self.rewind(start);
+                Failable::Mismatch
+            }
+            (Failable::Success, count) => {
+                self.stack.push(Tag::Many(count), start.stack);
+                Failable::Success
             }
             (other, _) => other,
         }
@@ -134,94 +137,107 @@ impl<'a> Matcher<'a> {
     /// Each item started is a fork. Where no running call started, an item's rest is a key of `TGIx::items(sep,
     /// item)`, `sep` 0 if none leads it: `Memo::skip` may make it a `Hole`; else, ending before `max` offers it to
     /// `Memo::cache`.
-    fn items(self, sep: Step<'a>, item: Step<'a>, after: bool, max: usize) -> (Failable<'a>, usize) {
+    fn items(&mut self, sep: Step<'a>, item: Step<'a>, after: bool, max: usize) -> (Failable, usize) {
         let owners = [TGIx::items(0, item as usize), TGIx::items(sep as usize, item as usize)];
-        let mut m = self;
         let mut count = 0;
         let mut marks = Vec::new();
         while count < max {
-            m.fork();
+            self.fork();
             let lead = after || count > 0;
-            let (owner, place) = (owners[usize::from(lead)], m.input.len());
-            if m.free(place) {
-                match m.cache.skip(place, owner) {
+            let (owner, place) = (owners[usize::from(lead)], self.input.len());
+            if self.free(place) {
+                match self.cache.skip(place, owner) {
                     Some(Known::Takes(len, Rerun::Items(.., done))) if done < max - count => {
                         if done > 0 {
-                            m = m.hole(owner, len);
+                            self.hole(owner, len);
                         }
                         count += done;
                         break;
                     }
                     _ => {
-                        let forks = m.track.last().map_or(0, |call| call.forks);
-                        marks.push(Mark { place, forks, error: m.error.len(), index: count });
+                        let forks = self.track.last().map_or(0, |call| call.forks);
+                        marks.push(Mark { place, forks, error: self.error.len(), index: count });
                     }
                 }
             }
-            let snap = m.snapshot();
+            let snap = self.snapshot();
             let step = match lead {
-                true => match sep(m) {
-                    Failable::Success(m) => item(m),
+                true => match sep(self) {
+                    Failable::Success => item(self),
                     other => other,
                 },
-                false => item(m),
+                false => item(self),
             };
             match step {
-                Failable::Success(next) if next.input.len() < snap.input.len() => {
-                    m = next;
-                    count += 1;
-                }
-                Failable::Success(next) | Failable::Mismatch(next) => {
-                    m = next.rewind(snap);
+                Failable::Success if self.input.len() < snap.input.len() => count += 1,
+                Failable::Success | Failable::Mismatch => {
+                    self.rewind(snap);
                     break;
                 }
                 other => return (other, count),
             }
         }
         if count < max {
-            let forks = m.track.last().map_or(0, |call| call.forks);
+            let forks = self.track.last().map_or(0, |call| call.forks);
             for mark in marks {
-                if mark.error != m.error.len() {
+                if mark.error != self.error.len() {
                     continue;
                 }
                 let lead = after || mark.index > 0;
                 let rerun = Rerun::Items(sep, item, lead, max - mark.index, count - mark.index);
-                let known = Known::Takes(mark.place - m.input.len(), rerun);
-                m.cache.cache(mark.place, owners[usize::from(lead)], known, forks - mark.forks);
+                let known = Known::Takes(mark.place - self.input.len(), rerun);
+                self.cache.cache(mark.place, owners[usize::from(lead)], known, forks - mark.forks);
             }
         }
-        (Failable::Success(m), count)
+        (Failable::Success, count)
     }
 
     /// A bare `Ty`: one call of `Ty::PARSE` with `Ty::BRANCHES`, as the `tgix` of `Ty::BARE`.
-    pub fn choice<Ty: Match>(self) -> Failable<'a> {
+    pub fn choice<Ty: Match>(&mut self) -> Failable {
         self.call::<Ty>(const { Ty::BARE.tgix() }, Ty::PARSE, Ty::BRANCHES)
     }
 
     /// `Ty@{…}`: one call of the variants `list`, in order, as `group`, with their `kinds`.
     /// Caller obligation: `group` is `Ty::BARE.with(list).tgix()`, and `kinds` is `branches::<Ty, _>(list)`.
     pub fn variants<Ty: Match>(
-        self, list: &'static [VIx], kinds: &'static [(Branch, Branch)], group: TGIx,
-    ) -> Failable<'a> {
+        &mut self, list: &'static [VIx], kinds: &'static [(Branch, Branch)], group: TGIx,
+    ) -> Failable {
         self.call::<Ty>(group, list, kinds)
     }
 
     /// Records a message of `kind` over `span`.
     /// Caller obligation: `span` is part of the input given to `new`.
-    pub fn message(mut self, span: &'a str, kind: MessageKind, text: &'static str) -> Self {
+    pub fn message(&mut self, span: &'a str, kind: MessageKind, text: &'static str) {
         self.error.push(Message { span, kind, text });
-        self
+    }
+
+    /// Ends phase 1 after matching returned `done`. `Success` with no input left: `Ok` with an `Assembler` over the
+    /// tags from `expand`, and the messages. `Success` with input left, `Mismatch` or `Failure`: `Err` with the
+    /// messages and a `Fatal` "parsing stops here" over the input left. `Fatal`: `Err` with the messages.
+    /// Caller obligation: `done` is what the last element matched on this matcher returned.
+    pub fn end(mut self, done: Failable) -> Result<(Assembler<'a>, Vec<Message<'a>>), Vec<Message<'a>>> {
+        match done {
+            Failable::Success if self.input.is_empty() => {
+                let (tags, error) = self.expand();
+                Ok((Assembler::new(tags), error))
+            }
+            Failable::Fatal => Err(self.error),
+            _ => {
+                let span = self.input;
+                self.message(span, MessageKind::Fatal, "parsing stops here");
+                Err(self.error)
+            }
+        }
     }
 
     /// Pushes the tag of variant `vix` linked before every tag since `base`, so the variant becomes their parent. The
     /// tag holds the running call's `TGIx`, the text since `base`, and whether no message was recorded since `base`.
     /// Caller obligation: `base` is where the running call started.
-    fn adopt(mut self, vix: VIx, base: Snapshot<'a>) -> Self {
+    fn adopt(&mut self, vix: VIx, base: Snapshot<'a>) {
         let group = self.track.last().expect("peggen: `adopt` runs inside `call`").group;
         let span = &base.input[..base.input.len() - self.input.len()];
         let quiet = self.error.len() == base.error;
         self.stack.push(Tag::Variant(vix, group, span, quiet), base.stack);
-        self
     }
 
     /// One call of `group`. It `skip`s a quiet `Variant` or a `Hole` of `group` from here that `ahead` gives first.
@@ -229,8 +245,8 @@ impl<'a> Matcher<'a> {
     /// and else `run`'s quiet `Success` or `Mismatch` goes to `Memo::cache`. Elsewhere it just `run`s.
     /// Caller obligation: `group` is `Ty::BARE.with(list).tgix()`; `kinds` is `branches::<Ty, _>(list)`.
     fn call<Ty: Match>(
-        mut self, group: TGIx, list: &'static [VIx], kinds: &'static [(Branch, Branch)],
-    ) -> Failable<'a> {
+        &mut self, group: TGIx, list: &'static [VIx], kinds: &'static [(Branch, Branch)],
+    ) -> Failable {
         let reuse = match self.stack.ahead().next() {
             Some(&Tag::Variant(_, old, span, true)) if old == group && span.as_ptr() == self.input.as_ptr() => {
                 Some(span.len())
@@ -241,7 +257,7 @@ impl<'a> Matcher<'a> {
         if let Some(len) = reuse {
             self.stack.skip();
             self.input = &self.input[len..];
-            return Failable::Success(self);
+            return Failable::Success;
         }
         let blank = Ty::space().and_then(|rx| rx.find(self.input)).unwrap_or(0);
         let place = self.input.len() - blank;
@@ -250,20 +266,23 @@ impl<'a> Matcher<'a> {
         }
         let pos = self.input.len();
         match self.cache.skip(pos, group) {
-            Some(Known::Fails) => return Failable::Mismatch(self),
-            Some(Known::Takes(len, Rerun::Group(..))) => return Failable::Success(self.hole(group, len)),
+            Some(Known::Fails) => return Failable::Mismatch,
+            Some(Known::Takes(len, Rerun::Group(..))) => {
+                self.hole(group, len);
+                return Failable::Success;
+            }
             _ => {}
         }
         let error = self.error.len();
         match self.run::<Ty>(group, place, list, kinds) {
-            (Failable::Success(mut m), forks) if m.error.len() == error => {
+            (Failable::Success, forks) if self.error.len() == error => {
                 let rerun = Rerun::Group(Self::again::<Ty>, list, kinds);
-                m.cache.cache(pos, group, Known::Takes(pos - m.input.len(), rerun), forks);
-                Failable::Success(m)
+                self.cache.cache(pos, group, Known::Takes(pos - self.input.len(), rerun), forks);
+                Failable::Success
             }
-            (Failable::Mismatch(mut m), forks) => {
-                m.cache.cache(pos, group, Known::Fails, forks);
-                Failable::Mismatch(m)
+            (Failable::Mismatch, forks) => {
+                self.cache.cache(pos, group, Known::Fails, forks);
+                Failable::Mismatch
             }
             (done, _) => done,
         }
@@ -273,8 +292,8 @@ impl<'a> Matcher<'a> {
     /// through it in `end`.
     /// Caller obligation: as `call`.
     fn again<Ty: Match>(
-        self, group: TGIx, list: &'static [VIx], kinds: &'static [(Branch, Branch)],
-    ) -> Failable<'a> {
+        &mut self, group: TGIx, list: &'static [VIx], kinds: &'static [(Branch, Branch)],
+    ) -> Failable {
         let blank = Ty::space().and_then(|rx| rx.find(self.input)).unwrap_or(0);
         let place = self.input.len() - blank;
         self.run::<Ty>(group, place, list, kinds).0
@@ -285,35 +304,30 @@ impl<'a> Matcher<'a> {
     /// caller's. Returns the call's forks too.
     /// Caller obligation: as `call`; `place` is the input left after `Ty::space`.
     fn run<Ty: Match>(
-        mut self, group: TGIx, place: usize, list: &[VIx], kinds: &[(Branch, Branch)],
-    ) -> (Failable<'a>, usize) {
+        &mut self, group: TGIx, place: usize, list: &[VIx], kinds: &[(Branch, Branch)],
+    ) -> (Failable, usize) {
         let looping = self.track.iter_mut().rev()
             .take_while(|call| call.place == place)
             .find(|call| call.group == group)
             .map(|call| call.found = true)
             .is_some();
         if looping {
-            return (Failable::Mismatch(self), 0);
+            return (Failable::Mismatch, 0);
         }
         self.track.push(Call { group, place, found: false, forks: 0 });
         let start = self.snapshot();
         let done = match self.choose::<Ty>(start, list, kinds) {
-            (Failable::Success(m), Some(seed)) if m.track.last().is_some_and(|call| call.found) => {
-                m.grow::<Ty>(start, list, kinds, seed)
+            (Failable::Success, Some(seed)) if self.track.last().is_some_and(|call| call.found) => {
+                self.grow::<Ty>(start, list, kinds, seed)
             }
             (done, _) => done,
         };
-        let mut forks = 0;
-        let done = done.amend(|mut m| {
-            m.stack.settle();
-            let call = m.track.pop().expect("peggen: `run` pops the entry it pushed");
-            if let Some(outer) = m.track.last_mut() {
-                outer.forks += call.forks;
-            }
-            forks = call.forks;
-            m
-        });
-        (done, forks)
+        self.stack.settle();
+        let call = self.track.pop().expect("peggen: `run` pops the entry it pushed");
+        if let Some(outer) = self.track.last_mut() {
+            outer.forks += call.forks;
+        }
+        (done, call.forks)
     }
 
     /// Tries `Ty::variant(…, None)` for `list` in order from `start`, rewinding after each `Mismatch`; passes over a
@@ -321,29 +335,29 @@ impl<'a> Matcher<'a> {
     /// `Success` becomes the parent of its match and the seed; a `Failure` goes to `rescue` with no seed; `Fatal`
     /// passes on. `Mismatch` if none matches.
     fn choose<Ty: Match>(
-        self, start: Snapshot<'a>, list: &[VIx], kinds: &[(Branch, Branch)],
-    ) -> (Failable<'a>, Option<VIx>) {
-        let mut m = self;
+        &mut self, start: Snapshot<'a>, list: &[VIx], kinds: &[(Branch, Branch)],
+    ) -> (Failable, Option<VIx>) {
         for (&vix, &(kind, _)) in list.iter().zip(kinds) {
             match kind {
                 Branch::Tries => {}
                 Branch::Skips => continue,
                 Branch::Marks => {
-                    m.track.last_mut().expect("peggen: `choose` runs inside `call`").found = true;
+                    self.track.last_mut().expect("peggen: `choose` runs inside `call`").found = true;
                     continue;
                 }
             }
-            m.fork();
-            match Ty::variant(m, vix, None) {
-                Failable::Success(m) => {
-                    return (Failable::Success(m.adopt(vix, start)), Some(vix));
+            self.fork();
+            match Ty::variant(self, vix, None) {
+                Failable::Success => {
+                    self.adopt(vix, start);
+                    return (Failable::Success, Some(vix));
                 }
-                Failable::Mismatch(back) => m = back.rewind(start),
-                Failable::Failure(back) => return (back.rescue::<Ty>(start, vix), None),
-                fatal => return (fatal, None),
+                Failable::Mismatch => self.rewind(start),
+                Failable::Failure => return (self.rescue::<Ty>(start, vix), None),
+                Failable::Fatal => return (Failable::Fatal, None),
             }
         }
-        (Failable::Mismatch(m), None)
+        (Failable::Mismatch, None)
     }
 
     /// Grows the match since `start` from variant `seed`: each round tries `Ty::variant(…, Some(seed))` for each
@@ -351,46 +365,49 @@ impl<'a> Matcher<'a> {
     /// input becomes the parent of everything since `start` and the next seed. Stops at a round with no such variant;
     /// a `Failure` goes to `rescue`; `Fatal` passes on.
     fn grow<Ty: Match>(
-        self, start: Snapshot<'a>, list: &[VIx], kinds: &[(Branch, Branch)], seed: VIx,
-    ) -> Failable<'a> {
-        let mut m = self;
+        &mut self, start: Snapshot<'a>, list: &[VIx], kinds: &[(Branch, Branch)], seed: VIx,
+    ) -> Failable {
         let mut seed = seed;
         'round: loop {
-            let snap = m.snapshot();
+            let snap = self.snapshot();
             for (&vix, &(_, kind)) in list.iter().zip(kinds) {
                 if kind == Branch::Skips {
                     continue;
                 }
-                m.fork();
-                match Ty::variant(m, vix, Some(seed)) {
-                    Failable::Success(next) if next.input.len() < snap.input.len() => {
-                        m = next.adopt(vix, start);
+                self.fork();
+                match Ty::variant(self, vix, Some(seed)) {
+                    Failable::Success if self.input.len() < snap.input.len() => {
+                        self.adopt(vix, start);
                         seed = vix;
                         continue 'round;
                     }
-                    Failable::Success(next) | Failable::Mismatch(next) => m = next.rewind(snap),
-                    Failable::Failure(back) => return back.rescue::<Ty>(start, vix),
-                    fatal => return fatal,
+                    Failable::Success | Failable::Mismatch => self.rewind(snap),
+                    Failable::Failure => return self.rescue::<Ty>(start, vix),
+                    Failable::Fatal => return Failable::Fatal,
                 }
             }
-            return Failable::Success(m);
+            return Failable::Success;
         }
     }
 
     /// After variant `vix` failed here: rewinds to `start` and tries `Ty::variant(…, None)` for `Ty::errors(vix)` in
     /// order; the first match becomes the parent of its match. If none matches, `Fatal` with "no match after `%`, and
     /// no `#[error]` variant matched" over the text from `start` to here.
-    fn rescue<Ty: Match>(self, start: Snapshot<'a>, vix: VIx) -> Failable<'a> {
+    fn rescue<Ty: Match>(&mut self, start: Snapshot<'a>, vix: VIx) -> Failable {
         let span = &start.input[..start.input.len() - self.input.len()];
-        let mut m = self.rewind(start);
+        self.rewind(start);
         for &fix in Ty::errors(vix) {
-            m.fork();
-            match Ty::variant(m, fix, None) {
-                Failable::Success(m) => return Failable::Success(m.adopt(fix, start)),
-                Failable::Mismatch(back) | Failable::Failure(back) | Failable::Fatal(back) => m = back.rewind(start),
+            self.fork();
+            match Ty::variant(self, fix, None) {
+                Failable::Success => {
+                    self.adopt(fix, start);
+                    return Failable::Success;
+                }
+                Failable::Mismatch | Failable::Failure | Failable::Fatal => self.rewind(start),
             }
         }
-        Failable::Fatal(m.message(span, MessageKind::Fatal, "no match after `%`, and no `#[error]` variant matched"))
+        self.message(span, MessageKind::Fatal, "no match after `%`, and no `#[error]` variant matched");
+        Failable::Fatal
     }
 
     /// Counts one fork on the running call; nothing when no call runs.
@@ -407,11 +424,10 @@ impl<'a> Matcher<'a> {
     }
 
     /// Pushes a `Hole` of `owner` over the next `len` bytes, and eats them.
-    fn hole(mut self, owner: TGIx, len: usize) -> Self {
+    fn hole(&mut self, owner: TGIx, len: usize) {
         let now = self.stack.snapshot();
         self.stack.push(Tag::Hole(owner, self.input, len), now);
         self.input = &self.input[len..];
-        self
     }
 
     /// Runs the `Hole` of `owner` over `len` bytes of `rest` again, on a matcher of its own over `rest` with `cache`;
@@ -421,18 +437,18 @@ impl<'a> Matcher<'a> {
         let mut m = Matcher { stack: Chain::new(), error: Vec::new(), input: rest, track: Vec::new(), cache };
         let (done, found, wanted) = match m.cache.skip(rest.len(), owner) {
             Some(Known::Takes(took, Rerun::Group(again, list, kinds))) if took == len => {
-                (again(m, owner, list, kinds), 0, 0)
+                (again(&mut m, owner, list, kinds), 0, 0)
             }
             Some(Known::Takes(took, Rerun::Items(sep, item, after, max, count))) if took == len && count > 0 => {
                 let step = match after {
-                    true => match sep(m) {
-                        Failable::Success(m) => item(m),
+                    true => match sep(&mut m) {
+                        Failable::Success => item(&mut m),
                         other => other,
                     },
-                    false => item(m),
+                    false => item(&mut m),
                 };
                 match step {
-                    Failable::Success(m) if m.input.len() < rest.len() => {
+                    Failable::Success if m.input.len() < rest.len() => {
                         let (done, more) = m.items(sep, item, true, max - 1);
                         (done, more + 1, count)
                     }
@@ -442,7 +458,7 @@ impl<'a> Matcher<'a> {
             _ => panic!("peggen: a hole has no decision that takes its text"),
         };
         match done {
-            Failable::Success(m) if m.error.is_empty() && rest.len() - m.input.len() == len && found == wanted => {
+            Failable::Success if m.error.is_empty() && rest.len() - m.input.len() == len && found == wanted => {
                 (m.stack.iter().copied().collect(), m.cache)
             }
             _ => panic!("peggen: a hole ran again to another result"),
@@ -479,7 +495,7 @@ impl<'a> Matcher<'a> {
     /// Rewinds stack, messages and input to `snap`; the tags since `snap` stay as old ones for `ahead`. Panics if
     /// `snap` holds more tags or messages than the matcher.
     /// Caller obligation: `snap` was taken from this matcher by a method that is still running.
-    fn rewind(mut self, snap: Snapshot<'a>) -> Self {
+    fn rewind(&mut self, snap: Snapshot<'a>) {
         assert!(
             snap.error <= self.error.len(),
             "peggen: `rewind` got a snapshot from another matcher or from a later point"
@@ -487,36 +503,5 @@ impl<'a> Matcher<'a> {
         self.stack.rewind(snap.stack);
         self.error.truncate(snap.error);
         self.input = snap.input;
-        self
-    }
-}
-
-impl<'a> Failable<'a> {
-    /// Ends phase 1. `Success` with no input left: `Ok` with an `Assembler` over the tags from `Matcher::expand`,
-    /// and the messages.
-    /// `Success` with input left, `Mismatch` or `Failure`: `Err` with the messages and a `Fatal` "parsing stops here"
-    /// over the input left. `Fatal`: `Err` with the messages.
-    pub fn end(self) -> Result<(Assembler<'a>, Vec<Message<'a>>), Vec<Message<'a>>> {
-        match self {
-            Failable::Success(m) if m.input.is_empty() => {
-                let (tags, error) = m.expand();
-                Ok((Assembler::new(tags), error))
-            }
-            Failable::Success(m) | Failable::Mismatch(m) | Failable::Failure(m) => {
-                let span = m.input;
-                Err(m.message(span, MessageKind::Fatal, "parsing stops here").error)
-            }
-            Failable::Fatal(m) => Err(m.error),
-        }
-    }
-
-    /// Runs `func` on the matcher and keeps the state.
-    fn amend(self, func: impl FnOnce(Matcher<'a>) -> Matcher<'a>) -> Self {
-        match self {
-            Failable::Success(m) => Failable::Success(func(m)),
-            Failable::Mismatch(m) => Failable::Mismatch(func(m)),
-            Failable::Failure(m) => Failable::Failure(func(m)),
-            Failable::Fatal(m) => Failable::Fatal(func(m)),
-        }
     }
 }

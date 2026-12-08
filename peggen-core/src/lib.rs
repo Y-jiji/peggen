@@ -29,12 +29,15 @@ where
 
 /// Matches all of `input` as `Ty` through `Matcher::choice` on `Matcher::with(input, hot)`, then assembles it with
 /// `extra`. `Ok` holds the value and the `Error` messages; `Err` holds the messages, a `Fatal` one last.
+/// Fulfills `Matcher::end`'s obligation: it passes `end` what `choice` returned.
 pub fn parsewith<'a, Ty, Ex>(
     input: &'a str, extra: &mut Ex, hot: Hotness,
 ) -> Result<(Ty, Vec<Message<'a>>), Vec<Message<'a>>>
 where
     Ty: Match + Assemble<'a, Ex>,
 {
-    let (mut assembler, messages) = Matcher::with(input, hot).choice::<Ty>().end()?;
+    let mut matcher = Matcher::with(input, hot);
+    let done = matcher.choice::<Ty>();
+    let (mut assembler, messages) = matcher.end(done)?;
     Ok((Ty::assemble(&mut assembler, extra), messages))
 }
