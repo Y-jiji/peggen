@@ -79,8 +79,14 @@ fn unicode(escape: &str) -> (u32, usize) {
 #[cfg(test)]
 mod correct {
     use super::*;
+    use super::fixture::{folder, same};
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
+
+    /// Files nested deeper than this are skipped: peggen has no nesting limit, so they would overflow the stack.
+    const DEPTH_LIMIT: usize = 1000;
+    /// The stack of the thread `suite` reads files on.
+    const STACK_SIZE: usize = 256 << 20;
 
     /// The 17 inputs RFC 8259 accepts parse to the expected values; the 27 it rejects, including `""`, all fail.
     #[test]
@@ -217,5 +223,146 @@ mod correct {
             }
         }
         out.push('"');
+    }
+
+    /// JSONTestSuite's test_parsing/ files, read by `parse` and serde_json on a `STACK_SIZE` thread: each `y_` both
+    /// accept as the same value; each `n_` both reject; each `i_` where they differ is printed. Text that is not
+    /// UTF-8 counts as rejected by `parse`. Files past `DEPTH_LIMIT` are printed and skipped.
+    #[test]
+    #[ignore]
+    fn suite() {
+        let root = folder().join("JSONTestSuite").join("test_parsing");
+        let mut files: Vec<_> = std::fs::read_dir(&root).expect("peggen: test_parsing/ is readable")
+            .map(|entry| entry.expect("peggen: test_parsing/ is readable").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        files.sort();
+        let wrong = std::thread::Builder::new().stack_size(STACK_SIZE).spawn(move || {
+            let verdict = |accepted: bool| if accepted { "accepts" } else { "rejects" };
+            let mut wrong = Vec::new();
+            for path in files {
+                let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let bytes = std::fs::read(&path).expect("peggen: a test_parsing/ file is readable");
+                if depth(&bytes) > DEPTH_LIMIT {
+                    println!("skipped, nested over {DEPTH_LIMIT}: {name}");
+                    continue;
+                }
+                let text = std::str::from_utf8(&bytes).ok();
+                let read = std::panic::catch_unwind(|| text.and_then(|text| parse(text).ok()));
+                let Ok(ours) = read else {
+                    wrong.push(format!("{name}: peggen panicked"));
+                    continue;
+                };
+                let theirs = serde_json::from_slice::<serde_json::Value>(&bytes).ok();
+                let agree = match (&ours, &theirs) {
+                    (Some(ours), Some(theirs)) => same(ours, theirs),
+                    (ours, theirs) => ours.is_none() && theirs.is_none(),
+                };
+                let line = match (&ours, &theirs) {
+                    (Some(_), Some(_)) if !agree => format!("{name}: both accept, as different values"),
+                    _ => {
+                        let (ours, theirs) = (verdict(ours.is_some()), verdict(theirs.is_some()));
+                        format!("{name}: peggen {ours}, serde_json {theirs}")
+                    }
+                };
+                match name.as_bytes().first() {
+                    Some(b'y') if !(agree && ours.is_some()) => wrong.push(line),
+                    Some(b'n') if !(agree && ours.is_none()) => wrong.push(line),
+                    Some(b'i') if !agree => println!("differs on {line}"),
+                    _ => {}
+                }
+            }
+            wrong
+        }).expect("peggen: the suite thread starts").join().expect("peggen: the suite thread ends");
+        assert!(wrong.is_empty(), "peggen: {} files went wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// How deep `bytes` nests `[` and `{` outside strings.
+    fn depth(bytes: &[u8]) -> usize {
+        let (mut level, mut most, mut quoted, mut escaped) = (0usize, 0, false, false);
+        for &byte in bytes {
+            match (quoted, escaped, byte) {
+                (true, true, _) => escaped = false,
+                (true, false, b'\\') => escaped = true,
+                (true, false, b'"') => quoted = false,
+                (false, _, b'"') => quoted = true,
+                (false, _, b'[' | b'{') => {
+                    level += 1;
+                    most = most.max(level);
+                }
+                (false, _, b']' | b'}') => level = level.saturating_sub(1),
+                _ => {}
+            }
+        }
+        most
+    }
+}
+
+#[cfg(test)]
+mod profile {
+    use super::*;
+    use super::fixture::{folder, same};
+    use std::time::Instant;
+
+    /// The serde-rs/json-benchmark files, from nativejson-benchmark.
+    const FILES: [&str; 3] = ["canada.json", "citm_catalog.json", "twitter.json"];
+
+    /// Each file parses to the value serde_json reads; prints both parsers' throughput in MB/s, the best of 10
+    /// runs. Run with `cargo test --release -p peggen-examples -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn benchmark() {
+        let best = |run: &dyn Fn()| {
+            (0..10).map(|_| {
+                let start = Instant::now();
+                run();
+                start.elapsed().as_secs_f64()
+            }).fold(f64::INFINITY, f64::min)
+        };
+        println!("{:<18} {:>6} {:>12} {:>16} {:>8}", "file", "MB", "peggen MB/s", "serde_json MB/s", "ratio");
+        for name in FILES {
+            let text = std::fs::read_to_string(folder().join(name)).expect("peggen: a benchmark file is UTF-8");
+            let ours = parse(&text).expect("peggen: a benchmark file parses");
+            let theirs: serde_json::Value = serde_json::from_str(&text).expect("serde_json: a benchmark file parses");
+            assert!(same(&ours, &theirs), "peggen: {name} parses to another value than serde_json's");
+            let size = text.len() as f64 / 1e6;
+            let ours = size / best(&|| drop(std::hint::black_box(parse(&text))));
+            let theirs = size / best(&|| drop(std::hint::black_box(serde_json::from_str::<serde_json::Value>(&text))));
+            println!("{name:<18} {size:>6.2} {ours:>12.1} {theirs:>16.1} {:>8.2}", ours / theirs);
+        }
+    }
+}
+
+#[cfg(test)]
+mod fixture {
+    use super::*;
+    use serde_json::Value;
+    use std::collections::HashMap;
+
+    /// Whether `ours` is the value serde_json read: numbers as `f64`, arrays in order, and objects by member name,
+    /// the last of equal names winning, as serde_json keeps.
+    pub(super) fn same(ours: &Json, theirs: &Value) -> bool {
+        match (ours, theirs) {
+            (Json::Null, Value::Null) => true,
+            (Json::Bool(ours), Value::Bool(theirs)) => ours == theirs,
+            (Json::Number(ours), Value::Number(theirs)) => theirs.as_f64() == Some(*ours),
+            (Json::String(ours), Value::String(theirs)) => ours == theirs,
+            (Json::Array(ours), Value::Array(theirs)) => {
+                ours.len() == theirs.len() && ours.iter().zip(theirs).all(|(ours, theirs)| same(ours, theirs))
+            }
+            (Json::Object(ours), Value::Object(theirs)) => {
+                let last: HashMap<&str, &Json> = ours.iter().map(|(name, value)| (name.as_str(), value)).collect();
+                last.len() == theirs.len()
+                    && last.iter().all(|(name, value)| theirs.get(*name).is_some_and(|other| same(value, other)))
+            }
+            _ => false,
+        }
+    }
+
+    /// The `data/` folder, which `fetch.sh` fills; panics with a hint to run it when the folder is missing.
+    pub(super) fn folder() -> std::path::PathBuf {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data");
+        assert!(path.is_dir(), "peggen: run `sh peggen-examples/fetch.sh` to download {}", path.display());
+        path
     }
 }

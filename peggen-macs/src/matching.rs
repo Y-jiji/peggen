@@ -406,8 +406,8 @@ fn target(grammar: &Grammar, elem: &Elem) -> Option<TokenStream> {
     }
 }
 
-/// The list `&[…]` of `names` in `path`'s type: `VIx(n)` for this enum's names, `const { vix::<Ty>(…) }` for another
-/// type's.
+/// The list `const { &[…] }` of `names` in `path`'s type, so it is `'static`: `VIx(n)` for this enum's names,
+/// `const { vix::<Ty>(…) }` for another type's.
 fn listed(grammar: &Grammar, path: &Path, names: &[Ident]) -> TokenStream {
     let own = path.is_ident(&grammar.title);
     let list = names.iter().map(|name| match grammar.cases.iter().position(|entry| entry.title == *name) {
@@ -420,5 +420,5 @@ fn listed(grammar: &Grammar, path: &Path, names: &[Ident]) -> TokenStream {
             quote!(const { ::peggen::vix::<#path>(#name) })
         }
     });
-    quote!(&[#(#list),*])
+    quote!(const { &[#(#list),*] })
 }

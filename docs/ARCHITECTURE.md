@@ -4,7 +4,8 @@ We implement parsing in two stages:
 - **Match** Parse text into Polish prefix notation
     - Nothing smarter than DFS
     - Sometimes we prune
-    - We do not memorize across calls; inside one call, a later attempt keeps the tags an earlier attempt matched from the same place
+    - We memorize decisions, never tags, and only at places hit often, for runs with many forks
+    - Inside one call, a later attempt keeps the tags an earlier attempt matched from the same place
 - **Assemble** Parse prefix notation into AST
 
 ## Match Stage
@@ -13,13 +14,15 @@ We implement parsing in two stages:
 
 A rewind keeps the tags it goes back over as old ones. A call keeps an old tag when a call of the same group, which recorded no message, matched it from the same place; a regex keeps an old `Text` with the same text. Any push, and the end of every call, drops the old tags.
 
+A call, or a repetition item, is cacheable where no running call started at its place. `Memo` counts hits per place; once a place passes `Hotness`'s hits, a cacheable run there with more than its forks keeps its decision: `Mismatch`, or how many bytes it took. A later cacheable visit by the same group or repetition skips them and pushes a `Hole`; `end` runs each hole again after the match and puts its tags there. `Hotness::default()` is 1 hit and 16 forks; `parsewith` and `Matcher::with` take another.
+
 It manages that semantics of the language a **variant** can use. 
 - Regex `m.regex(&regex)`
 - Literal `m.literal(&str)`
 - Space `m.skip(&regex)`
-- Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`
+- Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`; `sep` and `item` are functions, whose addresses name the repetition
 - Choice `m.choice::<Type>()`
-    - With limited variants `m.variants::<Type>(LIST, KINDS, TGIX)`, `LIST` being `&[vix::<Type>("V1"), vix::<Type>("V2")]`, `KINDS` being `const { &branches::<Type, 2>(LIST) }`, `TGIX` being `const { Type::BARE.with(LIST).tgix() }`
+    - With limited variants `m.variants::<Type>(LIST, KINDS, TGIX)`, `LIST` being `const { &[vix::<Type>("V1"), vix::<Type>("V2")] }`, `KINDS` being `const { &branches::<Type, 2>(LIST) }`, `TGIX` being `const { Type::BARE.with(LIST).tgix() }`
     - Handles [left recursion](LEFTREC.md)
 - Message `m.message(span, kind, text)`
     - kind `Error` or `Fatal`
@@ -32,7 +35,7 @@ It manages that semantics of the language a **variant** can use.
 
 Code generation: one `Matcher` call per element
 - `"abc"` -> `m.literal("abc")`, `r"abc"` -> `m.regex(&regex)`, space -> `m.skip(&space)` unless `_`
-- `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(LIST, KINDS, TGIX)` with `LIST` being `&[vix::<Type>("V1")]`, `KINDS` and `TGIX` as above
+- `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(LIST, KINDS, TGIX)` with `LIST` being `const { &[vix::<Type>("V1")] }`, `KINDS` and `TGIX` as above
 - `(exp)?` -> `m.repeat(0, 1, ...)`, `(exp) sep *` -> `m.repeat(0, usize::MAX, ...)`
 
 ## Assemble Stage

@@ -7,3 +7,5 @@ license     = "MIT OR Apache-2.0"
 keywords    = ["parser-tools", "parser", "compiler"]
 repository  = "https://github.com/Y-jiji/peggen"
 
+[dependencies]
+rustc-hash = "2.1"
