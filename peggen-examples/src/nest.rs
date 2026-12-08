@@ -23,8 +23,8 @@ struct Round(Box<Nest>);
 #[parse("(" _0 = (Nest ; Box::new) ")")]
 struct Square(Box<Nest>);
 
-/// Letters, then `!`. Each `One` waits for a `?` after the rest; when it fails, `Two` reads the rest as one list, so
-/// without stored decisions the list runs again from every place: quadratic.
+/// Letters, then `!`. Each `One` waits for a `?` after the rest; when it fails, `Two` reads the rest as one list,
+/// which runs again from every place, as repetitions keep no decisions: quadratic.
 #[peggen]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Words {

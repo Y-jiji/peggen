@@ -9,8 +9,8 @@ pub enum Tag<'a> {
     Variant(VIx, TGIx, &'a str, bool),
     /// One `repeat`: how many items matched. Read before the items, pushed after them.
     Many(usize),
-    /// A call, or a repetition's remaining items, that a kept decision skipped: its `TGIx` and the text it took.
-    /// `end` links its tags into its place, so `Assembler` never reads one.
+    /// A call that a kept decision skipped: its group's `TGIx` and the text it took. `end` links its tags into its
+    /// place, so `Assembler` never reads one.
     Hole(TGIx, &'a str),
 }
 
@@ -20,7 +20,7 @@ pub struct VIx(pub u16);
 
 /// A variant group's number: one FNV-1a hash of its type's name and its list, worked out in const evaluation. Equal
 /// lists in equal order of one type get the same one, wherever they are written; other groups differ unless the hash
-/// collides. A repetition's number comes from `items`.
+/// collides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TGIx(u64);
 
@@ -43,19 +43,6 @@ impl TGIx {
             hash = (hash ^ low as u64).wrapping_mul(PRIME);
             hash = (hash ^ high as u64).wrapping_mul(PRIME);
             place += 1;
-        }
-        TGIx(hash)
-    }
-
-    /// The repetition whose separator and item are the functions at `sep` and `item`, `sep` being 0 when no separator
-    /// leads: FNV-1a over one `0xFE` byte and both addresses. Functions that share an address have equal code, so
-    /// they match alike.
-    pub(crate) fn items(sep: usize, item: usize) -> TGIx {
-        const PRIME: u64 = 0x0000_0100_0000_01B3;
-        let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
-        hash = (hash ^ 0xFE).wrapping_mul(PRIME);
-        for byte in (sep as u64).to_le_bytes().into_iter().chain((item as u64).to_le_bytes()) {
-            hash = (hash ^ u64::from(byte)).wrapping_mul(PRIME);
         }
         TGIx(hash)
     }

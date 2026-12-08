@@ -13,8 +13,6 @@ pub struct Hotness {
 
 /// Runs a call again for its hole: `Matcher::again::<Ty>`.
 pub(crate) type Again<'a> = fn(&mut Matcher<'a>, TGIx, &'static [VIx], &'static [(Branch, Branch)]) -> Failable;
-/// A repetition's separator or item.
-pub(crate) type Step<'a> = fn(&mut Matcher<'a>) -> Failable;
 
 /// What one parse remembers across calls: hits per place, and decisions at hot places. A place is the input left.
 pub(crate) struct Memo<'a> {
@@ -28,7 +26,7 @@ pub(crate) struct Memo<'a> {
     got: bool,
 }
 
-/// One kept decision: the `TGIx` of its call's group or of its repetition, and the decision.
+/// One kept decision: the `TGIx` of its call's group, and the decision.
 struct Entry<'a> {
     owner: TGIx,
     known: Known<'a>,
@@ -39,17 +37,8 @@ struct Entry<'a> {
 pub(crate) enum Known<'a> {
     /// The call returned `Mismatch`.
     Fails,
-    /// It took this many bytes with no message; the `Rerun` runs it again for its tags.
-    Takes(usize, Rerun<'a>),
-}
-
-/// How `end` runs a decided call or repetition again.
-#[derive(Clone, Copy)]
-pub(crate) enum Rerun<'a> {
-    /// A call: `again` of its type, with the group's list and kinds.
-    Group(Again<'a>, &'static [VIx], &'static [(Branch, Branch)]),
-    /// Items: separator, item, whether the separator comes first, most items left, and items it matched.
-    Items(Step<'a>, Step<'a>, bool, usize, usize),
+    /// It took this many bytes with no message; `end` runs `again` with the group's list and kinds for its tags.
+    Takes(usize, Again<'a>, &'static [VIx], &'static [(Branch, Branch)]),
 }
 
 impl Hotness {
