@@ -7,7 +7,6 @@ A PEG parser generator for Rust, with left recursion and error recovery.
 - [Left Recursion](docs/LEFTREC.md)
 - [Prefix Reuse](docs/PREFIXREUSE.md)
 - [Hot Cache](docs/HOTCACHE.md)
-- [Rust Grammar](docs/RUST.md): Rust after the Rust Reference, in peggen and in pest
 
 ## Examples
 
@@ -80,4 +79,5 @@ pub enum CalcEx {
     #[parse(_0 = (r"[0-9]+" ; |x: &str| x.parse::<usize>().unwrap()))]
     Num(usize),
 }
-```
+
+We also have an example [rust grammar](docs/RUST.md). 
