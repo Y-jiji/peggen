@@ -79,5 +79,6 @@ pub enum CalcEx {
     #[parse(_0 = (r"[0-9]+" ; |x: &str| x.parse::<usize>().unwrap()))]
     Num(usize),
 }
+```
 
 We also have an example [rust grammar](docs/RUST.md). 
