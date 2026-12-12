@@ -93,6 +93,7 @@ pub enum Apply {
 }
 
 /// `(exp ; init ; fold) sep *` or `+`.
+/// With `extra`, `init` is a closure called on it; without, an expression.
 #[derive(Clone)]
 pub struct Fold {
     pub start: Expr,

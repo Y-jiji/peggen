@@ -143,6 +143,10 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
                     let mut dropped = Vec::new();
                     let delim = fold.delim.as_deref().map(|delim| element(grammar, delim, true, &mut dropped));
                     let (start, merge) = (&fold.start, &fold.merge);
+                    let start = match grammar.setup.extra {
+                        Some(_) => apply(grammar, start, &[]),
+                        None => quote!(#start),
+                    };
                     let mut args = vec![quote!(&mut acc)];
                     args.extend(values.iter().cloned());
                     let call = apply(grammar, merge, &args);

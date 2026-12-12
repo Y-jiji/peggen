@@ -61,7 +61,7 @@ Peggen's syntax is macro-flavored.
 * `var = (exp)` parse and store as `var`
 * `var = (exp ; closure)` parse and process with closure
 * `var = (exp ; closure)?` parse (or not) and process with closure; the closure gets one `Option` of all values of `exp` (`None` when `exp` does not match)
-* `var = (exp ; init ; fold) sep *` parse and process with folding function `+` means at least once, `*` means zero or multiple, sep means separator
+* `var = (exp ; init ; fold) sep *` parse and process with folding function `+` means at least once, `*` means zero or multiple, sep means separator; `init` is an expression, or with `extra` a closure on it
 * eliding `var =` forwards it to outer closure, for example `(exp)` parse as exp directly
     * inside a group `(exp ; closure)`, only types, fields and regexes pass values to the closure (a regex passes its matched `&str`); plain-text literals and `_` pass nothing
 * `exp |args| fields` at the end of a rule: every part passes its value to the closure in order (a type its value, a regex or plain-text literal its matched `&str`, a group its closure's result; `_` passes nothing), then `extra`; the closure returns the variant's fields: the value itself for a single-field variant, a tuple in field order otherwise
@@ -74,7 +74,7 @@ Peggen's syntax is macro-flavored.
 * `_` turns off the automatic space skip between two elements: no whitespace is allowed there; at a rule's start or end it fails to compile
 
 Attributes: 
-* `#[peggen(extra = T)]` passes `&mut T` to every closure as its last argument. 
+* `#[peggen(extra = T)]` passes `&mut T` to every closure as its last argument, and makes a fold's `init` a closure that takes only `&mut T`. 
 * `#[peggen(space = r"\s*", trim = true)]` matching spaces. 
     * without `space`, no whitespace is skipped
     * `trim = true | false | start | end`: whether a call of the type skips spaces before and after its match; required with `space`, rejected without it
