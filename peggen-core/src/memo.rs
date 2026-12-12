@@ -1,5 +1,7 @@
 use crate::{Branch, Failable, Matcher, TGIx, VIx};
-use rustc_hash::FxHashMap;
+use alloc::{vec, vec::Vec};
+use hashbrown::HashMap;
+use rustc_hash::FxBuildHasher;
 
 /// When a parse keeps decisions. `Hotness::default()` is `Hotness::new(1, 16)`; `Hotness::new(255, _)` keeps none,
 /// as hits stop at 255.
@@ -19,7 +21,7 @@ pub(crate) struct Memo<'a> {
     /// Hits per place, saturating.
     hit: Vec<u8>,
     /// Decisions per place, usually one.
-    map: FxHashMap<usize, Vec<Entry<'a>>>,
+    map: HashMap<usize, Vec<Entry<'a>>, FxBuildHasher>,
     /// When a place is hot, and when a hot run keeps its decision.
     hot: Hotness,
     /// Whether `skip` gave a `Takes`, the only decision that makes a `Hole`.
@@ -58,7 +60,7 @@ impl Default for Hotness {
 impl<'a> Memo<'a> {
     /// No hits and no decisions, for an input of `len` bytes, with the thresholds `hot`.
     pub(crate) fn new(len: usize, hot: Hotness) -> Memo<'a> {
-        Memo { hit: vec![0; len + 1], map: FxHashMap::default(), hot, got: false }
+        Memo { hit: vec![0; len + 1], map: HashMap::default(), hot, got: false }
     }
 
     /// Counts a hit at `pos`; once `pos` is hot, the decision kept there for `owner`, if any, noting a `Takes` for

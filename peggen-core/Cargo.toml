@@ -8,4 +8,5 @@ keywords    = ["parser-tools", "parser", "compiler"]
 repository  = "https://github.com/Y-jiji/peggen"
 
 [dependencies]
-rustc-hash = "2.1"
+rustc-hash = { version = "2.1", default-features = false }
+hashbrown  = { version = "0.17", default-features = false }

@@ -1,6 +1,7 @@
 use crate::chain::{self, Chain, Scan};
 use crate::memo::{Known, Memo};
 use crate::{Assembler, Branch, Hotness, Match, Message, MessageKind, Regex, Tag, TGIx, VIx};
+use alloc::vec::Vec;
 
 /// Phase 1 state. Each method for an element of a flat rule works on it in place and returns `Failable`.
 pub struct Matcher<'a> {
@@ -86,7 +87,7 @@ impl<'a> Matcher<'a> {
         match rx.find(self.input) {
             Some(end) => {
                 let (text, rest) = self.input.split_at(end);
-                if matches!(self.stack.ahead().next(), Some(&Tag::Text(old)) if std::ptr::eq(old, text)) {
+                if matches!(self.stack.ahead().next(), Some(&Tag::Text(old)) if core::ptr::eq(old, text)) {
                     self.stack.skip();
                 } else {
                     let now = self.stack.snapshot();

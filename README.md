@@ -4,7 +4,7 @@ Peggen is an ergonomic parser generator for Rust:
 - Speedy: ~10MiB/s throughput for practical languages
 - Intuitive: inline into rust, no extra grammar file
 - Predictable: works like DFS. throughput derivable from mental math
-- Functional: left recursion, error handling, regex support
+- Functional: left recursion, error handling, regex support, no_std
 
 ## Documentation
 

@@ -1,3 +1,5 @@
+use alloc::vec::Vec;
+
 /// Items in reading order. They are stored in push order; links let an item pushed later be read before earlier ones.
 /// A rewind only moves the current point back: the items past it stay, for `ahead`, until a push clears them.
 /// `open` and `close` replace one item with the items pushed between them.
@@ -110,8 +112,8 @@ impl<T> Chain<T> {
             return;
         }
         let next = match snap.trail {
-            NO_NODE => std::mem::replace(&mut self.first, index),
-            trail => std::mem::replace(&mut self.stack[trail].next, index),
+            NO_NODE => core::mem::replace(&mut self.first, index),
+            trail => core::mem::replace(&mut self.stack[trail].next, index),
         };
         self.stack.push(Node { next, size, data });
     }
