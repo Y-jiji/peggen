@@ -14,6 +14,6 @@
 |---|---|---|
 | rust registry | peggen, pest, syn | [RUST-REGISTRY](bench/RUST-REGISTRY.md) |
 | rust registry:mutant | peggen, pest, syn | [RUST-REGISTRY-MUTANT](bench/RUST-REGISTRY-MUTANT.md) |
-| json canada | peggen, serde | [JSON-CANADA](bench/JSON-CANADA.md) |
-| json citm_catalog | peggen, serde | [JSON-CITM_CATALOG](bench/JSON-CITM_CATALOG.md) |
-| json twitter | peggen, serde | [JSON-TWITTER](bench/JSON-TWITTER.md) |
+| json canada | peggen, serde, simd | [JSON-CANADA](bench/JSON-CANADA.md) |
+| json citm_catalog | peggen, serde, simd | [JSON-CITM_CATALOG](bench/JSON-CITM_CATALOG.md) |
+| json twitter | peggen, serde, simd | [JSON-TWITTER](bench/JSON-TWITTER.md) |

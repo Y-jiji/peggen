@@ -12,6 +12,7 @@ pest            = "2.9"
 pest_derive     = "2.9"
 syn             = { version = "2", default-features = false, features = ["full", "parsing"] }
 serde_json      = "1.0"
+simd-json       = "0.19"
 clap            = { version = "4", features = ["derive"] }
 
 [[bin]]
@@ -37,3 +38,7 @@ path = "src/bin/jsonpeggen.rs"
 [[bin]]
 name = "peggen-bench-json-serde"
 path = "src/bin/jsonserde.rs"
+
+[[bin]]
+name = "peggen-bench-json-simd"
+path = "src/bin/jsonsimd.rs"

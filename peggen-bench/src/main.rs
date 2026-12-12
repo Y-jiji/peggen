@@ -38,6 +38,7 @@ enum Impl {
     Pest,
     Syn,
     Serde,
+    Simd,
 }
 
 /// One implementation, and the one to compare it with.
@@ -77,7 +78,7 @@ fn split(text: &str) -> Result<Pair, String> {
 fn binary(lang: Lang, tool: Impl) -> PathBuf {
     let known = match lang {
         Lang::Rust => matches!(tool, Impl::Peggen | Impl::Pest | Impl::Syn),
-        Lang::Json => matches!(tool, Impl::Peggen | Impl::Serde),
+        Lang::Json => matches!(tool, Impl::Peggen | Impl::Serde | Impl::Simd),
     };
     let lang = lang.to_possible_value().expect("peggen-bench: every Lang has a name");
     let tool = tool.to_possible_value().expect("peggen-bench: every Impl has a name");
