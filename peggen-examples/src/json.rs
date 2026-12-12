@@ -299,41 +299,6 @@ mod correct {
 }
 
 #[cfg(test)]
-mod profile {
-    use super::*;
-    use super::fixture::{folder, same};
-    use std::time::Instant;
-
-    /// The serde-rs/json-benchmark files, from nativejson-benchmark.
-    const FILES: [&str; 3] = ["canada.json", "citm_catalog.json", "twitter.json"];
-
-    /// Each file parses to the value serde_json reads; prints both parsers' throughput in MB/s, the best of 10
-    /// runs. Run with `cargo test --release -p peggen-examples -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn benchmark() {
-        let best = |run: &dyn Fn()| {
-            (0..10).map(|_| {
-                let start = Instant::now();
-                run();
-                start.elapsed().as_secs_f64()
-            }).fold(f64::INFINITY, f64::min)
-        };
-        println!("{:<18} {:>6} {:>12} {:>16} {:>8}", "file", "MB", "peggen MB/s", "serde_json MB/s", "ratio");
-        for name in FILES {
-            let text = std::fs::read_to_string(folder().join(name)).expect("peggen: a benchmark file is UTF-8");
-            let ours = parse(&text).expect("peggen: a benchmark file parses");
-            let theirs: serde_json::Value = serde_json::from_str(&text).expect("serde_json: a benchmark file parses");
-            assert!(same(&ours, &theirs), "peggen: {name} parses to another value than serde_json's");
-            let size = text.len() as f64 / 1e6;
-            let ours = size / best(&|| drop(std::hint::black_box(parse(&text))));
-            let theirs = size / best(&|| drop(std::hint::black_box(serde_json::from_str::<serde_json::Value>(&text))));
-            println!("{name:<18} {size:>6.2} {ours:>12.1} {theirs:>16.1} {:>8.2}", ours / theirs);
-        }
-    }
-}
-
-#[cfg(test)]
 mod fixture {
     use super::*;
     use serde_json::Value;

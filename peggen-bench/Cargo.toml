@@ -1,0 +1,39 @@
+[package]
+name     = "peggen-bench"
+version  = "0.1.0"
+edition  = "2024"
+publish  = false
+autobins = false
+
+[dependencies]
+peggen          = { path = "../peggen" }
+peggen-examples = { path = "../peggen-examples" }
+pest            = "2.9"
+pest_derive     = "2.9"
+syn             = { version = "2", default-features = false, features = ["full", "parsing"] }
+serde_json      = "1.0"
+clap            = { version = "4", features = ["derive"] }
+
+[[bin]]
+name = "peggen-bench"
+path = "src/main.rs"
+
+[[bin]]
+name = "peggen-bench-rust-peggen"
+path = "src/bin/rustpeggen/main.rs"
+
+[[bin]]
+name = "peggen-bench-rust-pest"
+path = "src/bin/rustpest/main.rs"
+
+[[bin]]
+name = "peggen-bench-rust-syn"
+path = "src/bin/rustsyn.rs"
+
+[[bin]]
+name = "peggen-bench-json-peggen"
+path = "src/bin/jsonpeggen.rs"
+
+[[bin]]
+name = "peggen-bench-json-serde"
+path = "src/bin/jsonserde.rs"

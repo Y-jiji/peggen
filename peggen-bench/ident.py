@@ -1,4 +1,4 @@
-"""Prints the lines of the `(?x)` regex of `NonKeywordIdentifier` in `src/rust.rs`: `python3 ident.py`.
+"""Prints the lines of the `(?x)` regex of `NonKeywordIdentifier` in `src/bin/rustpeggen/grammar.rs`: `python3 ident.py`.
 
 An identifier is no keyword when it leaves the trie of the strict and reserved keywords: by an ASCII word byte no
 keyword has there, by a non-ASCII `XID_Continue` (keywords are ASCII), or by ending at a node that ends no keyword.

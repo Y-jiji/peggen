@@ -1,3 +1,3 @@
 [workspace]
-members     = ["peggen","peggen-core","peggen-macs","peggen-examples","peggen-examples-nostd"]
+members     = ["peggen","peggen-core","peggen-macs","peggen-examples","peggen-examples-nostd","peggen-bench"]
 resolver    = "3"

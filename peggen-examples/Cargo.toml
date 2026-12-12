@@ -6,10 +6,7 @@ publish = false
 
 [dependencies]
 peggen = { path = "../peggen" }
-pest = "2.9"
-pest_derive = "2.9"
 
 [dev-dependencies]
 rand = "0.9"
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
-syn = { version = "2", default-features = false, features = ["full", "parsing"] }

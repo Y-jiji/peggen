@@ -1,3 +1,4 @@
 target/
 expand.rs
 peggen-examples/data/
+peggen-bench/data/
