@@ -1,0 +1,12 @@
+// A JSON text (RFC 8259): one value, with whitespace skipped around it and between its parts.
+WHITESPACE = _{ " " | "\t" | "\n" | "\r" }
+json       = _{ SOI ~ value ~ EOI }
+value      = _{ object | array | string | number | boolean | null }
+null       =  { "null" }
+boolean    =  { "true" | "false" }
+number     = @{ "-"? ~ ("0" | ASCII_NONZERO_DIGIT ~ ASCII_DIGIT*) ~ ("." ~ ASCII_DIGIT+)? ~ (^"e" ~ ("+" | "-")? ~ ASCII_DIGIT+)? }
+string     = ${ "\"" ~ body ~ "\"" }
+body       = @{ (!("\"" | "\\" | '\u{00}'..'\u{1F}') ~ ANY | "\\" ~ ("\"" | "\\" | "/" | "b" | "f" | "n" | "r" | "t") | "\\u" ~ ASCII_HEX_DIGIT{4})* }
+array      =  { "[" ~ (value ~ ("," ~ value)*)? ~ "]" }
+object     =  { "{" ~ (member ~ ("," ~ member)*)? ~ "}" }
+member     =  { string ~ ":" ~ value }

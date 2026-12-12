@@ -36,6 +36,10 @@ name = "peggen-bench-json-peggen"
 path = "src/bin/jsonpeggen.rs"
 
 [[bin]]
+name = "peggen-bench-json-pest"
+path = "src/bin/jsonpest/main.rs"
+
+[[bin]]
 name = "peggen-bench-json-serde"
 path = "src/bin/jsonserde.rs"
 

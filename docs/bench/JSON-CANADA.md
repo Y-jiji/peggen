@@ -1,16 +1,18 @@
 # json canada
 
-`canada.json` from serde-rs/json-benchmark, which `peggen-bench/fetch.sh` downloads. peggen reads it with `peggen_examples::json::parse`, serde with `serde_json::from_str` into a `serde_json::Value`, simd with `simd_json::to_owned_value` on a copy of the text, choosing AVX2 or SSE4.2 at runtime. Each implementation reads the file 10 times; the fastest run counts.
+`canada.json` from serde-rs/json-benchmark, which `peggen-bench/fetch.sh` downloads. peggen reads it with `peggen_examples::json::parse`, pest with `peggen-bench/src/bin/jsonpest/json.pest`, building the same `Json` tree, serde with `serde_json::from_str` into a `serde_json::Value`, simd with `simd_json::to_owned_value` on a copy of the text, choosing AVX2 or SSE4.2 at runtime. Each implementation reads the file 10 times; the fastest run counts.
 
     taskset -c 2 target/release/peggen-bench json peggen:serde canada
     taskset -c 2 target/release/peggen-bench json peggen:simd canada
+    taskset -c 2 target/release/peggen-bench json pest canada
 
 Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
 
 | impl | files | accepted | MB | MB/s |
 |---|---|---|---|---|
 | peggen | 1 | 1 | 2.3 | 135.7 |
+| pest | 1 | 1 | 2.3 | 75.2 |
 | serde | 1 | 1 | 2.3 | 445.3 |
 | simd | 1 | 1 | 2.3 | 311.7 |
 
-peggen reads 0.30x as fast as serde and 0.44x as fast as simd; all three accept the file.
+peggen reads 1.80x as fast as pest, 0.30x as fast as serde and 0.44x as fast as simd; all four accept the file.
