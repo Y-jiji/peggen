@@ -6,13 +6,13 @@
     taskset -c 2 target/release/peggen-bench json peggen:simd canada
     taskset -c 2 target/release/peggen-bench json pest canada
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
+Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from `taskset -c 2 target/release/peggen-bench json peggen` at commit `9073748`; the other rows are from the commands above.
 
 | impl | files | accepted | MB | MB/s |
 |---|---|---|---|---|
-| peggen | 1 | 1 | 2.3 | 135.7 |
+| peggen | 1 | 1 | 2.3 | 128.9 |
 | pest | 1 | 1 | 2.3 | 75.2 |
 | serde | 1 | 1 | 2.3 | 445.3 |
 | simd | 1 | 1 | 2.3 | 311.7 |
 
-peggen reads 1.80x as fast as pest, 0.30x as fast as serde and 0.44x as fast as simd; all four accept the file.
+peggen reads 1.71x as fast as pest, 0.29x as fast as serde and 0.41x as fast as simd; all four accept the file.

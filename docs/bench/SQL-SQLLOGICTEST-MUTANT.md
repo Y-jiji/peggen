@@ -5,15 +5,15 @@
     taskset -c 2 target/release/peggen-bench sql peggen:sqlparser
     taskset -c 2 target/release/peggen-bench sql peggen:sqlite
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
+Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from `taskset -c 2 target/release/peggen-bench sql peggen` at commit `9073748`; the other rows are from the commands above.
 
 | impl | files | accepted | MB | MB/s |
 |---|---|---|---|---|
-| peggen | 865 | 299 | 0.1 | 9.7 |
+| peggen | 865 | 299 | 0.1 | 9.3 |
 | sqlparser | 865 | 326 | 0.1 | 10.2 |
 | sqlite | 865 | 299 | 0.1 | 44.0 |
 
-peggen reads 0.96x as fast as sqlparser and 0.22x as fast as sqlite3-parser.
+peggen reads 0.91x as fast as sqlparser and 0.21x as fast as sqlite3-parser.
 
 ## Agreement
 

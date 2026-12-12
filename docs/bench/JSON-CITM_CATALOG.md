@@ -6,13 +6,13 @@
     taskset -c 2 target/release/peggen-bench json peggen:simd citm_catalog
     taskset -c 2 target/release/peggen-bench json pest citm_catalog
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
+Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from `taskset -c 2 target/release/peggen-bench json peggen` at commit `9073748`; the other rows are from the commands above.
 
 | impl | files | accepted | MB | MB/s |
 |---|---|---|---|---|
-| peggen | 1 | 1 | 1.7 | 224.1 |
+| peggen | 1 | 1 | 1.7 | 214.3 |
 | pest | 1 | 1 | 1.7 | 72.0 |
 | serde | 1 | 1 | 1.7 | 735.3 |
 | simd | 1 | 1 | 1.7 | 644.0 |
 
-peggen reads 3.11x as fast as pest, 0.30x as fast as serde and 0.35x as fast as simd; all four accept the file.
+peggen reads 2.98x as fast as pest, 0.29x as fast as serde and 0.33x as fast as simd; all four accept the file.

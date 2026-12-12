@@ -13,15 +13,15 @@ The workload is every `statement` and `query` record of sqllogictest's `select1.
     taskset -c 2 target/release/peggen-bench sql peggen:sqlparser
     taskset -c 2 target/release/peggen-bench sql peggen:sqlite
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
+Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from `taskset -c 2 target/release/peggen-bench sql peggen` at commit `9073748`; the other rows are from the commands above.
 
 | impl | files | accepted | MB | MB/s |
 |---|---|---|---|---|
-| peggen | 11195 | 11194 | 2.5 | 9.9 |
+| peggen | 11195 | 11194 | 2.5 | 9.5 |
 | sqlparser | 11195 | 11193 | 2.5 | 10.0 |
 | sqlite | 11195 | 11194 | 2.5 | 44.1 |
 
-peggen reads 0.99x as fast as sqlparser and 0.22x as fast as sqlite3-parser.
+peggen reads 0.95x as fast as sqlparser and 0.22x as fast as sqlite3-parser.
 
 ## Agreement
 
