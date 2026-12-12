@@ -1,8 +1,14 @@
 # Peggen
 
-A PEG parser generator for Rust, with left recursion and error recovery.
+Peggen is an ergonomic parser generator for Rust:
+- Speedy: ~10MiB/s throughput for practical languages
+- Intuitive: inline into rust, no extra grammar file
+- Predictable: works like DFS. throughput derivable from mental math
+- Functional: supports left recursion
 
-- [Architecture](docs/ARCHITECTURE.md): syntax, stages, code generation
+## Documentation
+
+[Architecture](docs/ARCHITECTURE.md)
 - [Error Handling](docs/ERROR.md)
 - [Left Recursion](docs/LEFTREC.md)
 - [Prefix Reuse](docs/PREFIXREUSE.md)
