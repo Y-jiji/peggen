@@ -15,25 +15,25 @@ Speeds are from [Benchmarks](docs/BENCH.md).
 | crate | kind | pro | con |
 |---|---|---|---|
 | **peggen** | PEG from annotated Rust types | Typed output; left recursion; `#[error]` recovery; `no_std`; 2× pest | Slower than ad-hoc parsers |
+| **pest** | PEG, `.pest` file | Readable grammar; good errors | AST hand-built from `Pairs`; heavy `ParserState` runtime; no left recursion; 2–3× slower than peggen |
+| **peg** | PEG proc macro | Typed actions; memo, left recursion | Furthest-failure errors; no recovery |
+| **faster-pest** | pest subset | Faster pest | Prototype; idle since 2024-05 |
 | **winnow** | combinators | Fast, zero-copy; good docs, tracing | Grammar is code; no left recursion or memo |
 | **nom** | combinators | Mature, fast; binary, streaming | Verbose errors; no left recursion; idle since 2025-01 |
 | **combine** | combinators | Any stream, partial input | Slow compiles; explicit `attempt` |
-| **pest** | PEG, `.pest` file | Readable grammar; good errors | AST hand-built from `Pairs`; heavy `ParserState` runtime; no left recursion; 2–3× slower than peggen |
-| **logos** | lexer derive | Very fast lexers | Lexing only |
-| **tree-sitter** | LR/GLR, C runtime | Incremental; error-tolerant CST | JS grammar, C toolchain; untyped CST |
-| **lalrpop** | LR(1), `build.rs` | Typed actions; left recursion; conflict reports | Slow builds; basic recovery |
-| **peg** | PEG proc macro | Typed actions; memo, left recursion | Furthest-failure errors; no recovery |
 | **chumsky** | combinators | Best error recovery; Pratt parsing | API churn; slow compiles |
 | **pom** | PEG combinators | Tiny operator syntax | Slow; idle since 2024-03 |
+| **santiago** | Earley | Any CFG, ambiguity | O(n³) worst case; idle since 2022-05 |
+| **tree-sitter** | LR/GLR, C runtime | Incremental; error-tolerant CST | JS grammar, C toolchain; untyped CST |
+| **lalrpop** | LR(1), `build.rs` | Typed actions; left recursion; conflict reports | Slow builds; basic recovery |
 | **lrpar** | Yacc LR | Reuses `.y`; automatic repair | Separate files; small community |
 | **pomelo** | LALR(1) proc macro | Lemon-style, in Rust | External lexer; few users |
-| **parol** | LL(k)/LALR(1) | Generated typed AST; tooling | `build.rs` setup; LL(k) has no left recursion |
-| **antlr-rust** | ANTLR4 | Reuses grammars-v4 | Java tool; idle since 2022-07 |
 | **plex** | lexer, LALR macros | All in macros | Few users; idle since 2024-06 |
 | **rust-sitter** | tree-sitter from Rust types | Typed output; GLR recovery | C toolchain; idle since 2025-05 |
-| **santiago** | Earley | Any CFG, ambiguity | O(n³) worst case; idle since 2022-05 |
+| **parol** | LL(k)/LALR(1) | Generated typed AST; tooling | `build.rs` setup; LL(k) has no left recursion |
+| **antlr-rust** | ANTLR4 | Reuses grammars-v4 | Java tool; idle since 2022-07 |
 | **lelwel** | LL(1) | Resilient CST for IDEs | LL(1) only; untyped CST |
-| **faster-pest** | pest subset | Faster pest | Prototype; idle since 2024-05 |
+| **logos** | lexer derive | Very fast lexers | Lexing only |
 
 ## Documentation
 
