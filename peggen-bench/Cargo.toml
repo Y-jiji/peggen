@@ -14,6 +14,8 @@ syn             = { version = "2", default-features = false, features = ["full",
 serde_json      = "1.0"
 simd-json       = "0.19"
 clap            = { version = "4", features = ["derive"] }
+sqlparser       = "0.64"
+sqlite3-parser  = "0.17"
 
 [[bin]]
 name = "peggen-bench"
@@ -46,3 +48,15 @@ path = "src/bin/jsonserde.rs"
 [[bin]]
 name = "peggen-bench-json-simd"
 path = "src/bin/jsonsimd.rs"
+
+[[bin]]
+name = "peggen-bench-sql-peggen"
+path = "src/bin/sqlpeggen/main.rs"
+
+[[bin]]
+name = "peggen-bench-sql-sqlparser"
+path = "src/bin/sqlsqlparser.rs"
+
+[[bin]]
+name = "peggen-bench-sql-sqlite"
+path = "src/bin/sqlsqlite.rs"

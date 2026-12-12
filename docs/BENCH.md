@@ -17,3 +17,5 @@
 | json canada | peggen, pest, serde, simd | [JSON-CANADA](bench/JSON-CANADA.md) |
 | json citm_catalog | peggen, pest, serde, simd | [JSON-CITM_CATALOG](bench/JSON-CITM_CATALOG.md) |
 | json twitter | peggen, pest, serde, simd | [JSON-TWITTER](bench/JSON-TWITTER.md) |
+| sql sqllogictest | peggen, sqlparser, sqlite | [SQL-SQLLOGICTEST](bench/SQL-SQLLOGICTEST.md) |
+| sql sqllogictest:mutant | peggen, sqlparser, sqlite | [SQL-SQLLOGICTEST-MUTANT](bench/SQL-SQLLOGICTEST-MUTANT.md) |

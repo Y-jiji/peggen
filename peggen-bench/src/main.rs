@@ -13,13 +13,13 @@ struct Cli {
     /// One implementation, or two to compare: `peggen`, `peggen:pest`.
     #[arg(value_parser = split)]
     pair: Pair,
-    /// One workload of the language, e.g. `registry`, `registry:mutant`, `twitter`; all of them when absent.
+    /// One workload of the language, e.g. `registry`, `twitter`, `sqllogictest:mutant`; all of them when absent.
     load: Option<String>,
-    /// Runs per file; the fastest counts. Defaults to 3 for rust and 10 for json.
+    /// Runs per file; the fastest counts. Defaults to 3 for rust, 10 for json and sql.
     #[arg(long)]
     runs: Option<usize>,
     /// The folder of the workload's files. Defaults to the cargo registry's `src` for rust, `peggen-bench/data`
-    /// for json.
+    /// for json, `peggen-bench/data/sqllogictest` for sql.
     #[arg(long)]
     data: Option<PathBuf>,
 }
@@ -29,6 +29,7 @@ struct Cli {
 enum Lang {
     Rust,
     Json,
+    Sql,
 }
 
 /// An implementation that reads a language.
@@ -39,6 +40,8 @@ enum Impl {
     Syn,
     Serde,
     Simd,
+    Sqlparser,
+    Sqlite,
 }
 
 /// One implementation, and the one to compare it with.
@@ -60,7 +63,8 @@ struct Record {
     size: usize,
     /// The fastest run, in seconds.
     time: f64,
-    /// The file's path, and for a mutant the line and kind of its edit: unique within a workload.
+    /// The file's path, for sql with its record's line, and for a mutant the line and kind of its edit: unique
+    /// within a workload.
     name: String,
 }
 
@@ -79,6 +83,7 @@ fn binary(lang: Lang, tool: Impl) -> PathBuf {
     let known = match lang {
         Lang::Rust => matches!(tool, Impl::Peggen | Impl::Pest | Impl::Syn),
         Lang::Json => matches!(tool, Impl::Peggen | Impl::Pest | Impl::Serde | Impl::Simd),
+        Lang::Sql => matches!(tool, Impl::Peggen | Impl::Sqlparser | Impl::Sqlite),
     };
     let lang = lang.to_possible_value().expect("peggen-bench: every Lang has a name");
     let tool = tool.to_possible_value().expect("peggen-bench: every Impl has a name");
