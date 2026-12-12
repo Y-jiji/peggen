@@ -16,7 +16,7 @@ peggen first, then Rust parser generators and combinator libraries by 90-day dow
 | **winnow** | combinators | Fast, zero-copy; good docs, tracing | Grammar is code; no left recursion or memo |
 | **nom** | combinators | Mature, fast; binary, streaming | Verbose errors; no left recursion; idle since 2025-01 |
 | **combine** | combinators | Any stream, partial input | Slow compiles; explicit `attempt` |
-| **pest** | PEG, `.pest` file | Readable grammar; good errors | Untyped `Pairs`; no left recursion; 2–3× slower than peggen |
+| **pest** | PEG, `.pest` file | Readable grammar; good errors | AST hand-built from `Pairs`; heavy `ParserState` runtime; no left recursion; 2–3× slower than peggen |
 | **logos** | lexer derive | Very fast lexers | Lexing only |
 | **tree-sitter** | LR/GLR, C runtime | Incremental; error-tolerant CST | JS grammar, C toolchain; untyped CST |
 | **lalrpop** | LR(1), `build.rs` | Typed actions; left recursion; conflict reports | Slow builds; basic recovery |
