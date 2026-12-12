@@ -1,31 +1,27 @@
-# Rust Grammar
+# rust registry
 
-`peggen-examples/src/rust.rs` (peggen) and `peggen-examples/src/rust.pest` (pest) recognize Rust source files, after the grammar summary of the Rust Reference: the lexer and the syntax, with attribute inputs and macro bodies as token trees. Each production keeps its Reference name. A type's comment in `rust.rs`, and a `rewrite:` comment in `rust.pest`, says where it departs from the Reference.
+`peggen-bench/src/bin/rustpeggen/grammar.rs` (peggen) and `peggen-bench/src/bin/rustpest/rust.pest` (pest) recognize Rust source files, after the grammar summary of the Rust Reference: the lexer and the syntax, with attribute inputs and macro bodies as token trees. Each production keeps its Reference name. A type's comment in `grammar.rs`, and a `rewrite:` comment in `rust.pest`, says where it departs from the Reference. `peggen-bench/ident.py` prints the regex of `NonKeywordIdentifier`.
 
-`peggen-examples/ident.py` prints the regex of `NonKeywordIdentifier`.
+The workload is every UTF-8 `.rs` file of a cargo registry: 6787 files. Each implementation reads each file 3 times; the fastest run counts, over the files it accepts.
 
-## Checks
+## Results
 
-Over the 6436 `.rs` files of a cargo registry, 106 MB:
+    taskset -c 2 target/release/peggen-bench rust peggen:pest registry
+    taskset -c 2 target/release/peggen-bench rust peggen:syn registry
 
-- syn reads 6435 files, and both grammars read 6430 of them. The other 5 use unstable features: `default fn` (specialization) in ahash and smallvec, and `type` in an `extern` block (extern types) in getrandom.
-- 12870 mutants of each kind, each a file with one edit. Both grammars agree on every mutant except 32, each with `:::`.
-- Both grammars also read the one file syn rejects, fxhash 0.2.1 `lib.rs`: its trait method `fn hash_word(&mut self, Self);` has a parameter with no pattern, as the 2015 edition allows.
+Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12.
 
-| edit | syn rejects | pest accepts | peggen accepts | syn accepts | pest rejects | peggen rejects |
-|---|---|---|---|---|---|---|
-| drop a punctuation | 8392 | 16 | 16 | 4478 | 13 | 13 |
-| drop a word | 4940 | 116 | 116 | 7930 | 28 | 28 |
-| double a punctuation | 8079 | 251 | 283 | 4791 | 24 | 24 |
+| comparison | impl | files | accepted | MB | MB/s |
+|---|---|---|---|---|---|
+| peggen:pest | peggen | 6787 | 6780 | 109.8 | 8.5 |
+| peggen:pest | pest | 6787 | 6780 | 109.8 | 4.0 |
+| peggen:syn | peggen | 6787 | 6780 | 109.8 | 8.6 |
+| peggen:syn | syn | 6787 | 6786 | 109.8 | 25.3 |
 
-Throughput over the 6431 files both grammars read, on one thread pinned to one core (`taskset -c 2`), best of 3 runs:
-
-| parser | MB/s |
-|---|---|
-| peggen | 8.9 |
-| pest | 3.9 |
-
-`cargo test -p peggen-examples rust::` runs both checks on a sample. `rust::profile::benchmark` checks every file and prints throughput.
+- peggen reads 2.14x as fast as pest on the 6780 files both accept; they accept the same files.
+- peggen reads 0.34x as fast as syn on the 6779 files both accept; they disagree on 8 files. `<registry>` is `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`.
+  - 7 use unstable features, which syn reads and the Reference has no production for: `default fn` (specialization) in `ahash-0.8.12`, `0.8.15`, `0.8.16`, `0.8.17` `src/specialize.rs` and `smallvec-1.16.1`, `1.16.6` `src/specialization.rs`, and `type` in an `extern` block (extern types) in `getrandom-0.2.17/src/js.rs`. peggen rejects them.
+  - `fxhash-0.2.1/lib.rs`: its trait method `fn hash_word(&mut self, Self);` has a parameter with no pattern, as the 2015 edition allows. peggen accepts it; syn rejects it.
 
 ## Changes from the Reference
 

@@ -13,6 +13,7 @@ Peggen is an ergonomic parser generator for Rust:
 - [Left Recursion](docs/LEFTREC.md)
 - [Prefix Reuse](docs/PREFIXREUSE.md)
 - [Hot Cache](docs/HOTCACHE.md)
+- [Benchmarks](docs/BENCH.md)
 
 ## Examples
 
@@ -86,5 +87,3 @@ pub enum CalcEx {
     Num(usize),
 }
 ```
-
-We also have an example [rust grammar](docs/RUST.md). 
