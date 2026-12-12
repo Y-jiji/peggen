@@ -1,0 +1,14 @@
+[package]
+name    = "peggen-examples-nostd"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Checks `no_std`: cargo build -p peggen-examples-nostd --target x86_64-unknown-none
+[dependencies]
+peggen  = { path = "../peggen" }
+bumpalo = { version = "3.20", features = ["collections"] }
+
+[dev-dependencies]
+peggen-examples = { path = "../peggen-examples" }
+rand            = "0.9"

@@ -21,6 +21,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "bumpalo"
+version = "3.20.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
+
+[[package]]
 name = "cc"
 version = "1.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -113,6 +119,16 @@ dependencies = [
  "rand",
  "serde_json",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "peggen-examples-nostd"
+version = "0.1.0"
+dependencies = [
+ "bumpalo",
+ "peggen",
+ "peggen-examples",
+ "rand",
 ]
 
 [[package]]
