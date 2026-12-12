@@ -11,6 +11,7 @@ mod apply;
 mod leftrec;
 mod dfa;
 mod memo;
+mod track;
 
 pub use tag::{Tag, VIx, TGIx};
 pub use leftrec::{Branch, GroupStart, LeftRecursion, VariantStart, branches};

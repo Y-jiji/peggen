@@ -3,9 +3,9 @@
 We call `Type@{V1, V2, V3}` a **variant group**. It lists its variants in the order `Type` declares them, each once.
 - Its number `tgix` is one hash of `Type`'s name and its list, computed at compile time: equal lists of one `Type` get one `tgix`, wherever they are written.
 
-Inside `Matcher`, we use a `track` field to track every `tgix` in from function call. Before we push a new `tgix`, we examine whether there exists the same `tgix` on `track` with the same progress. If so, we treat it as a mismatch and try the next branch. 
+Inside `Matcher`, we use a `track` field to track every `tgix` in from function call. Before we push a new `tgix`, we examine whether there exists the same `tgix` on `track` with the same progress. If so, we treat it as a mismatch and try the next branch, until that outer call replays variants; from then on, an inner call takes the outer call's match so far, whose tags stay in place, as long as no tag was pushed since the round started.
 
-After its first match, such a call grows: it retries its variants with the match so far as their first element, until none eats more input.
+After its first match, such a call grows: each round retries its variants until none eats past the match so far. A variant whose first element takes the match so far runs without that element. A variant that can call the group before eating input, through another type for instance, runs whole from the start, and the inner call there takes the match so far.
 
 ## Optimization
 
@@ -28,6 +28,6 @@ In these conditions, a call of any group counts as able to match empty input.
 
 Both rules ignore `%`: when a skipped variant would have failed after `%`, the group goes on to its next variant.
 
-In a seeded round, group `G` skips variant `v` when the first element of `v` takes no variant of `G` as its seed.
+In a seeded round, group `G` replays variant `v` whole when the first element of `v` takes no variant of `G` as its seed and `v` can call `G` before eating input, and skips it when it cannot.
 
 Each variant of each group has two **branches**, one before the first match and one for seeded rounds: whether a call of the group tries the variant, skips it, or, before the first match only, marks the call to grow in place of trying it. Const evaluation works out every branch at compile time.

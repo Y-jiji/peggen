@@ -1,5 +1,6 @@
 use crate::chain::{self, Chain, Scan};
 use crate::memo::{Known, Memo};
+use crate::track::{CallStack, Prolog, Seed};
 use crate::{Assembler, Branch, Hotness, Match, Message, MessageKind, Regex, Tag, TGIx, VIx};
 use alloc::vec::Vec;
 
@@ -11,24 +12,12 @@ pub struct Matcher<'a> {
     error: Vec<Message<'a>>,
     /// The input not yet matched.
     input: &'a str,
-    /// Calls of variant groups still running, outermost first; for loop detection. Rewinding leaves it alone.
-    track: Vec<Call>,
+    /// Calls of variant groups still running, with their seeds; `run`'s prolog.
+    track: CallStack,
     /// Hits and decisions, kept across calls and rewinds.
     cache: Memo<'a>,
     /// The input given to `with`; `fill` cuts a hole's rest from it.
     whole: &'a str,
-}
-
-/// One running call of a variant group; 32 bytes.
-struct Call {
-    /// The type and the ordered variants this call tries.
-    group: TGIx,
-    /// Input left where it started, after `Ty::head`.
-    place: usize,
-    /// A call of the same group started at the same position inside it, so it grows after the first match.
-    found: bool,
-    /// Forks so far, those of its ended inner calls included: a fork is a variant tried or an item started.
-    forks: usize,
 }
 
 /// How matching an element ended. The matcher stays with the caller, which can always rewind or go on.
@@ -62,7 +51,7 @@ impl<'a> Matcher<'a> {
     /// Starts at the front of `input` with no tags, no messages, and nothing remembered; keeps decisions by `hot`.
     pub fn with(input: &'a str, hot: Hotness) -> Self {
         let cache = Memo::new(input.len(), hot);
-        Matcher { stack: Chain::new(), error: Vec::new(), input, track: Vec::new(), cache, whole: input }
+        Matcher { stack: Chain::new(), error: Vec::new(), input, track: CallStack::new(), cache, whole: input }
     }
 
     /// The input not yet matched; an `#[error]` variant takes it at its start to find its span.
@@ -116,7 +105,7 @@ impl<'a> Matcher<'a> {
         let start = self.snapshot();
         let mut count = 0;
         while count < max {
-            self.fork();
+            self.track.fork();
             let snap = self.snapshot();
             let step = match count > 0 {
                 true => match sep(self) {
@@ -184,7 +173,7 @@ impl<'a> Matcher<'a> {
     /// tag holds the running call's `TGIx`, the text since `base`, and whether no message was recorded since `base`.
     /// Caller obligation: `base` is where the running call started.
     fn adopt(&mut self, vix: VIx, base: Snapshot<'a>) {
-        let group = self.track.last().expect("peggen: `adopt` runs inside `call`").group;
+        let group = self.track.group();
         let span = &base.input[..base.input.len() - self.input.len()];
         let quiet = self.error.len() == base.error;
         self.stack.push(Tag::Variant(vix, group, span, quiet), base.stack);
@@ -235,7 +224,7 @@ impl<'a> Matcher<'a> {
             return Failable::Success;
         }
         let place = self.input.len();
-        if !self.free(place) {
+        if !self.track.free(place) {
             return self.run::<Ty>(group, list, kinds).0;
         }
         match self.cache.skip(place, group) {
@@ -270,34 +259,26 @@ impl<'a> Matcher<'a> {
         self.run::<Ty>(group, list, kinds).0
     }
 
-    /// Loop detection: `Mismatch` and a mark if a call of `group` runs at the input left now. Else `choose`, and
-    /// `grow` if marked, with `kinds`, on a `track` entry; at the end it `settle`s and pops the entry, adding its
-    /// forks to its caller's. Returns the call's forks too.
+    /// `CallStack::enter` first: `Takes` eats a seed's text into `Success`, `Loops` is `Mismatch`. Else `choose`,
+    /// and `grow` if marked, with `kinds`; at the end it `settle`s and `CallStack::leave`s. Returns the call's
+    /// forks too.
     /// Caller obligation: as `call`.
     fn run<Ty: Match>(&mut self, group: TGIx, list: &[VIx], kinds: &[(Branch, Branch)]) -> (Failable, usize) {
-        let place = self.input.len();
-        let looping = self.track.iter_mut().rev()
-            .take_while(|call| call.place == place)
-            .find(|call| call.group == group)
-            .map(|call| call.found = true)
-            .is_some();
-        if looping {
-            return (Failable::Mismatch, 0);
+        match self.track.enter(group, self.input.len(), &mut self.stack) {
+            Prolog::Takes(width) => {
+                self.input = &self.input[width..];
+                return (Failable::Success, 0);
+            }
+            Prolog::Loops => return (Failable::Mismatch, 0),
+            Prolog::Enters => {}
         }
-        self.track.push(Call { group, place, found: false, forks: 0 });
         let start = self.snapshot();
         let done = match self.choose::<Ty>(start, list, kinds) {
-            (Failable::Success, Some(seed)) if self.track.last().is_some_and(|call| call.found) => {
-                self.grow::<Ty>(start, list, kinds, seed)
-            }
+            (Failable::Success, Some(seed)) if self.track.marked() => self.grow::<Ty>(start, list, kinds, seed),
             (done, _) => done,
         };
         self.stack.settle();
-        let call = self.track.pop().expect("peggen: `run` pops the entry it pushed");
-        if let Some(outer) = self.track.last_mut() {
-            outer.forks += call.forks;
-        }
-        (done, call.forks)
+        (done, self.track.leave())
     }
 
     /// Tries `Ty::variant(…, None)` for `list` in order from `start`, rewinding after each `Mismatch`; passes over a
@@ -312,11 +293,12 @@ impl<'a> Matcher<'a> {
                 Branch::Tries => {}
                 Branch::Skips => continue,
                 Branch::Marks => {
-                    self.track.last_mut().expect("peggen: `choose` runs inside `call`").found = true;
+                    self.track.mark();
                     continue;
                 }
+                Branch::Replays => unreachable!("peggen: `branches` gives `Replays` only for seeded rounds"),
             }
-            self.fork();
+            self.track.fork();
             match Ty::variant(self, vix, None) {
                 Failable::Success => {
                     self.adopt(vix, start);
@@ -330,28 +312,48 @@ impl<'a> Matcher<'a> {
         (Failable::Mismatch, None)
     }
 
-    /// Grows the match since `start` from variant `seed`: each round tries `Ty::variant(…, Some(seed))` for each
-    /// variant of `list` whose seeded branch in `kinds` is `Tries`, in order, and the first that matches and eats
-    /// input becomes the parent of everything since `start` and the next seed. Stops at a round with no such variant;
-    /// a `Failure` goes to `rescue`; `Fatal` passes on.
+    /// Grows the match since `start` from variant `seed`: each round tries `Tries` variants of `list` seeded, and
+    /// `Replays` ones whole from `start`'s input, with the match `Chain::detach`ed and `CallStack::plant`ed, which a
+    /// failed try `Chain::attach`es back. The first to eat past the match adopts everything since `start`. Stops at
+    /// a round with none; `Failure` goes to `rescue`; `Fatal` passes on.
     fn grow<Ty: Match>(
         &mut self, start: Snapshot<'a>, list: &[VIx], kinds: &[(Branch, Branch)], seed: VIx,
     ) -> Failable {
         let mut seed = seed;
         'round: loop {
             let snap = self.snapshot();
+            let mut front: Option<Snapshot<'a>> = None;
             for (&vix, &(_, kind)) in list.iter().zip(kinds) {
-                if kind == Branch::Skips {
-                    continue;
+                let first = match kind {
+                    Branch::Tries => Some(seed),
+                    Branch::Replays => None,
+                    Branch::Skips | Branch::Marks => continue,
+                };
+                if first.is_none() && front.is_none() {
+                    self.stack.detach(start.stack);
+                    let width = start.input.len() - snap.input.len();
+                    let entry = Seed { front: self.stack.snapshot(), after: snap.stack, width };
+                    front = Some(Snapshot { stack: entry.front, error: snap.error, input: start.input });
+                    self.track.plant(entry);
                 }
-                self.fork();
-                match Ty::variant(self, vix, Some(seed)) {
+                if let (None, Some(from)) = (first, front) {
+                    self.rewind(from);
+                }
+                self.track.fork();
+                match Ty::variant(self, vix, first) {
                     Failable::Success if self.input.len() < snap.input.len() => {
                         self.adopt(vix, start);
                         seed = vix;
                         continue 'round;
                     }
-                    Failable::Success | Failable::Mismatch => self.rewind(snap),
+                    Failable::Success | Failable::Mismatch => match front {
+                        Some(from) => {
+                            self.rewind(from);
+                            self.stack.attach(snap.stack);
+                            self.input = snap.input;
+                        }
+                        None => self.rewind(snap),
+                    },
                     Failable::Failure => return self.rescue::<Ty>(start, vix),
                     Failable::Fatal => return Failable::Fatal,
                 }
@@ -367,7 +369,7 @@ impl<'a> Matcher<'a> {
         let span = &start.input[..start.input.len() - self.input.len()];
         self.rewind(start);
         for &fix in Ty::errors(vix) {
-            self.fork();
+            self.track.fork();
             match Ty::variant(self, fix, None) {
                 Failable::Success => {
                     self.adopt(fix, start);
@@ -378,19 +380,6 @@ impl<'a> Matcher<'a> {
         }
         self.message(span, MessageKind::Fatal, "no match after `%`, and no `#[error]` variant matched");
         Failable::Fatal
-    }
-
-    /// Counts one fork on the running call; nothing when no call runs.
-    fn fork(&mut self) {
-        if let Some(call) = self.track.last_mut() {
-            call.forks += 1;
-        }
-    }
-
-    /// Whether every running call started before `place`, so loop detection here cannot reach one: it looks back
-    /// from the last running call only while the calls start at its place, so the last one decides.
-    fn free(&self, place: usize) -> bool {
-        self.track.last().is_none_or(|call| call.place > place)
     }
 
     /// Pushes a `Hole` of `owner` over the next `len` bytes, and eats them.

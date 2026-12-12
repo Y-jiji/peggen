@@ -41,8 +41,8 @@ pub struct GroupStart {
 /// Safety: `GroupStart::new` takes `table` as `&'static`, so the pointer is to immutable data that lives forever.
 unsafe impl Sync for GroupStart {}
 
-/// How a call of a variant group treats one of its variants: before its first match any of the three, in a seeded
-/// round `Tries` or `Skips`. `branches` gives each variant of a group one of each.
+/// How a call of a variant group treats one of its variants: before its first match `Tries`, `Skips` or `Marks`, in
+/// a seeded round `Tries`, `Skips` or `Replays`. `branches` gives each variant of a group one of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Branch {
     /// Tries the variant.
@@ -51,6 +51,9 @@ pub enum Branch {
     Skips,
     /// Does not look at the variant, and marks the call to grow.
     Marks,
+    /// In a seeded round only: tries the variant whole from where the call started; an inner call of the group
+    /// there takes the match so far.
+    Replays,
 }
 
 impl VariantStart {
@@ -100,7 +103,8 @@ impl GroupStart {
 
 /// The two branches of each variant of group `items` of `Ty`, in order. Before the first match: `Marks` when its first
 /// element calls the group, `Skips` when `skips` holds, `Tries` otherwise. In a seeded round: `Tries` when its first
-/// element takes a variant of the group as seed, `Skips` otherwise. Panics, failing to compile, unless `items` has `N`.
+/// element takes a variant of the group as seed, else `Replays` when `reaches` finds the group among the calls it
+/// can make before eating input, `Skips` otherwise. Panics, failing to compile, unless `items` has `N`.
 pub const fn branches<Ty: LeftRecursion, const N: usize>(items: &'static [VIx]) -> [(Branch, Branch); N] {
     assert!(items.len() == N, "peggen: `branches` got a list whose length is not `N`");
     let group = Ty::BARE.with(items);
@@ -108,7 +112,8 @@ pub const fn branches<Ty: LeftRecursion, const N: usize>(items: &'static [VIx]) 
     let mut place = 0;
     while place < N {
         let vix = items[place];
-        if let Some(first) = group.variant(vix).first {
+        let start = group.variant(vix);
+        if let Some(first) = start.first {
             if equal(first, items) {
                 kinds[place].0 = Branch::Marks;
             } else if skips(group, vix) {
@@ -121,6 +126,9 @@ pub const fn branches<Ty: LeftRecursion, const N: usize>(items: &'static [VIx]) 
                 }
                 seed += 1;
             }
+        }
+        if matches!(kinds[place].1, Branch::Skips) && !start.early.is_empty() && reaches(start.early, group) {
+            kinds[place].1 = Branch::Replays;
         }
         place += 1;
     }

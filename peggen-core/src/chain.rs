@@ -18,7 +18,8 @@ pub(crate) struct Chain<T> {
 struct Node<T> {
     /// The item read after it.
     next: usize,
-    /// How many items it was linked before, itself included: the items of its subtree.
+    /// How many items its subtree spans in push order, itself last: from where its first-read child's subtree
+    /// starts, which lies below its snapshot when that child is a subtree `attach` linked.
     /// Stale for an item whose subtree held an item `open` unlinked; `ahead` and `skip` read sizes only past the
     /// current point, where no such item lies.
     size: usize,
@@ -92,7 +93,7 @@ impl<T> Chain<T> {
     }
 
     /// Clears every item past the current point, then appends `data` and links it, in reading order, right before
-    /// every item pushed since `snap`.
+    /// every item read since `snap`, spanning them in push order; a leaf if none was.
     /// With the current snapshot, that is the end of the reading order.
     /// Panics if `snap` holds more items than the chain.
     /// Caller obligation: `snap` was taken by a scope, repetition or call that is still running.
@@ -100,10 +101,9 @@ impl<T> Chain<T> {
         self.settle();
         let index = self.stack.len();
         assert!(snap.stack <= index, "peggen: `Chain::push` got a snapshot from a later point");
-        let size = index - snap.stack + 1;
         self.limit = index + 1;
-        if snap.stack == index {
-            self.stack.push(Node { next: NO_NODE, size, data });
+        if self.trail == snap.trail {
+            self.stack.push(Node { next: NO_NODE, size: 1, data });
             match self.trail {
                 NO_NODE => self.first = index,
                 trail => self.stack[trail].next = index,
@@ -115,7 +115,28 @@ impl<T> Chain<T> {
             NO_NODE => core::mem::replace(&mut self.first, index),
             trail => core::mem::replace(&mut self.stack[trail].next, index),
         };
-        self.stack.push(Node { next, size, data });
+        let low = snap.stack.min(next + 1 - self.stack[next].size);
+        self.stack.push(Node { next, size: index - low + 1, data });
+    }
+
+    /// Unlinks the items since `from` from the reading order and keeps them in place: the current point keeps its
+    /// push position, and reading ends at `from`'s trail, so pushes go after them. `attach` links them back. Panics
+    /// if `from` lies past the current point.
+    pub(crate) fn detach(&mut self, from: Snapshot) {
+        assert!(from.stack <= self.limit, "peggen: `Chain::detach` got a snapshot from a later point");
+        self.trail = from.trail;
+    }
+
+    /// Links the subtree pushed right before `after`, which `detach` unlinked, at the current point, and moves the
+    /// current point to `after`. Panics unless the current point holds exactly the items `after` holds.
+    pub(crate) fn attach(&mut self, after: Snapshot) {
+        assert!(after.stack == self.limit && after.stack > 0, "peggen: `Chain::attach` got another point");
+        let root = after.stack - 1;
+        match self.trail {
+            NO_NODE => self.first = root,
+            trail => self.stack[trail].next = root,
+        }
+        self.trail = after.trail;
     }
 
     /// Moves the current point back to `snap`; every item pushed since stays as an old item. Panics if `snap` lies
