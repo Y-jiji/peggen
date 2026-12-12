@@ -9,17 +9,20 @@ The workload is every UTF-8 `.rs` file of a cargo registry: 6787 files. Each imp
     taskset -c 2 target/release/peggen-bench rust peggen:pest registry
     taskset -c 2 target/release/peggen-bench rust peggen:syn registry
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12.
+Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
 
-| comparison | impl | files | accepted | MB | MB/s |
-|---|---|---|---|---|---|
-| peggen:pest | peggen | 6787 | 6780 | 109.8 | 8.5 |
-| peggen:pest | pest | 6787 | 6780 | 109.8 | 4.0 |
-| peggen:syn | peggen | 6787 | 6780 | 109.8 | 8.6 |
-| peggen:syn | syn | 6787 | 6786 | 109.8 | 25.3 |
+| impl | files | accepted | MB | MB/s |
+|---|---|---|---|---|
+| peggen | 6787 | 6780 | 109.8 | 8.5 |
+| pest | 6787 | 6780 | 109.8 | 4.0 |
+| syn | 6787 | 6786 | 109.8 | 25.3 |
 
-- peggen reads 2.14x as fast as pest on the 6780 files both accept; they accept the same files.
-- peggen reads 0.34x as fast as syn on the 6779 files both accept; they disagree on 8 files. `<registry>` is `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`.
+peggen reads 2.13x as fast as pest and 0.34x as fast as syn.
+
+## Agreement
+
+- pest accepts the same files as peggen.
+- syn disagrees with peggen on 8 files. `<registry>` is `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`.
   - 7 use unstable features, which syn reads and the Reference has no production for: `default fn` (specialization) in `ahash-0.8.12`, `0.8.15`, `0.8.16`, `0.8.17` `src/specialize.rs` and `smallvec-1.16.1`, `1.16.6` `src/specialization.rs`, and `type` in an `extern` block (extern types) in `getrandom-0.2.17/src/js.rs`. peggen rejects them.
   - `fxhash-0.2.1/lib.rs`: its trait method `fn hash_word(&mut self, Self);` has a parameter with no pattern, as the 2015 edition allows. peggen accepts it; syn rejects it.
 

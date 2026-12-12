@@ -5,17 +5,20 @@
     taskset -c 2 target/release/peggen-bench rust peggen:pest registry:mutant
     taskset -c 2 target/release/peggen-bench rust peggen:syn registry:mutant
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12.
+Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
 
-| comparison | impl | files | accepted | MB | MB/s |
-|---|---|---|---|---|---|
-| peggen:pest | peggen | 225 | 110 | 1.3 | 8.6 |
-| peggen:pest | pest | 225 | 110 | 1.3 | 4.3 |
-| peggen:syn | peggen | 225 | 110 | 1.3 | 8.4 |
-| peggen:syn | syn | 225 | 106 | 1.3 | 26.8 |
+| impl | files | accepted | MB | MB/s |
+|---|---|---|---|---|
+| peggen | 225 | 110 | 1.3 | 8.6 |
+| pest | 225 | 110 | 1.3 | 4.3 |
+| syn | 225 | 106 | 1.3 | 26.8 |
 
-- peggen reads 2.01x as fast as pest on the 110 mutants both accept; they accept the same mutants.
-- peggen reads 0.31x as fast as syn on the 106 mutants both accept; peggen accepts 4 that syn rejects. `<registry>` is `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`.
+peggen reads 2.00x as fast as pest and 0.32x as fast as syn.
+
+## Agreement
+
+- pest accepts the same mutants as peggen.
+- peggen accepts 4 mutants that syn rejects. `<registry>` is `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`.
   - `arrow-54.3.1/src/array/mod.rs:9 (punctuation doubled)`
   - `libc-0.2.191/src/new/linux_uapi/linux/types.rs:1 (punctuation doubled)`
   - `lz4_flex-0.11.7/src/lib.rs:58 (punctuation doubled)`

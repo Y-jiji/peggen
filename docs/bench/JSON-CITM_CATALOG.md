@@ -5,14 +5,12 @@
     taskset -c 2 target/release/peggen-bench json peggen:serde citm_catalog
     taskset -c 2 target/release/peggen-bench json peggen:simd citm_catalog
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12.
+Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
 
-| comparison | impl | files | accepted | MB | MB/s |
-|---|---|---|---|---|---|
-| peggen:serde | peggen | 1 | 1 | 1.7 | 224.1 |
-| peggen:serde | serde | 1 | 1 | 1.7 | 735.3 |
-| peggen:simd | peggen | 1 | 1 | 1.7 | 204.0 |
-| peggen:simd | simd | 1 | 1 | 1.7 | 644.0 |
+| impl | files | accepted | MB | MB/s |
+|---|---|---|---|---|
+| peggen | 1 | 1 | 1.7 | 224.1 |
+| serde | 1 | 1 | 1.7 | 735.3 |
+| simd | 1 | 1 | 1.7 | 644.0 |
 
-- peggen reads 0.30x as fast as serde; both accept the file.
-- peggen reads 0.32x as fast as simd; both accept the file.
+peggen reads 0.30x as fast as serde and 0.35x as fast as simd; all three accept the file.
