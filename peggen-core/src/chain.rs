@@ -1,22 +1,40 @@
 use alloc::vec::Vec;
 
-/// Items in reading order. They are stored in push order; links let an item pushed later be read before earlier ones.
-/// A rewind drops the items pushed since.
+/// A singly linked list in prefix order, stored in insertion order. Every stored element is in the list, and the
+/// cursor is its last element. `insert` links an element after a recorded position; only `purge` removes elements.
 pub(crate) struct Chain<T> {
-    /// Every item pushed and not rewound, in push order.
+    /// Every element inserted and not purged, in insertion order.
     stack: Vec<Node<T>>,
-    /// The first item in reading order, or `NO_NODE`.
+    /// The first element in list order, or `NO_NODE`.
     first: usize,
-    /// The last item in reading order up to the current point, or `NO_NODE`.
-    trail: usize,
+    /// The cursor: the last element in list order, or `NO_NODE` while the list is empty.
+    caret: usize,
 }
 
-/// One item and the item read after it.
+/// One element and the element after it in list order.
 struct Node<T> {
-    /// The item read after it.
+    /// The element after it in list order, or `NO_NODE`.
     next: usize,
-    /// The item.
+    /// The element.
     data: T,
+}
+
+/// An element of a `Chain`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NodeId(usize);
+
+/// A point to purge back to: element count, cursor, anchor, and the element after the anchor. The anchor is the
+/// position after which a call starting at this point inserts its tag. Only `snapshot` makes one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChainSnapshot {
+    /// How many elements the chain held.
+    len: usize,
+    /// The cursor, or `NO_NODE` for the front.
+    cur: usize,
+    /// The anchor, or `NO_NODE` for the front.
+    anc: usize,
+    /// The element after the anchor, or `NO_NODE`.
+    nxt: usize,
 }
 
 /// Holds `Reader`, so no path outside this file names it; other modules reach it as
@@ -31,75 +49,88 @@ mod read {
     }
 }
 
-/// A point in a `Chain`: how many items it held, and which one was last in reading order.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Snapshot {
-    stack: usize,
-    trail: usize,
-}
-
-/// Stands for "no item" in `first`, `trail` and `next`.
+/// Stands for "no element" in `first`, `caret`, `next` and `nxt`, and for the front in `cur` and `anc`.
 const NO_NODE: usize = usize::MAX;
 
-impl<T> Chain<T> {
-    /// No items.
+impl<T: Copy> Chain<T> {
+    /// No elements.
     pub(crate) fn new() -> Self {
-        Chain { stack: Vec::new(), first: NO_NODE, trail: NO_NODE }
+        Chain { stack: Vec::new(), first: NO_NODE, caret: NO_NODE }
     }
 
-    /// The current point.
-    pub(crate) fn snapshot(&self) -> Snapshot {
-        Snapshot { stack: self.stack.len(), trail: self.trail }
+    /// The current point. Its anchor is `base`'s anchor, or the cursor without `base`. Panics if `base`'s anchor is
+    /// no longer stored.
+    pub(crate) fn snapshot(&self, base: Option<ChainSnapshot>) -> ChainSnapshot {
+        let anc = base.map_or(self.caret, |base| base.anc);
+        let nxt = match anc {
+            NO_NODE => self.first,
+            at => self.stack.get(at).expect("peggen: `Chain::snapshot` got an anchor it no longer holds").next,
+        };
+        ChainSnapshot { len: self.stack.len(), cur: self.caret, anc, nxt }
     }
 
-    /// Appends `data` and links it, in reading order, right before every item read since `snap`; with the current
-    /// snapshot, that is the end of the reading order. Panics if `snap` holds more items than the chain.
-    /// Caller obligation: `snap` was taken by a scope, repetition or call that is still running.
-    pub(crate) fn push(&mut self, data: T, snap: Snapshot) {
+    /// Links `data` right after `at`'s anchor in list order and returns it; the cursor moves to it if it was there.
+    /// Panics if `at`'s anchor is no longer stored.
+    pub(crate) fn insert(&mut self, data: T, at: ChainSnapshot) -> NodeId {
         let index = self.stack.len();
-        assert!(snap.stack <= index, "peggen: `Chain::push` got a snapshot from a later point");
-        if self.trail == snap.trail {
-            self.stack.push(Node { next: NO_NODE, data });
-            match self.trail {
-                NO_NODE => self.first = index,
-                trail => self.stack[trail].next = index,
-            }
-            self.trail = index;
-            return;
-        }
-        let next = match snap.trail {
+        let next = match at.anc {
             NO_NODE => core::mem::replace(&mut self.first, index),
-            trail => core::mem::replace(&mut self.stack[trail].next, index),
+            host => {
+                let node = self.stack.get_mut(host).expect("peggen: `Chain::insert` got an anchor it no longer holds");
+                core::mem::replace(&mut node.next, index)
+            }
         };
         self.stack.push(Node { next, data });
-    }
-
-    /// Unlinks the items since `from` from the reading order and keeps them in place: the current point keeps its
-    /// push position, and reading ends at `from`'s trail, so pushes go after them. `attach` links them back. Panics
-    /// if `from` lies past the current point.
-    pub(crate) fn detach(&mut self, from: Snapshot) {
-        assert!(from.stack <= self.stack.len(), "peggen: `Chain::detach` got a snapshot from a later point");
-        self.trail = from.trail;
-    }
-
-    /// Links the subtree pushed right before `after`, which `detach` unlinked, at the current point, and moves the
-    /// current point to `after`. Panics unless the current point holds exactly the items `after` holds.
-    pub(crate) fn attach(&mut self, after: Snapshot) {
-        assert!(after.stack == self.stack.len() && after.stack > 0, "peggen: `Chain::attach` got another point");
-        let root = after.stack - 1;
-        match self.trail {
-            NO_NODE => self.first = root,
-            trail => self.stack[trail].next = root,
+        if self.caret == at.anc {
+            self.caret = index;
         }
-        self.trail = after.trail;
+        NodeId(index)
     }
 
-    /// Drops every item pushed since `snap` and moves the current point back to it. Panics if `snap` lies past the
-    /// current point.
-    pub(crate) fn rewind(&mut self, snap: Snapshot) {
-        assert!(snap.stack <= self.stack.len(), "peggen: `Chain::rewind` got a snapshot from a later point");
-        self.stack.truncate(snap.stack);
-        self.trail = snap.trail;
+    /// Removes the elements inserted since `snap`, except, with `keep`, those inserted after `keep`, which stay in
+    /// list order; restores the links after `snap`'s cursor and anchor. Panics if it holds fewer elements than `snap`.
+    /// Caller obligation: no purge since `snap` went below its element count; `keep` was inserted since `snap`.
+    pub(crate) fn purge(&mut self, snap: ChainSnapshot, keep: Option<NodeId>) {
+        assert!(snap.len <= self.stack.len(), "peggen: `Chain::purge` got a snapshot from a later point");
+        let mut front = Vec::new();
+        let mut back = Vec::new();
+        if let Some(NodeId(keep)) = keep {
+            let mut place = match snap.anc {
+                NO_NODE => self.first,
+                at => self.stack[at].next,
+            };
+            let mut older = false;
+            while place != NO_NODE {
+                let node = &self.stack[place];
+                match place {
+                    place if place < snap.len => older = true,
+                    place if place > keep && older => back.push(node.data),
+                    place if place > keep => front.push(node.data),
+                    _ => {}
+                }
+                if place == self.caret {
+                    break;
+                }
+                place = node.next;
+            }
+        }
+        self.stack.truncate(snap.len);
+        self.caret = snap.cur;
+        match snap.cur {
+            NO_NODE => self.first = NO_NODE,
+            at => self.stack[at].next = NO_NODE,
+        }
+        match snap.anc {
+            NO_NODE => self.first = snap.nxt,
+            at => self.stack[at].next = snap.nxt,
+        }
+        for data in front.into_iter().rev() {
+            self.insert(data, snap);
+        }
+        for data in back {
+            let now = self.snapshot(None);
+            self.insert(data, now);
+        }
     }
 }
 
@@ -109,7 +140,7 @@ impl<T: Copy> IntoIterator for Chain<T> {
 
     /// Its items in reading order, as a `Reader` that owns it.
     fn into_iter(self) -> read::Reader<T> {
-        let place = match self.trail {
+        let place = match self.caret {
             NO_NODE => NO_NODE,
             _ => self.first,
         };
@@ -120,11 +151,10 @@ impl<T: Copy> IntoIterator for Chain<T> {
 impl<T: Copy> Iterator for read::Reader<T> {
     type Item = T;
 
-    /// The next item, then the one read after it; none after the last item of the reading order, since `trail`'s
-    /// link may point at a cleared item.
+    /// The next item, then the one after it in list order; none after the cursor.
     fn next(&mut self) -> Option<T> {
         let node = self.chain.stack.get(self.place)?;
-        self.place = if self.place == self.chain.trail { NO_NODE } else { node.next };
+        self.place = if self.place == self.chain.caret { NO_NODE } else { node.next };
         Some(node.data)
     }
 }

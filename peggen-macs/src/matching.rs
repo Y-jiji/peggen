@@ -28,8 +28,8 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
 }
 
 /// The body of `variant` for one case. `#[parse]`: `sequence` with no `skip` at its edges, which the caller skips as
-/// `trim` says. `#[error]`: takes `m.input()` at its start, runs `sequence` in `Mode::Error`, then records its message
-/// over what it matched with `ErrorKind::Error`.
+/// `trim` says. `#[error]`: runs `sequence` in `Mode::Error`, then `m.message` with `ErrorKind::Error` over what it
+/// matched.
 fn arm(grammar: &Grammar, case: usize) -> TokenStream {
     match &grammar.cases[case].attrs {
         Attr::Parse(body) => {
@@ -39,10 +39,8 @@ fn arm(grammar: &Grammar, case: usize) -> TokenStream {
         Attr::Error(message, body) => {
             let steps = sequence(grammar, &body.items, true);
             quote!({
-                let from = m.input();
                 #steps
-                let span = &from[..from.len() - m.input().len()];
-                m.message(span, ::peggen::ErrorKind::Error, #message);
+                m.message(::peggen::ErrorKind::Error, #message);
                 ::peggen::Failable::Success
             })
         }

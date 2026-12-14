@@ -18,7 +18,7 @@ It manages that semantics of the language a **variant** can use.
 - Call `m.group::<Type, 0>()`, `0` meaning every `#[parse]` variant
     - With limited variants `m.group::<Type, { mask::<Type>(&["V1", "V2"]) }>()`
     - Handles [left recursion](LEFTREC.md)
-- Message `m.message(span, kind, text)`
+- Message `m.message(kind, text)`, over the input from the running call's start to here
     - kind `Error` or `Fatal`
 
 `Match` is the a set of rules collected on a type. It calls `Matcher` with the atomics in order.
