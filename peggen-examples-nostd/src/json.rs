@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 use bumpalo::Bump;
 use bumpalo::collections::{String as BString, Vec as BVec};
-use peggen::{peggen, Message};
+use peggen::{peggen, ErrorMsg};
 
 /// A JSON text (RFC 8259), its tree in a `Bump`: one value, with whitespace skipped around it and between its parts.
 #[peggen(space = r"[ \t\n\r]*", trim = true, extra = &'b Bump)]
@@ -36,7 +36,7 @@ struct Text<'b>(&'b str);
 
 /// Parses a JSON text into `bump`. On any failure, returns every message: the bad arrays and objects that were
 /// skipped, and the one that stopped parsing, if any.
-pub fn parse<'b>(input: &'b str, bump: &'b Bump) -> Result<Json<'b>, Vec<Message<'b>>> {
+pub fn parse<'b>(input: &'b str, bump: &'b Bump) -> Result<Json<'b>, Vec<ErrorMsg<'b>>> {
     let mut extra = bump;
     match peggen::parse::<Json, &Bump>(input, &mut extra) {
         Ok((json, messages)) if messages.is_empty() => Ok(json),

@@ -1,7 +1,7 @@
 use crate::arena;
 use alloc::vec::Vec;
 use bumpalo::Bump;
-use peggen::{peggen, Message};
+use peggen::{peggen, ErrorMsg};
 
 /// The README calculator, its tree in a `Bump`: `+` and `-` bind looser than `*` and `/`; all four associate to
 /// the left.
@@ -38,7 +38,7 @@ pub enum CalcEx<'b> {
 
 /// Parses an arithmetic expression into `bump`. On any failure, returns every message: each unclosed parenthesis
 /// that was skipped, and the one that stopped parsing, if any.
-pub fn parse<'b>(input: &'b str, bump: &'b Bump) -> Result<CalcEx<'b>, Vec<Message<'b>>> {
+pub fn parse<'b>(input: &'b str, bump: &'b Bump) -> Result<CalcEx<'b>, Vec<ErrorMsg<'b>>> {
     let mut extra = bump;
     match peggen::parse::<CalcEx, &Bump>(input, &mut extra) {
         Ok((tree, messages)) if messages.is_empty() => Ok(tree),

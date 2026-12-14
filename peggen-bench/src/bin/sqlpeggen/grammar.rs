@@ -1,7 +1,10 @@
 //! SQL after SQLite's `parse.y` as SQLite builds it by default: one type per nonterminal, its variants the
 //! nonterminal's rules. Names, numbers and strings are slices of the input, quotes kept. Operator precedence
 //! follows `parse.y`'s `%left` and `%right` lines through variant groups of `Expr`. `docs/bench/SQL-SQLLOGICTEST.md`
-//! lists where it departs from SQLite.
+//! lists where it departs from SQLite. The tree lives in a `Bump`, as sqlite3-parser's does: every type with a
+//! lifetime takes `extra = &'a Bump`; the types without one sit in the last block, without `extra`.
+use bumpalo::Bump;
+use bumpalo::collections::Vec as BVec;
 use peggen::peggen;
 
 /// Puts the `#[peggen(…)]` it starts with, whose space is SQL's whitespace, `--` comments and `/* */` comments, and
@@ -18,8 +21,23 @@ macro_rules! spaced {
 }
 
 /// Whether an optional keyword is there.
-fn flag(found: Option<&str>) -> bool {
+fn flag(found: Option<&str>, _: &mut &Bump) -> bool {
     found.is_some()
+}
+
+/// Moves `value` into `bump`: the group closure for a recursive field, in place of `Box::new`.
+fn arena<'a, Ty>(value: Ty, bump: &mut &'a Bump) -> &'a Ty {
+    Bump::alloc(*bump, value)
+}
+
+/// An empty list in `bump`: the start of a repetition, in place of `Vec::new()`.
+fn list<'a, Ty>(bump: &mut &'a Bump) -> BVec<'a, Ty> {
+    BVec::new_in(*bump)
+}
+
+/// Pushes `item` onto `list`: the step of a repetition, in place of `Vec::push`.
+fn push<'a, Ty>(list: &mut BVec<'a, Ty>, item: Ty, _: &mut &'a Bump) {
+    list.push(item)
 }
 
 /// The words of `text`, past SQL's whitespace and comments.
@@ -67,7 +85,7 @@ fn joinkind(text: &str) -> (bool, JoinKind) {
 }
 
 /// The `Operator` that `text` spells: a symbol, or `IS` with `NOT`, `DISTINCT FROM` or both.
-fn operator(text: &str) -> Operator {
+fn operator(text: &str, _: &mut &Bump) -> Operator {
     use Operator::*;
     let symbols = [
         ("==", Eq), ("=", Eq), ("!=", Ne), ("<>", Ne), ("<=", Le), (">=", Ge), ("<<", Lshift), (">>", Rshift),
@@ -119,7 +137,7 @@ fn name(text: &str) -> Name<'_> {
 }
 
 /// The `ResolveType` of `insert_cmd`, from its last word: none for `INSERT` alone, `Replace` for `REPLACE`.
-fn resolve(text: &str) -> Option<ResolveType> {
+fn resolve(text: &str, _: &mut &Bump) -> Option<ResolveType> {
     let last = text.rsplit(|char: char| !char.is_ascii_alphabetic()).next().unwrap_or(text);
     let kinds = [
         ("rollback", ResolveType::Rollback),
@@ -139,20 +157,22 @@ spaced! {
     #[peggen(
         space = r"(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*",
         trim = true,
+        extra = &'a Bump,
     )]
     /// `input`: commands separated by `;`, empty ones allowed; the last `;` may be absent, as SQLite adds it.
     #[parse(
-        (";" ; () ; |_| ())*
-        _0 = (Command ; Vec::new() ; Vec::push) (";" ; () ; |_| ())+ *
-        (";" ; () ; |_| ())*
+        (";" ; |_| () ; |_, _| ())*
+        _0 = (Command ; list ; push) (";" ; |_| () ; |_, _| ())+ *
+        (";" ; |_| () ; |_, _| ())*
     )]
-    pub struct Script<'a>(pub Vec<Command<'a>>);
+    pub struct Script<'a>(pub BVec<'a, Command<'a>>);
 }
 
 spaced! {
     #[peggen(
         space = r"(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*",
         trim = false,
+        extra = &'a Bump,
     )]
     /// `ecmd`: a statement, maybe explained.
     pub enum Command<'a> {
@@ -171,21 +191,21 @@ spaced! {
     pub enum Statement<'a> {
         /// `BEGIN transtype trans_opt`: the kind, and the name after `TRANSACTION`.
         #[parse(
-            r"(?i-u)begin\b" _0 = (TransactionType ; |found| found)?
-            _1 = (r"(?i-u)transaction\b" (Name ; |found| found)? ; |found| found.and_then(|(_, name)| name))?
+            r"(?i-u)begin\b" _0 = (TransactionType ; |found, _| found)?
+            _1 = (r"(?i-u)transaction\b" (Name ; |found, _| found)? ; |found, _| found.and_then(|(_, name)| name))?
         )]
         Begin(Option<TransactionType>, Option<Name<'a>>),
         /// `COMMIT|END trans_opt`.
         #[parse(
             r"(?i-u)(?:commit|end)\b"
-            _0 = (r"(?i-u)transaction\b" (Name ; |found| found)? ; |found| found.and_then(|(_, name)| name))?
+            _0 = (r"(?i-u)transaction\b" (Name ; |found, _| found)? ; |found, _| found.and_then(|(_, name)| name))?
         )]
         Commit(Option<Name<'a>>),
         /// `ROLLBACK trans_opt`, maybe `TO savepoint_opt nm`: the transaction's name, the savepoint.
         #[parse(
             r"(?i-u)rollback\b"
-            _0 = (r"(?i-u)transaction\b" (Name ; |found| found)? ; |found| found.and_then(|(_, name)| name))?
-            _1 = (r"(?i-u)to\b" (r"(?i-u)savepoint\b" ; flag)? Name ; |found| found.map(|(_, _, name)| name))?
+            _0 = (r"(?i-u)transaction\b" (Name ; |found, _| found)? ; |found, _| found.and_then(|(_, name)| name))?
+            _1 = (r"(?i-u)to\b" (r"(?i-u)savepoint\b" ; flag)? Name ; |found, _| found.map(|(_, _, name)| name))?
         )]
         Rollback(Option<Name<'a>>, Option<Name<'a>>),
         /// `SAVEPOINT nm`.
@@ -200,7 +220,7 @@ spaced! {
         /// `DROP TABLE|VIEW|INDEX|TRIGGER ifexists fullname`: what, whether `IF EXISTS`, the name.
         #[parse(
             r"(?i-u)drop\b" _0 = (Object)
-            _1 = (r"(?i-u)if\b" % r"(?i-u)exists\b" ; |found| found.is_some())? _2 = (QualifiedName)
+            _1 = (r"(?i-u)if\b" % r"(?i-u)exists\b" ; |found, _| found.is_some())? _2 = (QualifiedName)
         )]
         Drop(Object, bool, QualifiedName<'a>),
         /// `select`.
@@ -217,53 +237,31 @@ spaced! {
         Insert(Insert<'a>),
         /// `VACUUM [nm] vinto`: the schema, the file after `INTO`.
         #[parse(
-            r"(?i-u)vacuum\b" _0 = (Name ; |found| found)?
-            _1 = (r"(?i-u)into\b" Expr ; |found| found.map(|(_, value)| value))?
+            r"(?i-u)vacuum\b" _0 = (Name ; |found, _| found)?
+            _1 = (r"(?i-u)into\b" Expr ; |found, _| found.map(|(_, value)| value))?
         )]
         Vacuum(Option<Name<'a>>, Option<Expr<'a>>),
         /// `PRAGMA nm dbnm`, maybe with a value after `EQ` or in `LP RP`.
-        #[parse(r"(?i-u)pragma\b" _0 = (QualifiedName) _1 = (PragmaBody ; |found| found)?)]
+        #[parse(r"(?i-u)pragma\b" _0 = (QualifiedName) _1 = (PragmaBody ; |found, _| found)?)]
         Pragma(QualifiedName<'a>, Option<PragmaBody<'a>>),
         /// `ATTACH database_kw_opt expr AS expr key_opt`.
         #[parse(
             r"(?i-u)attach\b" (r"(?i-u)database\b" ; flag)? _0 = (Expr) r"(?i-u)as\b" _1 = (Expr)
-            _2 = (r"(?i-u)key\b" Expr ; |found| found.map(|(_, value)| value))?
+            _2 = (r"(?i-u)key\b" Expr ; |found, _| found.map(|(_, value)| value))?
         )]
         Attach(Expr<'a>, Expr<'a>, Option<Expr<'a>>),
         /// `DETACH database_kw_opt expr`.
         #[parse(r"(?i-u)detach\b" (r"(?i-u)database\b" ; flag)? _0 = (Expr))]
         Detach(Expr<'a>),
         /// `REINDEX [nm dbnm]`.
-        #[parse(r"(?i-u)reindex\b" _0 = (QualifiedName ; |found| found)?)]
+        #[parse(r"(?i-u)reindex\b" _0 = (QualifiedName ; |found, _| found)?)]
         Reindex(Option<QualifiedName<'a>>),
         /// `ANALYZE [nm dbnm]`.
-        #[parse(r"(?i-u)analyze\b" _0 = (QualifiedName ; |found| found)?)]
+        #[parse(r"(?i-u)analyze\b" _0 = (QualifiedName ; |found, _| found)?)]
         Analyze(Option<QualifiedName<'a>>),
         /// The rules led by `ALTER TABLE fullname`.
         #[parse(r"(?i-u)alter\b" r"(?i-u)table\b" _0 = (QualifiedName) _1 = (AlterTable))]
         Alter(QualifiedName<'a>, AlterTable<'a>),
-    }
-
-    /// `transtype`.
-    pub enum TransactionType {
-        #[parse(r"(?i-u)deferred\b")]
-        Deferred,
-        #[parse(r"(?i-u)immediate\b")]
-        Immediate,
-        #[parse(r"(?i-u)exclusive\b")]
-        Exclusive,
-    }
-
-    /// What `DROP` drops.
-    pub enum Object {
-        #[parse(r"(?i-u)table\b")]
-        Table,
-        #[parse(r"(?i-u)view\b")]
-        View,
-        #[parse(r"(?i-u)index\b")]
-        Index,
-        #[parse(r"(?i-u)trigger\b")]
-        Trigger,
     }
 
     /// The rules led by `createkw`.
@@ -271,7 +269,7 @@ spaced! {
         /// `temp TABLE ifnotexists nm dbnm create_table_args`: `TEMP`, `IF NOT EXISTS`, the name, the body.
         #[parse(
             _0 = (r"(?i-u)temp(?:orary)?\b" ; flag)? r"(?i-u)table\b"
-            _1 = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found| found.is_some())?
+            _1 = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found, _| found.is_some())?
             _2 = (QualifiedName) _3 = (TableBody)
         )]
         Table(bool, bool, QualifiedName<'a>, TableBody<'a>),
@@ -279,44 +277,47 @@ spaced! {
         /// `COLLATE` and `sortorder` there.
         #[parse(
             _0 = (r"(?i-u)temp(?:orary)?\b" ; flag)? r"(?i-u)view\b"
-            _1 = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found| found.is_some())?
-            _2 = (QualifiedName) _3 = ("(" (Name ; Vec::new() ; Vec::push) "," + ")" ; |found| found)?
+            _1 = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found, _| found.is_some())?
+            _2 = (QualifiedName) _3 = ("(" (Name ; list ; push) "," + ")" ; |found, _| found)?
             r"(?i-u)as\b" _4 = (Select)
         )]
-        View(bool, bool, QualifiedName<'a>, Option<Vec<Name<'a>>>, Select<'a>),
+        View(bool, bool, QualifiedName<'a>, Option<BVec<'a, Name<'a>>>, Select<'a>),
         /// `uniqueflag INDEX ifnotexists nm dbnm ON nm LP sortlist RP where_opt`: `UNIQUE`, `IF NOT EXISTS`, the
         /// name, the table, the columns, the condition.
         #[parse(
             _0 = (r"(?i-u)unique\b" ; flag)? r"(?i-u)index\b"
-            _1 = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found| found.is_some())?
-            _2 = (QualifiedName) r"(?i-u)on\b" _3 = (Name) "(" _4 = (SortedColumn ; Vec::new() ; Vec::push) "," + ")"
-            _5 = (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))?
+            _1 = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found, _| found.is_some())?
+            _2 = (QualifiedName) r"(?i-u)on\b" _3 = (Name) "(" _4 = (SortedColumn ; list ; push) "," + ")"
+            _5 = (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))?
         )]
-        Index(bool, bool, QualifiedName<'a>, Name<'a>, Vec<SortedColumn<'a>>, Option<Expr<'a>>),
+        Index(bool, bool, QualifiedName<'a>, Name<'a>, BVec<'a, SortedColumn<'a>>, Option<Expr<'a>>),
         /// `trigger_decl BEGIN trigger_cmd_list END`.
         #[parse(_0 = (Trigger))]
         Trigger(Trigger<'a>),
         /// `create_vtab`, maybe with `LP vtabarglist RP`: `IF NOT EXISTS`, the name, the module, its arguments.
         #[parse(
             r"(?i-u)virtual\b" r"(?i-u)table\b"
-            _0 = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found| found.is_some())?
+            _0 = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found, _| found.is_some())?
             _1 = (QualifiedName) r"(?i-u)using\b" _2 = (Name)
-            _3 = ("(" (ModuleToken ; Vec::new() ; Vec::push) * ")" ; |found| found.map(|tokens: Vec<ModuleToken<'a>>| {
-                tokens.split(|token| *token == ModuleToken::Comma).map(|part| ModuleArgument(part.to_vec())).collect()
+            _3 = ("(" (ModuleToken ; list ; push) * ")" ; |found, bump| found.map(|tokens: BVec<'a, ModuleToken<'a>>| {
+                let bump: &'a Bump = *bump;
+                let parts = tokens.split(|token| *token == ModuleToken::Comma);
+                let parts = parts.map(|part| ModuleArgument(BVec::from_iter_in(part.iter().cloned(), bump)));
+                BVec::from_iter_in(parts, bump)
             }))?
         )]
-        Virtual(bool, QualifiedName<'a>, Name<'a>, Option<Vec<ModuleArgument<'a>>>),
+        Virtual(bool, QualifiedName<'a>, Name<'a>, Option<BVec<'a, ModuleArgument<'a>>>),
     }
 
     /// `trigger_decl BEGIN trigger_cmd_list END`.
     #[parse(
         temp = (r"(?i-u)temp(?:orary)?\b" ; flag)? r"(?i-u)trigger\b"
-        safe = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found| found.is_some())?
-        name = (QualifiedName) time = (TriggerTime ; |found| found)? kind = (TriggerEvent) r"(?i-u)on\b"
+        safe = (r"(?i-u)if\b" % r"(?i-u)not\b" r"(?i-u)exists\b" ; |found, _| found.is_some())?
+        name = (QualifiedName) time = (TriggerTime ; |found, _| found)? kind = (TriggerEvent) r"(?i-u)on\b"
         host = (QualifiedName)
-        each = (r"(?i-u)for\b" r"(?i-u)each\b" r"(?i-u)row\b" ; |found| found.is_some())?
-        when = (r"(?i-u)when\b" Expr ; |found| found.map(|(_, value)| value))?
-        r"(?i-u)begin\b" body = (TriggerCommand ";" ; Vec::new() ; Vec::push)+ r"(?i-u)end\b"
+        each = (r"(?i-u)for\b" r"(?i-u)each\b" r"(?i-u)row\b" ; |found, _| found.is_some())?
+        when = (r"(?i-u)when\b" Expr ; |found, _| found.map(|(_, value)| value))?
+        r"(?i-u)begin\b" body = (TriggerCommand ";" ; list ; push)+ r"(?i-u)end\b"
     )]
     pub struct Trigger<'a> {
         /// `TEMP`.
@@ -336,17 +337,7 @@ spaced! {
         /// `when_clause`.
         pub when: Option<Expr<'a>>,
         /// `trigger_cmd_list`.
-        pub body: Vec<TriggerCommand<'a>>,
-    }
-
-    /// `trigger_time`.
-    pub enum TriggerTime {
-        #[parse(r"(?i-u)before\b")]
-        Before,
-        #[parse(r"(?i-u)after\b")]
-        After,
-        #[parse(r"(?i-u)instead\b" r"(?i-u)of\b")]
-        Instead,
+        pub body: BVec<'a, TriggerCommand<'a>>,
     }
 
     /// `trigger_event`.
@@ -356,8 +347,8 @@ spaced! {
         #[parse(r"(?i-u)insert\b")]
         Insert,
         /// `UPDATE OF idlist`.
-        #[parse(r"(?i-u)update\b" r"(?i-u)of\b" _0 = (Name ; Vec::new() ; Vec::push) "," +)]
-        Columns(Vec<Name<'a>>),
+        #[parse(r"(?i-u)update\b" r"(?i-u)of\b" _0 = (Name ; list ; push) "," +)]
+        Columns(BVec<'a, Name<'a>>),
         #[parse(r"(?i-u)update\b")]
         Update,
     }
@@ -366,12 +357,12 @@ spaced! {
     pub enum TriggerCommand<'a> {
         /// `UPDATE orconf xfullname SET setlist from where_opt`: `tridxby` empty, as `parse.y` rejects the others.
         #[parse(
-            r"(?i-u)update\b" _0 = (r"(?i-u)or\b" ResolveType ; |found| found.map(|(_, value)| value))?
-            _1 = (AliasedName) r"(?i-u)set\b" _2 = (Set ; Vec::new() ; Vec::push) "," +
-            _3 = (r"(?i-u)from\b" FromClause ; |found| found.map(|(_, value)| value))?
-            _4 = (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))?
+            r"(?i-u)update\b" _0 = (r"(?i-u)or\b" ResolveType ; |found, _| found.map(|(_, value)| value))?
+            _1 = (AliasedName) r"(?i-u)set\b" _2 = (Set ; list ; push) "," +
+            _3 = (r"(?i-u)from\b" FromClause ; |found, _| found.map(|(_, value)| value))?
+            _4 = (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))?
         )]
-        Update(Option<ResolveType>, AliasedName<'a>, Vec<Set<'a>>, Option<FromClause<'a>>, Option<Expr<'a>>),
+        Update(Option<ResolveType>, AliasedName<'a>, BVec<'a, Set<'a>>, Option<FromClause<'a>>, Option<Expr<'a>>),
         /// `insert_cmd INTO xfullname idlist_opt select upsert`.
         #[parse(
             _0 = (
@@ -387,13 +378,13 @@ spaced! {
                 "
                 ; resolve
             ) r"(?i-u)into\b" _1 = (AliasedName)
-            _2 = ("(" (Name ; Vec::new() ; Vec::push) "," + ")" ; |found| found)? _3 = (Select) _4 = (Upsert)
+            _2 = ("(" (Name ; list ; push) "," + ")" ; |found, _| found)? _3 = (Select) _4 = (Upsert)
         )]
-        Insert(Option<ResolveType>, AliasedName<'a>, Option<Vec<Name<'a>>>, Select<'a>, Upsert<'a>),
+        Insert(Option<ResolveType>, AliasedName<'a>, Option<BVec<'a, Name<'a>>>, Select<'a>, Upsert<'a>),
         /// `DELETE FROM xfullname where_opt`: `tridxby` empty.
         #[parse(
             r"(?i-u)delete\b" r"(?i-u)from\b" _0 = (AliasedName)
-            _1 = (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))?
+            _1 = (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))?
         )]
         Delete(AliasedName<'a>, Option<Expr<'a>>),
         /// `select`.
@@ -405,35 +396,28 @@ spaced! {
     pub enum TableBody<'a> {
         /// `LP columnlist conslist_opt RP table_option_set`.
         #[parse(
-            "(" _0 = (ColumnDefinition ; Vec::new() ; Vec::push) "," +
-            _1 = ("," (TableConstraint ; Vec::new() ; Vec::push) ("," ; |_| ())? + ; |found| found.unwrap_or_default())?
-            ")" _2 = (TableOption ; Vec::new() ; Vec::push) "," *
+            "(" _0 = (ColumnDefinition ; list ; push) "," +
+            _1 = (
+                "," (TableConstraint ; list ; push) ("," ; |_, _| ())? +
+                ; |found, bump| found.unwrap_or_else(|| list(bump))
+            )?
+            ")" _2 = (TableOption ; list ; push) "," *
         )]
-        Columns(Vec<ColumnDefinition<'a>>, Vec<TableConstraint<'a>>, Vec<TableOption>),
+        Columns(BVec<'a, ColumnDefinition<'a>>, BVec<'a, TableConstraint<'a>>, BVec<'a, TableOption>),
         /// `AS select`.
         #[parse(r"(?i-u)as\b" _0 = (Select))]
         Select(Select<'a>),
     }
 
-    /// `table_option`: the two unquoted words `parse.y` accepts.
-    pub enum TableOption {
-        /// `WITHOUT ROWID`.
-        #[parse(r"(?i-u)without\b" r"(?i-u)rowid\b")]
-        Rowid,
-        /// `STRICT`.
-        #[parse(r"(?i-u)strict\b")]
-        Strict,
-    }
-
     /// `columnname carglist`: the name, `typetoken`, the constraints.
-    #[parse(_0 = (Name) _1 = (Type ; |found| found)? _2 = (ColumnConstraint ; Vec::new() ; Vec::push) *)]
-    pub struct ColumnDefinition<'a>(pub Name<'a>, pub Option<Type<'a>>, pub Vec<ColumnConstraint<'a>>);
+    #[parse(_0 = (Name) _1 = (Type ; |found, _| found)? _2 = (ColumnConstraint ; list ; push) *)]
+    pub struct ColumnDefinition<'a>(pub Name<'a>, pub Option<Type<'a>>, pub BVec<'a, ColumnConstraint<'a>>);
 
     /// `typetoken`: the words of `typename`, `GENERATED` among them where Lemon falls back to `ID`; the size.
     #[parse(
-        _0 = (Name@{Word, Like, Window, Quoted, Text} ; Vec::new() ; Vec::push) + _1 = (TypeSize ; |found| found)?
+        _0 = (Name@{Word, Like, Window, Quoted, Text} ; list ; push) + _1 = (TypeSize ; |found, _| found)?
     )]
-    pub struct Type<'a>(pub Vec<Name<'a>>, pub Option<TypeSize<'a>>);
+    pub struct Type<'a>(pub BVec<'a, Name<'a>>, pub Option<TypeSize<'a>>);
 
     /// `LP signed RP` and `LP signed COMMA signed RP`.
     pub enum TypeSize<'a> {
@@ -445,7 +429,7 @@ spaced! {
 
     /// `plus_num` and `minus_num`: the sign, the number, an `INTEGER` or `FLOAT` without `_`.
     #[parse(
-        _0 = (r"[-+]" ; |found| found)?
+        _0 = (r"[-+]" ; |found, _| found)?
         _1 = (
             r"(?x)
             0[xX][0-9A-Fa-f]+(?-u:\b)
@@ -469,26 +453,26 @@ spaced! {
         /// `NULL onconf`.
         #[parse(
             r"(?i-u)null\b"
-            _0 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            _0 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
         )]
         Null(Option<ResolveType>),
         /// `NOT NULL onconf`.
         #[parse(
             r"(?i-u)not\b" r"(?i-u)null\b"
-            _0 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            _0 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
         )]
         Required(Option<ResolveType>),
         /// `PRIMARY KEY sortorder onconf autoinc`.
         #[parse(
-            r"(?i-u)primary\b" r"(?i-u)key\b" _0 = (SortOrder ; |found| found)?
-            _1 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            r"(?i-u)primary\b" r"(?i-u)key\b" _0 = (SortOrder ; |found, _| found)?
+            _1 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
             _2 = (r"(?i-u)autoincrement\b" ; flag)?
         )]
         Primary(Option<SortOrder>, Option<ResolveType>, bool),
         /// `UNIQUE onconf`.
         #[parse(
             r"(?i-u)unique\b"
-            _0 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            _0 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
         )]
         Unique(Option<ResolveType>),
         /// `CHECK LP expr RP`.
@@ -505,8 +489,8 @@ spaced! {
         Collate(Name<'a>),
         /// `GENERATED ALWAYS AS generated` and `AS generated`: the expression, then `ID`, as `STORED`.
         #[parse(
-            (r"(?i-u)generated\b" r"(?i-u)always\b" ; |_| ())? r"(?i-u)as\b" "(" _0 = (Expr) ")"
-            _1 = (Name@{Word, Like, Window, Quoted} ; |found| found)?
+            (r"(?i-u)generated\b" r"(?i-u)always\b" ; |_, _| ())? r"(?i-u)as\b" "(" _0 = (Expr) ")"
+            _1 = (Name@{Word, Like, Window, Quoted} ; |found, _| found)?
         )]
         Generated(Expr<'a>, Option<Name<'a>>),
     }
@@ -529,10 +513,10 @@ spaced! {
 
     /// `REFERENCES nm eidlist_opt refargs`: the table, its columns as bare names, the actions.
     #[parse(
-        r"(?i-u)references\b" _0 = (Name) _1 = ("(" (Name ; Vec::new() ; Vec::push) "," + ")" ; |found| found)?
-        _2 = (RefArg ; Vec::new() ; Vec::push) *
+        r"(?i-u)references\b" _0 = (Name) _1 = ("(" (Name ; list ; push) "," + ")" ; |found, _| found)?
+        _2 = (RefArg ; list ; push) *
     )]
-    pub struct ForeignKeyClause<'a>(pub Name<'a>, pub Option<Vec<Name<'a>>>, pub Vec<RefArg<'a>>);
+    pub struct ForeignKeyClause<'a>(pub Name<'a>, pub Option<BVec<'a, Name<'a>>>, pub BVec<'a, RefArg<'a>>);
 
     /// `refarg`.
     pub enum RefArg<'a> {
@@ -550,35 +534,6 @@ spaced! {
         Insert(RefAct),
     }
 
-    /// `refact`: `SET NULL`, `SET DEFAULT`, `CASCADE`, `RESTRICT`, `NO ACTION`.
-    pub enum RefAct {
-        #[parse(r"(?i-u)set\b" r"(?i-u)null\b")]
-        Null,
-        #[parse(r"(?i-u)set\b" r"(?i-u)default\b")]
-        Default,
-        #[parse(r"(?i-u)cascade\b")]
-        Cascade,
-        #[parse(r"(?i-u)restrict\b")]
-        Restrict,
-        #[parse(r"(?i-u)no\b" r"(?i-u)action\b")]
-        Nothing,
-    }
-
-    /// `defer_subclause`: false after `NOT`, then `init_deferred_pred_opt`.
-    #[parse(
-        _0 = (r"(?i-u)not\b" ; |found: Option<&str>| found.is_none())? r"(?i-u)deferrable\b"
-        _1 = (InitDeferred ; |found| found)?
-    )]
-    pub struct DeferSubclause(pub bool, pub Option<InitDeferred>);
-
-    /// `INITIALLY DEFERRED`, `INITIALLY IMMEDIATE`.
-    pub enum InitDeferred {
-        #[parse(r"(?i-u)initially\b" r"(?i-u)deferred\b")]
-        Deferred,
-        #[parse(r"(?i-u)initially\b" r"(?i-u)immediate\b")]
-        Immediate,
-    }
-
     /// `tcons`.
     pub enum TableConstraint<'a> {
         /// `CONSTRAINT nm`: names the constraint after it.
@@ -586,103 +541,51 @@ spaced! {
         Name(Name<'a>),
         /// `PRIMARY KEY LP sortlist autoinc RP onconf`.
         #[parse(
-            r"(?i-u)primary\b" r"(?i-u)key\b" "(" _0 = (SortedColumn ; Vec::new() ; Vec::push) ","+
+            r"(?i-u)primary\b" r"(?i-u)key\b" "(" _0 = (SortedColumn ; list ; push) ","+
             _1 = (r"(?i-u)autoincrement\b" ; flag)? ")"
-            _2 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            _2 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
         )]
-        Primary(Vec<SortedColumn<'a>>, bool, Option<ResolveType>),
+        Primary(BVec<'a, SortedColumn<'a>>, bool, Option<ResolveType>),
         /// `UNIQUE LP sortlist RP onconf`.
         #[parse(
-            r"(?i-u)unique\b" "(" _0 = (SortedColumn ; Vec::new() ; Vec::push) "," + ")"
-            _1 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            r"(?i-u)unique\b" "(" _0 = (SortedColumn ; list ; push) "," + ")"
+            _1 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
         )]
-        Unique(Vec<SortedColumn<'a>>, Option<ResolveType>),
+        Unique(BVec<'a, SortedColumn<'a>>, Option<ResolveType>),
         /// `CHECK LP expr RP onconf`.
         #[parse(
             r"(?i-u)check\b" "(" _0 = (Expr) ")"
-            _1 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            _1 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
         )]
         Check(Expr<'a>, Option<ResolveType>),
         /// `FOREIGN KEY LP eidlist RP REFERENCES … defer_subclause_opt`: `eidlist` as bare names.
         #[parse(
-            r"(?i-u)foreign\b" r"(?i-u)key\b" "(" _0 = (Name ; Vec::new() ; Vec::push) "," + ")"
-            _1 = (ForeignKeyClause) _2 = (DeferSubclause ; |found| found)?
+            r"(?i-u)foreign\b" r"(?i-u)key\b" "(" _0 = (Name ; list ; push) "," + ")"
+            _1 = (ForeignKeyClause) _2 = (DeferSubclause ; |found, _| found)?
         )]
-        Foreign(Vec<Name<'a>>, ForeignKeyClause<'a>, Option<DeferSubclause>),
-    }
-
-    /// `resolvetype` and `raisetype`.
-    pub enum ResolveType {
-        #[parse(r"(?i-u)rollback\b")]
-        Rollback,
-        #[parse(r"(?i-u)abort\b")]
-        Abort,
-        #[parse(r"(?i-u)fail\b")]
-        Fail,
-        #[parse(r"(?i-u)ignore\b")]
-        Ignore,
-        #[parse(r"(?i-u)replace\b")]
-        Replace,
-    }
-
-    /// `sortorder`.
-    pub enum SortOrder {
-        #[parse(r"(?i-u)asc\b")]
-        Asc,
-        #[parse(r"(?i-u)desc\b")]
-        Desc,
-    }
-
-    /// `nulls`.
-    pub enum NullsOrder {
-        #[parse(r"(?i-u)nulls\b" r"(?i-u)first\b")]
-        First,
-        #[parse(r"(?i-u)nulls\b" r"(?i-u)last\b")]
-        Last,
+        Foreign(BVec<'a, Name<'a>>, ForeignKeyClause<'a>, Option<DeferSubclause>),
     }
 
     /// A `sortlist` item, `expr sortorder nulls`.
-    #[parse(_0 = (Expr) _1 = (SortOrder ; |found| found)? _2 = (NullsOrder ; |found| found)?)]
+    #[parse(_0 = (Expr) _1 = (SortOrder ; |found, _| found)? _2 = (NullsOrder ; |found, _| found)?)]
     pub struct SortedColumn<'a>(pub Expr<'a>, pub Option<SortOrder>, pub Option<NullsOrder>);
 
     /// `select`: the `WITH` clause, then `selectnowith`.
-    #[parse(_0 = (With ; |found| found)? _1 = (Compound))]
+    #[parse(_0 = (With ; |found, _| found)? _1 = (Compound))]
     pub struct Select<'a>(pub Option<With<'a>>, pub Compound<'a>);
-
-    /// `multiselect_op`: `UNION ALL`, `UNION`, `EXCEPT`, `INTERSECT`.
-    pub enum CompoundOperator {
-        #[parse(r"(?i-u)union\b" r"(?i-u)all\b")]
-        All,
-        #[parse(r"(?i-u)union\b")]
-        Union,
-        #[parse(r"(?i-u)except\b")]
-        Except,
-        #[parse(r"(?i-u)intersect\b")]
-        Intersect,
-    }
 
     /// `WITH [RECURSIVE] wqlist`: whether `RECURSIVE`, the tables.
     #[parse(
-        r"(?i-u)with\b" _0 = (r"(?i-u)recursive\b" ; flag)? _1 = (CommonTableExpr ; Vec::new() ; Vec::push) "," +
+        r"(?i-u)with\b" _0 = (r"(?i-u)recursive\b" ; flag)? _1 = (CommonTableExpr ; list ; push) "," +
     )]
-    pub struct With<'a>(pub bool, pub Vec<CommonTableExpr<'a>>);
+    pub struct With<'a>(pub bool, pub BVec<'a, CommonTableExpr<'a>>);
 
     /// `wqitem`: the name, its columns as bare names, `wqas`, the select.
     #[parse(
-        _0 = (Name) _1 = ("(" (Name ; Vec::new() ; Vec::push) "," + ")" ; |found| found)? _2 = (Materialized)
+        _0 = (Name) _1 = ("(" (Name ; list ; push) "," + ")" ; |found, _| found)? _2 = (Materialized)
         "(" _3 = (Select) ")"
     )]
-    pub struct CommonTableExpr<'a>(pub Name<'a>, pub Option<Vec<Name<'a>>>, pub Materialized, pub Select<'a>);
-
-    /// `wqas`: `AS MATERIALIZED`, `AS NOT MATERIALIZED`, `AS`.
-    pub enum Materialized {
-        #[parse(r"(?i-u)as\b" r"(?i-u)materialized\b")]
-        Always,
-        #[parse(r"(?i-u)as\b" r"(?i-u)not\b" r"(?i-u)materialized\b")]
-        Never,
-        #[parse(r"(?i-u)as\b")]
-        Default,
-    }
+    pub struct CommonTableExpr<'a>(pub Name<'a>, pub Option<BVec<'a, Name<'a>>>, pub Materialized, pub Select<'a>);
 
     /// `selectnowith` from its first `oneselect` on: `parse.y` rejects `ORDER BY` and `LIMIT` on any `oneselect`
     /// except the last, and `values` has neither.
@@ -692,65 +595,57 @@ spaced! {
         Select(SelectCore<'a>, Continuation<'a>),
         /// `values` and `mvalues`: each row; then `multiselect_op` and the rest, if any.
         #[parse(
-            r"(?i-u)values\b" _0 = ("(" (Expr ; Vec::new() ; Vec::push) "," + ")" ; Vec::new() ; Vec::push) "," +
-            _1 = (CompoundOperator Compound ; |found| found.map(|(kind, rest)| (kind, Box::new(rest))))?
+            r"(?i-u)values\b" _0 = ("(" (Expr ; list ; push) "," + ")" ; list ; push) "," +
+            _1 = (CompoundOperator Compound ; |found, bump| found.map(|(kind, rest)| (kind, arena(rest, bump))))?
         )]
-        Values(Vec<Vec<Expr<'a>>>, Option<(CompoundOperator, Box<Compound<'a>>)>),
+        Values(BVec<'a, BVec<'a, Expr<'a>>>, Option<(CompoundOperator, &'a Compound<'a>)>),
     }
 
     /// What follows a `SELECT` up to its `window_clause`.
     pub enum Continuation<'a> {
         /// `multiselect_op`, then the rest.
-        #[parse(_0 = (CompoundOperator) _1 = (Compound ; Box::new))]
-        Compound(CompoundOperator, Box<Compound<'a>>),
+        #[parse(_0 = (CompoundOperator) _1 = (Compound ; arena))]
+        Compound(CompoundOperator, &'a Compound<'a>),
         /// `orderby_opt limit_opt`, as this `SELECT` is the last.
         #[parse(
             _0 = (
-                r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; Vec::new() ; Vec::push) "," +
-                ; |found| found.map(|(_, _, list)| list)
+                r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; list ; push) "," +
+                ; |found, _| found.map(|(_, _, list)| list)
             )?
-            _1 = (Limit ; |found| found)?
+            _1 = (Limit ; |found, _| found)?
         )]
-        Last(Option<Vec<SortedColumn<'a>>>, Option<Limit<'a>>),
+        Last(Option<BVec<'a, SortedColumn<'a>>>, Option<Limit<'a>>),
     }
 
     /// `SELECT distinct selcollist from where_opt groupby_opt having_opt [window_clause]`.
     #[parse(
-        r"(?i-u)select\b" uniq = (Distinctness ; |found| found)? cols = (ResultColumn ; Vec::new() ; Vec::push) "," +
-        from = (r"(?i-u)from\b" FromClause ; |found| found.map(|(_, value)| value))?
-        cond = (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))?
+        r"(?i-u)select\b" uniq = (Distinctness ; |found, _| found)? cols = (ResultColumn ; list ; push) "," +
+        from = (r"(?i-u)from\b" FromClause ; |found, _| found.map(|(_, value)| value))?
+        cond = (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))?
         keys = (
-            r"(?i-u)group\b" r"(?i-u)by\b" (Expr ; Vec::new() ; Vec::push) "," +
-            ; |found| found.map(|(_, _, list)| list)
+            r"(?i-u)group\b" r"(?i-u)by\b" (Expr ; list ; push) "," +
+            ; |found, _| found.map(|(_, _, list)| list)
         )?
-        have = (r"(?i-u)having\b" Expr ; |found| found.map(|(_, value)| value))?
+        have = (r"(?i-u)having\b" Expr ; |found, _| found.map(|(_, value)| value))?
         wins = (
-            r"(?i-u)window\b" (WindowDef ; Vec::new() ; Vec::push) "," + ; |found| found.map(|(_, list)| list)
+            r"(?i-u)window\b" (WindowDef ; list ; push) "," + ; |found, _| found.map(|(_, list)| list)
         )?
     )]
     pub struct SelectCore<'a> {
         /// `distinct`.
         pub uniq: Option<Distinctness>,
         /// `selcollist`.
-        pub cols: Vec<ResultColumn<'a>>,
+        pub cols: BVec<'a, ResultColumn<'a>>,
         /// `from`.
         pub from: Option<FromClause<'a>>,
         /// `where_opt`.
         pub cond: Option<Expr<'a>>,
         /// `groupby_opt`.
-        pub keys: Option<Vec<Expr<'a>>>,
+        pub keys: Option<BVec<'a, Expr<'a>>>,
         /// `having_opt`.
         pub have: Option<Expr<'a>>,
         /// `window_clause`.
-        pub wins: Option<Vec<WindowDef<'a>>>,
-    }
-
-    /// `distinct`.
-    pub enum Distinctness {
-        #[parse(r"(?i-u)distinct\b")]
-        Distinct,
-        #[parse(r"(?i-u)all\b")]
-        All,
+        pub wins: Option<BVec<'a, WindowDef<'a>>>,
     }
 
     /// A `selcollist` item.
@@ -762,7 +657,7 @@ spaced! {
         #[parse(_0 = (Name) "." "*")]
         Table(Name<'a>),
         /// `expr as`, the alias never `Alias::Operator`.
-        #[parse(_0 = (Expr) _1 = (Alias@{Explicit, Implicit} ; |found| found)?)]
+        #[parse(_0 = (Expr) _1 = (Alias@{Explicit, Implicit} ; |found, _| found)?)]
         Value(Expr<'a>, Option<Alias<'a>>),
     }
 
@@ -783,67 +678,41 @@ spaced! {
     /// `on_using`, as `sqlite3SrcListAppendFromTerm` rejects it: `ON` or `USING` right after it fails the input, as
     /// Lemon reads it as `on_using` there, an upsert's `ON CONFLICT` too.
     #[parse(
-        _0 = (SelectTable) (r"(?i-u)(?:on|using)\b" % r"[^\s\S]" ; |_| ())?
+        _0 = (SelectTable) (r"(?i-u)(?:on|using)\b" % r"[^\s\S]" ; |_, _| ())?
         _1 = (
-            JoinOperator SelectTable (JoinConstraint ; |found| found)?
-            ; Vec::new() ; |list, kind, table, rule| Vec::push(list, (kind, table, rule))
+            JoinOperator SelectTable (JoinConstraint ; |found, _| found)?
+            ; list ; |list, kind, table, rule, _| list.push((kind, table, rule))
         ) *
     )]
     pub struct FromClause<'a>(
         pub SelectTable<'a>,
-        pub Vec<(JoinOperator, SelectTable<'a>, Option<JoinConstraint<'a>>)>,
+        pub BVec<'a, (JoinOperator, SelectTable<'a>, Option<JoinConstraint<'a>>)>,
     );
 
     /// A `seltablist` item, with its `as`.
     pub enum SelectTable<'a> {
         /// `nm dbnm LP exprlist RP as`.
         #[parse(
-            _0 = (QualifiedName) "(" _1 = (Expr ; Vec::new() ; Vec::push) "," * ")" _2 = (Alias ; |found| found)?
+            _0 = (QualifiedName) "(" _1 = (Expr ; list ; push) "," * ")" _2 = (Alias ; |found, _| found)?
         )]
-        Function(QualifiedName<'a>, Vec<Expr<'a>>, Option<Alias<'a>>),
+        Function(QualifiedName<'a>, BVec<'a, Expr<'a>>, Option<Alias<'a>>),
         /// `nm dbnm as [indexed_by]`.
-        #[parse(_0 = (QualifiedName) _1 = (Alias ; |found| found)? _2 = (Indexed ; |found| found)?)]
+        #[parse(_0 = (QualifiedName) _1 = (Alias ; |found, _| found)? _2 = (Indexed ; |found, _| found)?)]
         Table(QualifiedName<'a>, Option<Alias<'a>>, Option<Indexed<'a>>),
         /// `LP select RP as`.
-        #[parse("(" _0 = (Select ; Box::new) ")" _1 = (Alias ; |found| found)?)]
-        Select(Box<Select<'a>>, Option<Alias<'a>>),
+        #[parse("(" _0 = (Select ; arena) ")" _1 = (Alias ; |found, _| found)?)]
+        Select(&'a Select<'a>, Option<Alias<'a>>),
         /// `LP seltablist RP as`.
-        #[parse("(" _0 = (FromClause ; Box::new) ")" _1 = (Alias ; |found| found)?)]
-        Nested(Box<FromClause<'a>>, Option<Alias<'a>>),
-    }
-
-    /// `joinop`, as `sqlite3JoinType` reads its words.
-    pub enum JoinOperator {
-        /// `COMMA`.
-        #[parse(",")]
-        Comma,
-        /// `JOIN` after up to three unquoted `NATURAL`, `LEFT`, `RIGHT`, `FULL`, `OUTER`, `INNER`, `CROSS`, in any
-        /// order, `OUTER` only with `LEFT`, `RIGHT` or `FULL` and never with `INNER` or `CROSS`: whether `NATURAL`,
-        /// the kind. `sqlident.py join` prints its regex.
-        #[parse(
-            r"(?x)
-    (?:(?:(?i-u:natural|inner|cross)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:
-    [^*]|\*+[^*/])*\**\z)*){0,3}|(?i-u:left|right|full)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*
-    +[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?:(?i-u:natural|outer|left|right|full)(?-u:\b)(?:[\t\n\x0C\r\x20]|--
-    [^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*){0,2}|(?i-u:natural|outer)(?-u:\b)(?:
-    [\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?i-u:left|right|full
-    )(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?:(?i-u:
-    natural|outer|left|right|full)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:
-    [^*]|\*+[^*/])*\**\z)*)?|(?i-u:natural|outer)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/]
-    )*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?i-u:natural|outer)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:
-    [^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?i-u:left|right|full)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:
-    \n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*)(?i-u:join)(?-u:\b)
-            " |text| joinkind(text)
-        )]
-        Join(bool, JoinKind),
+        #[parse("(" _0 = (FromClause ; arena) ")" _1 = (Alias ; |found, _| found)?)]
+        Nested(&'a FromClause<'a>, Option<Alias<'a>>),
     }
 
     /// `on_using`.
     pub enum JoinConstraint<'a> {
         #[parse(r"(?i-u)on\b" _0 = (Expr))]
         On(Expr<'a>),
-        #[parse(r"(?i-u)using\b" "(" _0 = (Name ; Vec::new() ; Vec::push) "," + ")")]
-        Using(Vec<Name<'a>>),
+        #[parse(r"(?i-u)using\b" "(" _0 = (Name ; list ; push) "," + ")")]
+        Using(BVec<'a, Name<'a>>),
     }
 
     /// `indexed_by` and `tridxby`: `INDEXED BY nm`, `NOT INDEXED`.
@@ -962,41 +831,31 @@ spaced! {
             | (?i-u:like|glob|regexp|match|window|indexed|cross|full|inner|left|natural|outer|right)(?-u:\b)
             | "(?:[^"]|"")*" | \[[^\]]*\] | `(?:[^`]|``)*` | '(?:[^']|'')*'
             "#
-            ; |found| found.map(name)
+            ; |found, _| found.map(name)
         )?
         _1 = (
-            r"(?i-u)partition\b" r"(?i-u)by\b" (Expr ; Vec::new() ; Vec::push) "," +
-            ; |found| found.map(|(_, _, list)| list)
+            r"(?i-u)partition\b" r"(?i-u)by\b" (Expr ; list ; push) "," +
+            ; |found, _| found.map(|(_, _, list)| list)
         )?
         _2 = (
-            r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; Vec::new() ; Vec::push) "," +
-            ; |found| found.map(|(_, _, list)| list)
+            r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; list ; push) "," +
+            ; |found, _| found.map(|(_, _, list)| list)
         )?
-        _3 = (FrameClause ; |found| found)?
+        _3 = (FrameClause ; |found, _| found)?
     )]
     pub struct Window<'a>(
         pub Option<Name<'a>>,
-        pub Option<Vec<Expr<'a>>>,
-        pub Option<Vec<SortedColumn<'a>>>,
+        pub Option<BVec<'a, Expr<'a>>>,
+        pub Option<BVec<'a, SortedColumn<'a>>>,
         pub Option<FrameClause<'a>>,
     );
 
     /// `frame_opt`: the mode, the bounds, `frame_exclude_opt`.
     #[parse(
         _0 = (FrameMode) _1 = (FrameExtent)
-        _2 = (r"(?i-u)exclude\b" FrameExclude ; |found| found.map(|(_, value)| value))?
+        _2 = (r"(?i-u)exclude\b" FrameExclude ; |found, _| found.map(|(_, value)| value))?
     )]
     pub struct FrameClause<'a>(pub FrameMode, pub FrameExtent<'a>, pub Option<FrameExclude>);
-
-    /// `range_or_rows`.
-    pub enum FrameMode {
-        #[parse(r"(?i-u)range\b")]
-        Range,
-        #[parse(r"(?i-u)rows\b")]
-        Rows,
-        #[parse(r"(?i-u)groups\b")]
-        Groups,
-    }
 
     /// The bounds of `frame_opt`, the start never after the end, as `sqlite3WindowAlloc` rejects that.
     pub enum FrameExtent<'a> {
@@ -1017,10 +876,10 @@ spaced! {
         Current(FrameBound<'a>),
         /// `BETWEEN expr FOLLOWING AND …`: the offset, then the end, `expr FOLLOWING` or `UNBOUNDED FOLLOWING`.
         #[parse(
-            r"(?i-u)between\b" _0 = (Expr ; Box::new) r"(?i-u)following\b" r"(?i-u)and\b"
+            r"(?i-u)between\b" _0 = (Expr ; arena) r"(?i-u)following\b" r"(?i-u)and\b"
             _1 = (FrameBound@{Latest, Following})
         )]
-        Following(Box<Expr<'a>>, FrameBound<'a>),
+        Following(&'a Expr<'a>, FrameBound<'a>),
     }
 
     /// `frame_bound_s`, `frame_bound_e`.
@@ -1034,33 +893,22 @@ spaced! {
         /// `CURRENT ROW`.
         #[parse(r"(?i-u)current\b" r"(?i-u)row\b")]
         Current,
-        #[parse(_0 = (Expr ; Box::new) r"(?i-u)preceding\b")]
-        Preceding(Box<Expr<'a>>),
-        #[parse(_0 = (Expr ; Box::new) r"(?i-u)following\b")]
-        Following(Box<Expr<'a>>),
-    }
-
-    /// `frame_exclude`: `NO OTHERS`, `CURRENT ROW`, `GROUP`, `TIES`.
-    pub enum FrameExclude {
-        #[parse(r"(?i-u)no\b" r"(?i-u)others\b")]
-        Others,
-        #[parse(r"(?i-u)current\b" r"(?i-u)row\b")]
-        Current,
-        #[parse(r"(?i-u)group\b")]
-        Group,
-        #[parse(r"(?i-u)ties\b")]
-        Ties,
+        #[parse(_0 = (Expr ; arena) r"(?i-u)preceding\b")]
+        Preceding(&'a Expr<'a>),
+        #[parse(_0 = (Expr ; arena) r"(?i-u)following\b")]
+        Following(&'a Expr<'a>),
     }
 
     /// `filter_over`: the condition of `filter_clause`, `over_clause`; never both absent, as a call that matches
     /// nothing here takes `None`.
     #[parse(
         _0 = (
-            r"(?i-u)filter\b" "(" r"(?i-u)where\b" Expr ")" ; |found| found.map(|(_, _, value)| Box::new(value))
+            r"(?i-u)filter\b" "(" r"(?i-u)where\b" Expr ")"
+            ; |found, bump| found.map(|(_, _, value)| arena(value, bump))
         )?
-        _1 = (Over ; |found| found)?
+        _1 = (Over ; |found, _| found)?
     )]
-    pub struct FunctionTail<'a>(pub Option<Box<Expr<'a>>>, pub Option<Over<'a>>);
+    pub struct FunctionTail<'a>(pub Option<&'a Expr<'a>>, pub Option<Over<'a>>);
 
     /// `over_clause`.
     pub enum Over<'a> {
@@ -1079,16 +927,16 @@ spaced! {
     pub enum Expr<'a> {
         /// `expr OR expr`.
         #[parse(
-            _0 = (Expr ; Box::new) r"(?i-u)or\b"
+            _0 = (Expr ; arena) r"(?i-u)or\b"
             _1 = (
                 Expr@{
                     And, Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum,
                     Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery,
                     Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Or(Box<Expr<'a>>, Box<Expr<'a>>),
+        Or(&'a Expr<'a>, &'a Expr<'a>),
         /// `expr AND expr`.
         #[parse(
             _0 = (
@@ -1096,7 +944,7 @@ spaced! {
                     And, Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum,
                     Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery,
                     Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             r"(?i-u)and\b"
             _1 = (
@@ -1104,10 +952,10 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        And(Box<Expr<'a>>, Box<Expr<'a>>),
+        And(&'a Expr<'a>, &'a Expr<'a>),
         /// `expr EQ|NE expr`, `expr IS [NOT] [DISTINCT FROM] expr`.
         #[parse(
             _0 = (
@@ -1115,7 +963,7 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             _1 = (
                 r"(?x)
@@ -1138,10 +986,10 @@ spaced! {
                 Expr@{
                     Compare, Bitwise, Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists,
                     Raise, Subquery, Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Equality(Box<Expr<'a>>, Operator, Box<Expr<'a>>),
+        Equality(&'a Expr<'a>, Operator, &'a Expr<'a>),
         /// `expr likeop expr [ESCAPE expr]`: the left side, `NOT`, the operator, the pattern, the escape.
         #[parse(
             (
@@ -1149,7 +997,7 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             r"(?x)
                 (?:
@@ -1162,7 +1010,7 @@ spaced! {
                 Expr@{
                     Compare, Bitwise, Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists,
                     Raise, Subquery, Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             (
                 r"(?i-u)escape\b"
@@ -1170,14 +1018,14 @@ spaced! {
                     Compare, Bitwise, Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists,
                     Raise, Subquery, Parens, Star, Distinct, Call, Doubly, Qualified, Id
                 }
-                ; |found| found.map(|(_, value)| Box::new(value))
+                ; |found, bump| found.map(|(_, value)| arena(value, bump))
             )?
-            |left, text, pattern, escape| {
+            |left, text, pattern, escape, _| {
                 let (flip, kind) = likeop(text);
                 (left, flip, kind, pattern, escape)
             }
         )]
-        Like(Box<Expr<'a>>, bool, LikeOperator, Box<Expr<'a>>, Option<Box<Expr<'a>>>),
+        Like(&'a Expr<'a>, bool, LikeOperator, &'a Expr<'a>, Option<&'a Expr<'a>>),
         /// `expr between_op expr AND expr`.
         #[parse(
             _0 = (
@@ -1185,7 +1033,7 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             _1 = (r"(?i-u)not\b" ; flag)? r"(?i-u)between\b"
             _2 = (
@@ -1193,17 +1041,17 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             r"(?i-u)and\b"
             _3 = (
                 Expr@{
                     Compare, Bitwise, Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists,
                     Raise, Subquery, Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Between(Box<Expr<'a>>, bool, Box<Expr<'a>>, Box<Expr<'a>>),
+        Between(&'a Expr<'a>, bool, &'a Expr<'a>, &'a Expr<'a>),
         /// `expr in_op LP select RP`.
         #[parse(
             _0 = (
@@ -1211,11 +1059,11 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
-            _1 = (r"(?i-u)not\b" ; flag)? r"(?i-u)in\b" "(" _2 = (Select ; Box::new) ")"
+            _1 = (r"(?i-u)not\b" ; flag)? r"(?i-u)in\b" "(" _2 = (Select ; arena) ")"
         )]
-        Inselect(Box<Expr<'a>>, bool, Box<Select<'a>>),
+        Inselect(&'a Expr<'a>, bool, &'a Select<'a>),
         /// `expr in_op LP exprlist RP`.
         #[parse(
             _0 = (
@@ -1223,11 +1071,11 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
-            _1 = (r"(?i-u)not\b" ; flag)? r"(?i-u)in\b" "(" _2 = (Expr ; Vec::new() ; Vec::push) "," * ")"
+            _1 = (r"(?i-u)not\b" ; flag)? r"(?i-u)in\b" "(" _2 = (Expr ; list ; push) "," * ")"
         )]
-        Inlist(Box<Expr<'a>>, bool, Vec<Expr<'a>>),
+        Inlist(&'a Expr<'a>, bool, BVec<'a, Expr<'a>>),
         /// `expr in_op nm dbnm paren_exprlist`.
         #[parse(
             _0 = (
@@ -1235,12 +1083,12 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             _1 = (r"(?i-u)not\b" ; flag)? r"(?i-u)in\b" _2 = (QualifiedName)
-            _3 = ("(" (Expr ; Vec::new() ; Vec::push) "," * ")" ; |found| found)?
+            _3 = ("(" (Expr ; list ; push) "," * ")" ; |found, _| found)?
         )]
-        Intable(Box<Expr<'a>>, bool, QualifiedName<'a>, Option<Vec<Expr<'a>>>),
+        Intable(&'a Expr<'a>, bool, QualifiedName<'a>, Option<BVec<'a, Expr<'a>>>),
         /// `expr ISNULL`.
         #[parse(
             _0 = (
@@ -1248,11 +1096,11 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             r"(?i-u)isnull\b"
         )]
-        Isnull(Box<Expr<'a>>),
+        Isnull(&'a Expr<'a>),
         /// `expr NOTNULL`, `expr NOT NULL`: one regex, as `NOTNULL` is `NOT NULL` with no space between.
         #[parse(
             _0 = (
@@ -1260,107 +1108,107 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             r"(?i-u:not)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/)*(?i-u:null)(?-u:\b)"
         )]
-        Notnull(Box<Expr<'a>>),
+        Notnull(&'a Expr<'a>),
         /// `expr LT|GT|GE|LE expr`.
         #[parse(
             _0 = (
                 Expr@{
                     Compare, Bitwise, Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists,
                     Raise, Subquery, Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             _1 = (r"<=|>=|<|>" ; operator)
             _2 = (
                 Expr@{
                     Bitwise, Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise,
                     Subquery, Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Compare(Box<Expr<'a>>, Operator, Box<Expr<'a>>),
+        Compare(&'a Expr<'a>, Operator, &'a Expr<'a>),
         /// `expr BITAND|BITOR|LSHIFT|RSHIFT expr`.
         #[parse(
             _0 = (
                 Expr@{
                     Bitwise, Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise,
                     Subquery, Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             _1 = (r"<<|>>|&|\|" ; operator)
             _2 = (
                 Expr@{
                     Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery,
                     Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Bitwise(Box<Expr<'a>>, Operator, Box<Expr<'a>>),
+        Bitwise(&'a Expr<'a>, Operator, &'a Expr<'a>),
         /// `expr PLUS|MINUS expr`.
         #[parse(
             _0 = (
                 Expr@{
                     Sum, Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery,
                     Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             _1 = (r"\+|-" ; operator)
             _2 = (
                 Expr@{
                     Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery,
                     Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Sum(Box<Expr<'a>>, Operator, Box<Expr<'a>>),
+        Sum(&'a Expr<'a>, Operator, &'a Expr<'a>),
         /// `expr STAR|SLASH|REM expr`.
         #[parse(
             _0 = (
                 Expr@{
                     Product, Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery,
                     Parens, Star, Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             _1 = (r"\*|/|%" ; operator)
             _2 = (
                 Expr@{
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Product(Box<Expr<'a>>, Operator, Box<Expr<'a>>),
+        Product(&'a Expr<'a>, Operator, &'a Expr<'a>),
         /// `expr CONCAT expr`, `expr PTR expr`.
         #[parse(
             _0 = (
                 Expr@{
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             _1 = (r"\|\||->>|->" ; operator)
             _2 = (
                 Expr@{
                     Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star, Distinct,
                     Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Concat(Box<Expr<'a>>, Operator, Box<Expr<'a>>),
+        Concat(&'a Expr<'a>, Operator, &'a Expr<'a>),
         /// `expr COLLATE ids`.
         #[parse(
             _0 = (
                 Expr@{
                     Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star, Distinct,
                     Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
             r"(?i-u)collate\b" _1 = (Name@{Word, Like, Window, Quoted, Text})
         )]
-        Collate(Box<Expr<'a>>, Name<'a>),
+        Collate(&'a Expr<'a>, Name<'a>),
         /// `NOT expr`.
         #[parse(
             r"(?i-u)not\b"
@@ -1369,10 +1217,10 @@ spaced! {
                     Equality, Like, Between, Inselect, Inlist, Intable, Isnull, Notnull, Compare, Bitwise, Sum, Product,
                     Concat, Collate, Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star,
                     Distinct, Call, Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Not(Box<Expr<'a>>),
+        Not(&'a Expr<'a>),
         /// `BITNOT expr`, `PLUS expr`, `MINUS expr`.
         #[parse(
             _0 = (UnaryOperator)
@@ -1380,10 +1228,10 @@ spaced! {
                 Expr@{
                     Not, Unary, Literal, Variable, Cast, Case, Exists, Raise, Subquery, Parens, Star, Distinct, Call,
                     Doubly, Qualified, Id
-                } ; Box::new
+                } ; arena
             )
         )]
-        Unary(UnaryOperator, Box<Expr<'a>>),
+        Unary(UnaryOperator, &'a Expr<'a>),
         /// `term`, before the names, as Lemon shifts `CTIME_KW` as the keyword where an expression starts.
         #[parse(_0 = (Literal))]
         Literal(Literal<'a>),
@@ -1404,66 +1252,67 @@ spaced! {
         Variable(&'a str),
         /// `CAST LP expr AS typetoken RP`; `CAST` commits, as Lemon shifts it as the keyword.
         #[parse(
-            r"(?i-u)cast\b" % "(" _0 = (Expr ; Box::new) r"(?i-u)as\b" _1 = (Type ; |found| found)? ")"
+            r"(?i-u)cast\b" % "(" _0 = (Expr ; arena) r"(?i-u)as\b" _1 = (Type ; |found, _| found)? ")"
         )]
-        Cast(Box<Expr<'a>>, Option<Type<'a>>),
+        Cast(&'a Expr<'a>, Option<Type<'a>>),
         /// `CASE case_operand case_exprlist case_else END`.
         #[parse(
-            r"(?i-u)case\b" _0 = (Expr ; |found| found.map(Box::new))?
+            r"(?i-u)case\b" _0 = (Expr ; |found, bump| found.map(|value| arena(value, bump)))?
             _1 = (
                 r"(?i-u)when\b" Expr r"(?i-u)then\b" Expr
-                ; Vec::new() ; |list, _, cond, _, value| Vec::push(list, (cond, value))
+                ; list ; |list, _, cond, _, value, _| list.push((cond, value))
             )+
-            _2 = (r"(?i-u)else\b" Expr ; |found| found.map(|(_, value)| Box::new(value)))? r"(?i-u)end\b"
+            _2 = (r"(?i-u)else\b" Expr ; |found, bump| found.map(|(_, value)| arena(value, bump)))? r"(?i-u)end\b"
         )]
-        Case(Option<Box<Expr<'a>>>, Vec<(Expr<'a>, Expr<'a>)>, Option<Box<Expr<'a>>>),
+        Case(Option<&'a Expr<'a>>, BVec<'a, (Expr<'a>, Expr<'a>)>, Option<&'a Expr<'a>>),
         /// `EXISTS LP select RP`.
-        #[parse(r"(?i-u)exists\b" "(" _0 = (Select ; Box::new) ")")]
-        Exists(Box<Select<'a>>),
+        #[parse(r"(?i-u)exists\b" "(" _0 = (Select ; arena) ")")]
+        Exists(&'a Select<'a>),
         /// `RAISE LP IGNORE RP`, `RAISE LP raisetype COMMA expr RP`; `RAISE` commits, as Lemon shifts it as the
         /// keyword.
         #[parse(
             r"(?i-u)raise\b" % "(" _0 = (ResolveType@{Rollback, Abort, Fail, Ignore})
-            _1 = ("," Expr ; |found| found.map(Box::new))? ")"
+            _1 = ("," Expr ; |found, bump| found.map(|value| arena(value, bump)))? ")"
         )]
-        Raise(ResolveType, Option<Box<Expr<'a>>>),
+        Raise(ResolveType, Option<&'a Expr<'a>>),
         /// `LP select RP`.
-        #[parse("(" _0 = (Select ; Box::new) ")")]
-        Subquery(Box<Select<'a>>),
+        #[parse("(" _0 = (Select ; arena) ")")]
+        Subquery(&'a Select<'a>),
         /// `LP expr RP`, `LP nexprlist COMMA expr RP`.
-        #[parse("(" _0 = (Expr ; Vec::new() ; Vec::push) "," + ")")]
-        Parens(Vec<Expr<'a>>),
+        #[parse("(" _0 = (Expr ; list ; push) "," + ")")]
+        Parens(BVec<'a, Expr<'a>>),
         /// `idj LP STAR RP [filter_over]`.
         #[parse(
-            _0 = (Name@{Word, Like, Window, Quoted, Join, Indexed}) "(" "*" ")" _1 = (FunctionTail ; |found| found)?
+            _0 = (Name@{Word, Like, Window, Quoted, Join, Indexed}) "(" "*" ")" _1 = (FunctionTail ; |found, _| found)?
         )]
         Star(Name<'a>, Option<FunctionTail<'a>>),
         /// `idj LP DISTINCT exprlist [ORDER BY sortlist] RP [filter_clause]`: never `over_clause`, as
         /// `sqlite3WindowAttach` rejects `DISTINCT` there.
         #[parse(
             _0 = (Name@{Word, Like, Window, Quoted, Join, Indexed}) "(" r"(?i-u)distinct\b"
-            _1 = (Expr ; Vec::new() ; Vec::push) "," *
+            _1 = (Expr ; list ; push) "," *
             _2 = (
-                r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; Vec::new() ; Vec::push) "," +
-                ; |found| found.map(|(_, _, list)| list)
+                r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; list ; push) "," +
+                ; |found, _| found.map(|(_, _, list)| list)
             )?
             ")"
             _3 = (
-                r"(?i-u)filter\b" "(" r"(?i-u)where\b" Expr ")" ; |found| found.map(|(_, _, value)| Box::new(value))
+                r"(?i-u)filter\b" "(" r"(?i-u)where\b" Expr ")"
+                ; |found, bump| found.map(|(_, _, value)| arena(value, bump))
             )?
         )]
-        Distinct(Name<'a>, Vec<Expr<'a>>, Option<Vec<SortedColumn<'a>>>, Option<Box<Expr<'a>>>),
+        Distinct(Name<'a>, BVec<'a, Expr<'a>>, Option<BVec<'a, SortedColumn<'a>>>, Option<&'a Expr<'a>>),
         /// `idj LP [ALL] exprlist [ORDER BY sortlist] RP [filter_over]`: whether `ALL`.
         #[parse(
             _0 = (Name@{Word, Like, Window, Quoted, Join, Indexed}) "(" _1 = (r"(?i-u)all\b" ; flag)?
-            _2 = (Expr ; Vec::new() ; Vec::push) "," *
+            _2 = (Expr ; list ; push) "," *
             _3 = (
-                r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; Vec::new() ; Vec::push) "," +
-                ; |found| found.map(|(_, _, list)| list)
+                r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; list ; push) "," +
+                ; |found, _| found.map(|(_, _, list)| list)
             )?
-            ")" _4 = (FunctionTail ; |found| found)?
+            ")" _4 = (FunctionTail ; |found, _| found)?
         )]
-        Call(Name<'a>, bool, Vec<Expr<'a>>, Option<Vec<SortedColumn<'a>>>, Option<FunctionTail<'a>>),
+        Call(Name<'a>, bool, BVec<'a, Expr<'a>>, Option<BVec<'a, SortedColumn<'a>>>, Option<FunctionTail<'a>>),
         /// `nm DOT nm DOT nm`.
         #[parse(_0 = (Name) "." _1 = (Name) "." _2 = (Name))]
         Doubly(Name<'a>, Name<'a>, Name<'a>),
@@ -1473,76 +1322,6 @@ spaced! {
         /// `idj`.
         #[parse(_0 = (Name@{Word, Like, Window, Quoted, Join, Indexed}))]
         Id(Name<'a>),
-    }
-
-    /// A binary operator; `Same` is `IS NOT DISTINCT FROM`, `Distinct` is `IS DISTINCT FROM`, `Arrows` is `->>`.
-    pub enum Operator {
-        #[parse(r"(?i-u)is\b" r"(?i-u)not\b" r"(?i-u)distinct\b" r"(?i-u)from\b")]
-        Same,
-        #[parse(r"(?i-u)is\b" r"(?i-u)distinct\b" r"(?i-u)from\b")]
-        Distinct,
-        #[parse(r"(?i-u)is\b" r"(?i-u)not\b")]
-        Isnot,
-        #[parse(r"(?i-u)is\b")]
-        Is,
-        #[parse(r"==?")]
-        Eq,
-        #[parse(r"!=|<>")]
-        Ne,
-        #[parse("<=")]
-        Le,
-        #[parse(">=")]
-        Ge,
-        #[parse("<")]
-        Lt,
-        #[parse(">")]
-        Gt,
-        #[parse("<<")]
-        Lshift,
-        #[parse(">>")]
-        Rshift,
-        #[parse("&")]
-        Bitand,
-        #[parse("|")]
-        Bitor,
-        #[parse("+")]
-        Plus,
-        #[parse("-")]
-        Minus,
-        #[parse("*")]
-        Star,
-        #[parse("/")]
-        Slash,
-        #[parse("%")]
-        Rem,
-        #[parse("||")]
-        Concat,
-        #[parse("->>")]
-        Arrows,
-        #[parse("->")]
-        Arrow,
-    }
-
-    /// `BITNOT`, `PLUS`, `MINUS` before an expression.
-    pub enum UnaryOperator {
-        #[parse("~")]
-        Invert,
-        #[parse("+")]
-        Positive,
-        #[parse("-")]
-        Negative,
-    }
-
-    /// `LIKE_KW|MATCH`: `LIKE`, `GLOB`, `REGEXP`, `MATCH`.
-    pub enum LikeOperator {
-        #[parse(r"(?i-u)like\b")]
-        Like,
-        #[parse(r"(?i-u)glob\b")]
-        Glob,
-        #[parse(r"(?i-u)regexp\b")]
-        Regexp,
-        #[parse(r"(?i-u)match\b")]
-        Match,
     }
 
     /// `term`.
@@ -1576,7 +1355,7 @@ spaced! {
 
     /// `with insert_cmd INTO xfullname idlist_opt …`.
     #[parse(
-        with = (With ; |found| found)?
+        with = (With ; |found, _| found)?
         mode = (
             r"(?x)
                 (?i-u:insert)(?-u:\b)
@@ -1591,7 +1370,7 @@ spaced! {
             ; resolve
         )
         r"(?i-u)into\b" name = (AliasedName)
-        cols = ("(" (Name ; Vec::new() ; Vec::push) "," + ")" ; |found| found)? body = (InsertBody)
+        cols = ("(" (Name ; list ; push) "," + ")" ; |found, _| found)? body = (InsertBody)
     )]
     pub struct Insert<'a> {
         /// `with`.
@@ -1601,7 +1380,7 @@ spaced! {
         /// `xfullname`.
         pub name: AliasedName<'a>,
         /// `idlist_opt`.
-        pub cols: Option<Vec<Name<'a>>>,
+        pub cols: Option<BVec<'a, Name<'a>>>,
         /// What is inserted.
         pub body: InsertBody<'a>,
     }
@@ -1615,63 +1394,63 @@ spaced! {
         #[parse(
             r"(?i-u)default\b" r"(?i-u)values\b"
             _0 = (
-                r"(?i-u)returning\b" (ResultColumn ; Vec::new() ; Vec::push) "," +
-                ; |found| found.map(|(_, list)| list)
+                r"(?i-u)returning\b" (ResultColumn ; list ; push) "," +
+                ; |found, _| found.map(|(_, list)| list)
             )?
         )]
-        Default(Option<Vec<ResultColumn<'a>>>),
+        Default(Option<BVec<'a, ResultColumn<'a>>>),
     }
 
     /// `upsert`: its `ON CONFLICT` clauses, a clause without a target last; then `RETURNING`.
     #[parse(
         (
-            r"(?i-u)on\b" r"(?i-u)conflict\b" "(" (SortedColumn ; Vec::new() ; Vec::push) "," + ")"
-            (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))? UpsertDo
-            ; Vec::new() ; |list, _, _, cols, cond, act| Vec::push(list, UpsertClause(Some((cols, cond)), act))
+            r"(?i-u)on\b" r"(?i-u)conflict\b" "(" (SortedColumn ; list ; push) "," + ")"
+            (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))? UpsertDo
+            ; list ; |list, _, _, cols, cond, act, _| list.push(UpsertClause(Some((cols, cond)), act))
         ) *
-        (r"(?i-u)on\b" r"(?i-u)conflict\b" UpsertDo ; |found| found.map(|(_, _, act)| UpsertClause(None, act)))?
-        (r"(?i-u)returning\b" (ResultColumn ; Vec::new() ; Vec::push) "," + ; |found| found.map(|(_, list)| list))?
-        |mut list: Vec<UpsertClause<'a>>, last, rets| {
+        (r"(?i-u)on\b" r"(?i-u)conflict\b" UpsertDo ; |found, _| found.map(|(_, _, act)| UpsertClause(None, act)))?
+        (r"(?i-u)returning\b" (ResultColumn ; list ; push) "," + ; |found, _| found.map(|(_, list)| list))?
+        |mut list: BVec<'a, UpsertClause<'a>>, last, rets, _| {
             list.extend(last);
             (list, rets)
         }
     )]
-    pub struct Upsert<'a>(pub Vec<UpsertClause<'a>>, pub Option<Vec<ResultColumn<'a>>>);
+    pub struct Upsert<'a>(pub BVec<'a, UpsertClause<'a>>, pub Option<BVec<'a, ResultColumn<'a>>>);
 
     /// One `ON CONFLICT` clause: the target's columns and `where_opt`, then what to do.
     #[parse(
         r"(?i-u)on\b" r"(?i-u)conflict\b"
         _0 = (
-            "(" (SortedColumn ; Vec::new() ; Vec::push) "," + ")"
-            (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))?
-            ; |found| found
+            "(" (SortedColumn ; list ; push) "," + ")"
+            (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))?
+            ; |found, _| found
         )?
         _1 = (UpsertDo)
     )]
-    pub struct UpsertClause<'a>(pub Option<(Vec<SortedColumn<'a>>, Option<Expr<'a>>)>, pub UpsertDo<'a>);
+    pub struct UpsertClause<'a>(pub Option<(BVec<'a, SortedColumn<'a>>, Option<Expr<'a>>)>, pub UpsertDo<'a>);
 
     /// `DO NOTHING`, `DO UPDATE SET setlist where_opt`.
     pub enum UpsertDo<'a> {
         #[parse(r"(?i-u)do\b" r"(?i-u)nothing\b")]
         Nothing,
         #[parse(
-            r"(?i-u)do\b" r"(?i-u)update\b" r"(?i-u)set\b" _0 = (Set ; Vec::new() ; Vec::push) "," +
-            _1 = (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))?
+            r"(?i-u)do\b" r"(?i-u)update\b" r"(?i-u)set\b" _0 = (Set ; list ; push) "," +
+            _1 = (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))?
         )]
-        Update(Vec<Set<'a>>, Option<Expr<'a>>),
+        Update(BVec<'a, Set<'a>>, Option<Expr<'a>>),
     }
 
     /// `with UPDATE orconf xfullname indexed_opt SET setlist from where_opt_ret`: `parse.y` rejects `ORDER BY` and
     /// `LIMIT` without `SQLITE_ENABLE_UPDATE_DELETE_LIMIT`.
     #[parse(
-        with = (With ; |found| found)? r"(?i-u)update\b"
-        mode = (r"(?i-u)or\b" ResolveType ; |found| found.map(|(_, value)| value))?
-        name = (AliasedName) hint = (Indexed ; |found| found)?
-        r"(?i-u)set\b" sets = (Set ; Vec::new() ; Vec::push) "," +
-        from = (r"(?i-u)from\b" FromClause ; |found| found.map(|(_, value)| value))?
-        cond = (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))?
+        with = (With ; |found, _| found)? r"(?i-u)update\b"
+        mode = (r"(?i-u)or\b" ResolveType ; |found, _| found.map(|(_, value)| value))?
+        name = (AliasedName) hint = (Indexed ; |found, _| found)?
+        r"(?i-u)set\b" sets = (Set ; list ; push) "," +
+        from = (r"(?i-u)from\b" FromClause ; |found, _| found.map(|(_, value)| value))?
+        cond = (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))?
         rets = (
-            r"(?i-u)returning\b" (ResultColumn ; Vec::new() ; Vec::push) "," + ; |found| found.map(|(_, list)| list)
+            r"(?i-u)returning\b" (ResultColumn ; list ; push) "," + ; |found, _| found.map(|(_, list)| list)
         )?
     )]
     pub struct Update<'a> {
@@ -1684,22 +1463,22 @@ spaced! {
         /// `indexed_opt`.
         pub hint: Option<Indexed<'a>>,
         /// `setlist`.
-        pub sets: Vec<Set<'a>>,
+        pub sets: BVec<'a, Set<'a>>,
         /// `from`.
         pub from: Option<FromClause<'a>>,
         /// `WHERE` of `where_opt_ret`.
         pub cond: Option<Expr<'a>>,
         /// `RETURNING` of `where_opt_ret`.
-        pub rets: Option<Vec<ResultColumn<'a>>>,
+        pub rets: Option<BVec<'a, ResultColumn<'a>>>,
     }
 
     /// `with DELETE FROM xfullname indexed_opt where_opt_ret`: `parse.y` rejects `ORDER BY` and `LIMIT` without
     /// `SQLITE_ENABLE_UPDATE_DELETE_LIMIT`.
     #[parse(
-        with = (With ; |found| found)? r"(?i-u)delete\b" r"(?i-u)from\b" name = (AliasedName)
-        hint = (Indexed ; |found| found)? cond = (r"(?i-u)where\b" Expr ; |found| found.map(|(_, value)| value))?
+        with = (With ; |found, _| found)? r"(?i-u)delete\b" r"(?i-u)from\b" name = (AliasedName)
+        hint = (Indexed ; |found, _| found)? cond = (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))?
         rets = (
-            r"(?i-u)returning\b" (ResultColumn ; Vec::new() ; Vec::push) "," + ; |found| found.map(|(_, list)| list)
+            r"(?i-u)returning\b" (ResultColumn ; list ; push) "," + ; |found, _| found.map(|(_, list)| list)
         )?
     )]
     pub struct Delete<'a> {
@@ -1712,7 +1491,7 @@ spaced! {
         /// `WHERE` of `where_opt_ret`.
         pub cond: Option<Expr<'a>>,
         /// `RETURNING` of `where_opt_ret`.
-        pub rets: Option<Vec<ResultColumn<'a>>>,
+        pub rets: Option<BVec<'a, ResultColumn<'a>>>,
     }
 
     /// A `setlist` item.
@@ -1721,18 +1500,18 @@ spaced! {
         #[parse(_0 = (Name) r"==?" _1 = (Expr))]
         One(Name<'a>, Expr<'a>),
         /// `LP idlist RP EQ expr`.
-        #[parse("(" _0 = (Name ; Vec::new() ; Vec::push) "," + ")" r"==?" _1 = (Expr))]
-        Many(Vec<Name<'a>>, Expr<'a>),
+        #[parse("(" _0 = (Name ; list ; push) "," + ")" r"==?" _1 = (Expr))]
+        Many(BVec<'a, Name<'a>>, Expr<'a>),
     }
 
     /// `xfullname`: the name, the alias after `AS`.
-    #[parse(_0 = (QualifiedName) _1 = (r"(?i-u)as\b" Name ; |found| found.map(|(_, value)| value))?)]
+    #[parse(_0 = (QualifiedName) _1 = (r"(?i-u)as\b" Name ; |found, _| found.map(|(_, value)| value))?)]
     pub struct AliasedName<'a>(pub QualifiedName<'a>, pub Option<Name<'a>>);
 
     /// `fullname`, `nm dbnm`: the schema, the name.
     #[parse(
-        Name ("." Name ; |found| found)?
-        |first, rest| match rest {
+        Name ("." Name ; |found, _| found)?
+        |first, rest, _| match rest {
             Some(name) => (Some(first), name),
             None => (None, first),
         }
@@ -1749,9 +1528,9 @@ spaced! {
         RenameTable(Name<'a>),
         /// `ADD [CONSTRAINT nm] CHECK LP expr RP onconf`.
         #[parse(
-            r"(?i-u)add\b" _0 = (r"(?i-u)constraint\b" Name ; |found| found.map(|(_, value)| value))?
+            r"(?i-u)add\b" _0 = (r"(?i-u)constraint\b" Name ; |found, _| found.map(|(_, value)| value))?
             r"(?i-u)check\b" "(" _1 = (Expr) ")"
-            _2 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            _2 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
         )]
         AddCheck(Option<Name<'a>>, Expr<'a>, Option<ResolveType>),
         /// `ADD kwcolumn_opt nm typetoken carglist`.
@@ -1771,7 +1550,7 @@ spaced! {
         /// `ALTER kwcolumn_opt nm SET NOT NULL onconf`.
         #[parse(
             r"(?i-u)alter\b" (r"(?i-u)column\b" ; flag)? _0 = (Name) r"(?i-u)set\b" r"(?i-u)not\b" r"(?i-u)null\b"
-            _1 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found| found.map(|(_, _, value)| value))?
+            _1 = (r"(?i-u)on\b" r"(?i-u)conflict\b" ResolveType ; |found, _| found.map(|(_, _, value)| value))?
         )]
         SetNotnull(Name<'a>, Option<ResolveType>),
     }
@@ -1800,8 +1579,8 @@ spaced! {
     }
 
     /// `vtabarg`: its tokens, maybe none.
-    #[parse(_0 = (ModuleToken@{Plain, Nested} ; Vec::new() ; Vec::push) *)]
-    pub struct ModuleArgument<'a>(pub Vec<ModuleToken<'a>>);
+    #[parse(_0 = (ModuleToken@{Plain, Nested} ; list ; push) *)]
+    pub struct ModuleArgument<'a>(pub BVec<'a, ModuleToken<'a>>);
 
     /// A `vtabargtoken`, or an item of `anylist`.
     pub enum ModuleToken<'a> {
@@ -1828,8 +1607,8 @@ spaced! {
         #[parse(",")]
         Comma,
         /// `lp anylist RP`, nested to any depth.
-        #[parse("(" _0 = (ModuleToken ; Vec::new() ; Vec::push) * ")")]
-        Nested(Vec<ModuleToken<'a>>),
+        #[parse("(" _0 = (ModuleToken ; list ; push) * ")")]
+        Nested(BVec<'a, ModuleToken<'a>>),
     }
 
     /// A name, by its token. `nm` is every variant; `ids` is `Word`, `Like`, `Window`, `Quoted`, `Text`; `idj` is
@@ -1943,6 +1722,261 @@ spaced! {
     }
 }
 
+spaced! {
+    #[peggen(
+        space = r"(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*",
+        trim = false,
+    )]
+    /// `transtype`.
+    pub enum TransactionType {
+        #[parse(r"(?i-u)deferred\b")]
+        Deferred,
+        #[parse(r"(?i-u)immediate\b")]
+        Immediate,
+        #[parse(r"(?i-u)exclusive\b")]
+        Exclusive,
+    }
+
+    /// What `DROP` drops.
+    pub enum Object {
+        #[parse(r"(?i-u)table\b")]
+        Table,
+        #[parse(r"(?i-u)view\b")]
+        View,
+        #[parse(r"(?i-u)index\b")]
+        Index,
+        #[parse(r"(?i-u)trigger\b")]
+        Trigger,
+    }
+
+    /// `trigger_time`.
+    pub enum TriggerTime {
+        #[parse(r"(?i-u)before\b")]
+        Before,
+        #[parse(r"(?i-u)after\b")]
+        After,
+        #[parse(r"(?i-u)instead\b" r"(?i-u)of\b")]
+        Instead,
+    }
+
+    /// `table_option`: the two unquoted words `parse.y` accepts.
+    pub enum TableOption {
+        /// `WITHOUT ROWID`.
+        #[parse(r"(?i-u)without\b" r"(?i-u)rowid\b")]
+        Rowid,
+        /// `STRICT`.
+        #[parse(r"(?i-u)strict\b")]
+        Strict,
+    }
+
+    /// `refact`: `SET NULL`, `SET DEFAULT`, `CASCADE`, `RESTRICT`, `NO ACTION`.
+    pub enum RefAct {
+        #[parse(r"(?i-u)set\b" r"(?i-u)null\b")]
+        Null,
+        #[parse(r"(?i-u)set\b" r"(?i-u)default\b")]
+        Default,
+        #[parse(r"(?i-u)cascade\b")]
+        Cascade,
+        #[parse(r"(?i-u)restrict\b")]
+        Restrict,
+        #[parse(r"(?i-u)no\b" r"(?i-u)action\b")]
+        Nothing,
+    }
+
+    /// `defer_subclause`: false after `NOT`, then `init_deferred_pred_opt`.
+    #[parse(
+        _0 = (r"(?i-u)not\b" ; |found: Option<&str>| found.is_none())? r"(?i-u)deferrable\b"
+        _1 = (InitDeferred ; |found| found)?
+    )]
+    pub struct DeferSubclause(pub bool, pub Option<InitDeferred>);
+
+    /// `INITIALLY DEFERRED`, `INITIALLY IMMEDIATE`.
+    pub enum InitDeferred {
+        #[parse(r"(?i-u)initially\b" r"(?i-u)deferred\b")]
+        Deferred,
+        #[parse(r"(?i-u)initially\b" r"(?i-u)immediate\b")]
+        Immediate,
+    }
+
+    /// `resolvetype` and `raisetype`.
+    pub enum ResolveType {
+        #[parse(r"(?i-u)rollback\b")]
+        Rollback,
+        #[parse(r"(?i-u)abort\b")]
+        Abort,
+        #[parse(r"(?i-u)fail\b")]
+        Fail,
+        #[parse(r"(?i-u)ignore\b")]
+        Ignore,
+        #[parse(r"(?i-u)replace\b")]
+        Replace,
+    }
+
+    /// `sortorder`.
+    pub enum SortOrder {
+        #[parse(r"(?i-u)asc\b")]
+        Asc,
+        #[parse(r"(?i-u)desc\b")]
+        Desc,
+    }
+
+    /// `nulls`.
+    pub enum NullsOrder {
+        #[parse(r"(?i-u)nulls\b" r"(?i-u)first\b")]
+        First,
+        #[parse(r"(?i-u)nulls\b" r"(?i-u)last\b")]
+        Last,
+    }
+
+    /// `multiselect_op`: `UNION ALL`, `UNION`, `EXCEPT`, `INTERSECT`.
+    pub enum CompoundOperator {
+        #[parse(r"(?i-u)union\b" r"(?i-u)all\b")]
+        All,
+        #[parse(r"(?i-u)union\b")]
+        Union,
+        #[parse(r"(?i-u)except\b")]
+        Except,
+        #[parse(r"(?i-u)intersect\b")]
+        Intersect,
+    }
+
+    /// `wqas`: `AS MATERIALIZED`, `AS NOT MATERIALIZED`, `AS`.
+    pub enum Materialized {
+        #[parse(r"(?i-u)as\b" r"(?i-u)materialized\b")]
+        Always,
+        #[parse(r"(?i-u)as\b" r"(?i-u)not\b" r"(?i-u)materialized\b")]
+        Never,
+        #[parse(r"(?i-u)as\b")]
+        Default,
+    }
+
+    /// `distinct`.
+    pub enum Distinctness {
+        #[parse(r"(?i-u)distinct\b")]
+        Distinct,
+        #[parse(r"(?i-u)all\b")]
+        All,
+    }
+
+    /// `joinop`, as `sqlite3JoinType` reads its words.
+    pub enum JoinOperator {
+        /// `COMMA`.
+        #[parse(",")]
+        Comma,
+        /// `JOIN` after up to three unquoted `NATURAL`, `LEFT`, `RIGHT`, `FULL`, `OUTER`, `INNER`, `CROSS`, in any
+        /// order, `OUTER` only with `LEFT`, `RIGHT` or `FULL` and never with `INNER` or `CROSS`: whether `NATURAL`,
+        /// the kind. `sqlident.py join` prints its regex.
+        #[parse(
+            r"(?x)
+    (?:(?:(?i-u:natural|inner|cross)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:
+    [^*]|\*+[^*/])*\**\z)*){0,3}|(?i-u:left|right|full)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*
+    +[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?:(?i-u:natural|outer|left|right|full)(?-u:\b)(?:[\t\n\x0C\r\x20]|--
+    [^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*){0,2}|(?i-u:natural|outer)(?-u:\b)(?:
+    [\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?i-u:left|right|full
+    )(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?:(?i-u:
+    natural|outer|left|right|full)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:
+    [^*]|\*+[^*/])*\**\z)*)?|(?i-u:natural|outer)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/]
+    )*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?i-u:natural|outer)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:
+    [^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*(?i-u:left|right|full)(?-u:\b)(?:[\t\n\x0C\r\x20]|--[^\n]*(?:
+    \n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*)(?i-u:join)(?-u:\b)
+            " |text| joinkind(text)
+        )]
+        Join(bool, JoinKind),
+    }
+
+    /// `range_or_rows`.
+    pub enum FrameMode {
+        #[parse(r"(?i-u)range\b")]
+        Range,
+        #[parse(r"(?i-u)rows\b")]
+        Rows,
+        #[parse(r"(?i-u)groups\b")]
+        Groups,
+    }
+
+    /// `frame_exclude`: `NO OTHERS`, `CURRENT ROW`, `GROUP`, `TIES`.
+    pub enum FrameExclude {
+        #[parse(r"(?i-u)no\b" r"(?i-u)others\b")]
+        Others,
+        #[parse(r"(?i-u)current\b" r"(?i-u)row\b")]
+        Current,
+        #[parse(r"(?i-u)group\b")]
+        Group,
+        #[parse(r"(?i-u)ties\b")]
+        Ties,
+    }
+
+    /// A binary operator; `Same` is `IS NOT DISTINCT FROM`, `Distinct` is `IS DISTINCT FROM`, `Arrows` is `->>`.
+    pub enum Operator {
+        #[parse(r"(?i-u)is\b" r"(?i-u)not\b" r"(?i-u)distinct\b" r"(?i-u)from\b")]
+        Same,
+        #[parse(r"(?i-u)is\b" r"(?i-u)distinct\b" r"(?i-u)from\b")]
+        Distinct,
+        #[parse(r"(?i-u)is\b" r"(?i-u)not\b")]
+        Isnot,
+        #[parse(r"(?i-u)is\b")]
+        Is,
+        #[parse(r"==?")]
+        Eq,
+        #[parse(r"!=|<>")]
+        Ne,
+        #[parse("<=")]
+        Le,
+        #[parse(">=")]
+        Ge,
+        #[parse("<")]
+        Lt,
+        #[parse(">")]
+        Gt,
+        #[parse("<<")]
+        Lshift,
+        #[parse(">>")]
+        Rshift,
+        #[parse("&")]
+        Bitand,
+        #[parse("|")]
+        Bitor,
+        #[parse("+")]
+        Plus,
+        #[parse("-")]
+        Minus,
+        #[parse("*")]
+        Star,
+        #[parse("/")]
+        Slash,
+        #[parse("%")]
+        Rem,
+        #[parse("||")]
+        Concat,
+        #[parse("->>")]
+        Arrows,
+        #[parse("->")]
+        Arrow,
+    }
+
+    /// `BITNOT`, `PLUS`, `MINUS` before an expression.
+    pub enum UnaryOperator {
+        #[parse("~")]
+        Invert,
+        #[parse("+")]
+        Positive,
+        #[parse("-")]
+        Negative,
+    }
+
+    /// `LIKE_KW|MATCH`: `LIKE`, `GLOB`, `REGEXP`, `MATCH`.
+    pub enum LikeOperator {
+        #[parse(r"(?i-u)like\b")]
+        Like,
+        #[parse(r"(?i-u)glob\b")]
+        Glob,
+        #[parse(r"(?i-u)regexp\b")]
+        Regexp,
+        #[parse(r"(?i-u)match\b")]
+        Match,
+    }
+}
+
 #[cfg(test)]
 mod correct {
     use super::*;
@@ -1953,10 +1987,11 @@ mod correct {
     fn precedence() {
         let mut seed = 0x9E37_79B9_7F4A_7C15;
         for _ in 0..2000 {
-            let expr = tree(&mut seed, 4);
+            let bump = Bump::new();
+            let expr = tree(&mut seed, 4, &bump);
             let mut text = String::new();
-            let want = print(&expr, 0, true, false, &mut text);
-            let found = peggen::parse::<Expr, ()>(text.trim(), &mut ()).map(|(tree, _)| tree);
+            let want = print(&expr, 0, true, false, &mut text, &bump);
+            let found = peggen::parse::<Expr, &Bump>(text.trim(), &mut &bump).map(|(tree, _)| tree);
             assert_eq!(found.ok(), Some(want), "{text}");
         }
     }
@@ -1966,7 +2001,10 @@ mod correct {
     /// `SELECT * FROM a LEFT INNER JOIN b`, `SELECT * FROM t ON 1`, `SELECT ?0`, `CREATE TABLE t(a) WITHOUT x`.
     #[test]
     fn statements() {
-        let count = |text: &str| peggen::parse::<Script, ()>(text, &mut ()).map(|(script, _)| script.0.len()).ok();
+        let count = |text: &str| {
+            let bump = Bump::new();
+            peggen::parse::<Script, &Bump>(text, &mut &bump).map(|(script, _)| script.0.len()).ok()
+        };
         let good = [
             "BEGIN", "BEGIN IMMEDIATE TRANSACTION t", "COMMIT", "END TRANSACTION", "ROLLBACK",
             "ROLLBACK TO SAVEPOINT s", "SAVEPOINT s", "RELEASE s", "RELEASE SAVEPOINT s",
@@ -2027,10 +2065,11 @@ mod correct {
         *seed
     }
 
-    /// A pseudo-random expression at most `depth` deep, over the operator, prefix, postfix and atom variants.
-    fn tree(seed: &mut u64, depth: u32) -> Expr<'static> {
+    /// A pseudo-random expression at most `depth` deep, over the operator, prefix, postfix and atom variants, in
+    /// `bump`.
+    fn tree<'b>(seed: &mut u64, depth: u32, bump: &'b Bump) -> Expr<'b> {
         let pick = |seed: &mut u64, count: usize| (random(seed) % count as u64) as usize;
-        let kid = |seed: &mut u64| Box::new(tree(seed, depth - 1));
+        let kid = |seed: &mut u64| -> &'b Expr<'b> { bump.alloc(tree(seed, depth - 1, bump)) };
         if depth == 0 || pick(seed, 6) == 0 {
             return match pick(seed, 2) {
                 0 => Expr::Id(Name::Word(["a", "b", "c"][pick(seed, 3)])),
@@ -2052,7 +2091,11 @@ mod correct {
                 Expr::Like(left, flip, kind, right, (pick(seed, 2) == 0).then(|| kid(seed)))
             }
             4 => Expr::Between(kid(seed), pick(seed, 2) == 0, kid(seed), kid(seed)),
-            5 => Expr::Inlist(kid(seed), pick(seed, 2) == 0, (0..pick(seed, 3)).map(|_| *kid(seed)).collect()),
+            5 => {
+                let (left, flip) = (kid(seed), pick(seed, 2) == 0);
+                let items = (0..pick(seed, 3)).map(|_| tree(seed, depth - 1, bump));
+                Expr::Inlist(left, flip, BVec::from_iter_in(items, bump))
+            }
             6 => Expr::Isnull(kid(seed)),
             7 => Expr::Notnull(kid(seed)),
             8 => Expr::Collate(kid(seed), Name::Word("x")),
@@ -2075,23 +2118,23 @@ mod correct {
 
     /// Appends `expr` to `out` as an operand that binds at least as tight as `floor`, where a `NOT` may start
     /// without parentheses when `open`, and an operator `NOT` would take in follows when `follow`; in parentheses
-    /// otherwise. Returns the tree `out` reads as.
-    /// SADDLER: SHAME(TALLFUNC)
-    fn print(expr: &Expr<'static>, floor: u8, open: bool, follow: bool, out: &mut String) -> Expr<'static> {
+    /// otherwise. Returns the tree `out` reads as, in `bump`.
+    /// SADDLER: SHAME(MANYARG), SHAME(TALLFUNC)
+    fn print<'b>(expr: &Expr<'b>, floor: u8, open: bool, follow: bool, out: &mut String, bump: &'b Bump) -> Expr<'b> {
         let not = matches!(expr, Expr::Not(_));
         if (level(expr) < floor && !(not && open)) || (not && follow) {
             out.push_str("( ");
-            let inner = print(expr, 0, true, false, out);
+            let inner = print(expr, 0, true, false, out, bump);
             out.push_str(" )");
-            return Expr::Parens(vec![inner]);
+            return Expr::Parens(BVec::from_iter_in([inner], bump));
         }
         let word = |text: &str, out: &mut String| {
             out.push(' ');
             out.push_str(text);
             out.push(' ');
         };
-        let side = |expr: &Expr<'static>, floor, open, follow, out: &mut String| {
-            Box::new(print(expr, floor, open, follow, out))
+        let side = |expr: &Expr<'b>, floor, open, follow, out: &mut String| -> &'b Expr<'b> {
+            bump.alloc(print(expr, floor, open, follow, out, bump))
         };
         match expr {
             Expr::Or(left, right) | Expr::And(left, right) => {
@@ -2126,10 +2169,10 @@ mod correct {
             Expr::Inlist(left, flip, list) => {
                 let left = side(left, 4, false, true, out);
                 word(if *flip { "NOT IN (" } else { "IN (" }, out);
-                let mut items = Vec::new();
+                let mut items = BVec::new_in(bump);
                 for (at, item) in list.iter().enumerate() {
                     word(if at > 0 { "," } else { "" }, out);
-                    items.push(print(item, 0, true, false, out));
+                    items.push(print(item, 0, true, false, out, bump));
                 }
                 word(")", out);
                 Expr::Inlist(left, *flip, items)

@@ -4,7 +4,6 @@ We implement parsing in two stages:
 - **Match** Parse text into Polish prefix notation
     - Nothing smarter than DFS
     - Sometimes we prune
-    - Sometimes we reuse earlier matches: [prefix reuse](PREFIXREUSE.md), [hot cache](HOTCACHE.md)
 - **Assemble** Parse prefix notation into AST
 
 ## Match Stage
@@ -16,22 +15,22 @@ It manages that semantics of the language a **variant** can use.
 - Literal `m.literal(&str)`
 - Space `m.skip(&regex)`
 - Repetition `m.repeat(min, max, |m| { sep }, |m| { item })`
-- Choice `m.choice::<Type>()`
-    - With limited variants `m.variants::<Type>(LIST, KINDS, TGIX)`, `LIST` being `const { &[vix::<Type>("V1"), vix::<Type>("V2")] }`, `KINDS` being `const { &branches::<Type, 2>(LIST) }`, `TGIX` being `const { Type::BARE.with(LIST).tgix() }`
+- Call `m.group::<Type, 0>()`, `0` meaning every `#[parse]` variant
+    - With limited variants `m.group::<Type, { mask::<Type>(&["V1", "V2"]) }>()`
     - Handles [left recursion](LEFTREC.md)
 - Message `m.message(span, kind, text)`
     - kind `Error` or `Fatal`
 
 `Match` is the a set of rules collected on a type. It calls `Matcher` with the atomics in order.
-- `<Type as Match>::variant(m, vix, first)` will apply one variant with `vix` (`v` for variant, `ix` means index), through `<Type as MatchVariant<VIX>>::variant(m, first)`, one function per variant
+- `<Type as Match>::variant(m, vix)` will apply one variant with `vix` (`v` for variant, `ix` means index), through `<Type as MatchVariant<VIX>>::variant(m)`, one function per variant
 - `variant` calls `Matcher` methods internally to parse content.
-- `Match` requires `LeftRecursion`: `BARE` is the `GroupStart` of a bare call, and `BRANCHES` are its branches for the [skip rule](LEFTREC.md#optimization).
+- `Match::ERROR` holds the `#[error]` variants, bit `n` for `VIx(n)`: a bare call runs the others, and a failed `#[parse]` variant's rescue runs the `ERROR` bits right after it.
 - We put [error handling](ERROR.md) in a separate chapter.
 
 Code generation: one `Matcher` call per element
 - `"abc"` -> `m.literal("abc")`, `r"abc"` -> `m.regex(&regex)`, space between elements -> `m.skip(&space)` unless `_`
-- around a call, `call` skips `Type::head()` before and `Type::tail()` after, once for all its variants
-- `Type` -> `m.choice::<Type>()`, `Type@{V1}` -> `m.variants::<Type>(LIST, KINDS, TGIX)` with `LIST` being `const { &[vix::<Type>("V1")] }`, `KINDS` and `TGIX` as above
+- around a call of `Type`, the caller skips `Type::SPACE` before under `TRIMHEAD`, and after a match under `TRIMTAIL`
+- `Type` -> `m.group::<Type, 0>()`, `Type@{V1}` -> `m.group::<Type, { mask::<Type>(&["V1"]) }>()`
 - `(exp)?` -> `m.repeat(0, 1, ...)`, `(exp) sep *` -> `m.repeat(0, usize::MAX, ...)`
 
 ## Assemble Stage

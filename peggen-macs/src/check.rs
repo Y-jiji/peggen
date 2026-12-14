@@ -5,8 +5,8 @@ use syn::Ident;
 /// Turns a bare name that names a field into `Elem::Field`, numbers the regexes, and rejects with a spanned error:
 /// a regex that `automaton::compile` rejects; an `@{…}` name that is not a `#[parse]` variant of this enum in a
 /// `#[parse]` rule, or not a `#[parse]` or `#[error]` variant in an `#[error]` rule; a field bound twice or never;
-/// `var =` next to an end-of-rule closure; `_` at a rule's start or end, where `trim` decides. Left recursion is
-/// handled at runtime.
+/// `var =` next to an end-of-rule closure; `_` at a rule's start or end, where `trim` decides; more than 128
+/// variants.
 pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.type_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
@@ -14,24 +14,22 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.const_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
     }
+    if grammar.cases.len() > 128 {
+        return Err(syn::Error::new(grammar.title.span(), "a peggen enum takes at most 128 variants"));
+    }
     if let Some(space) = &grammar.setup.space {
         crate::automaton::compile(space)?;
     }
     let mut count = 0;
     for case in 0..grammar.cases.len() {
-        let mut items = match &mut grammar.cases[case].attrs {
-            Attr::Parse(body) | Attr::Error(_, body) => {
-                std::mem::replace(&mut body.items, Seq { front: Vec::new(), after: None })
-            }
-            Attr::Empty => continue,
-        };
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &mut grammar.cases[case].attrs;
+        let mut items = std::mem::replace(&mut body.items, Seq { front: Vec::new(), after: None });
         let done = resolve(grammar, case, &mut items, true, &mut count);
-        if let Attr::Parse(body) | Attr::Error(_, body) = &mut grammar.cases[case].attrs {
-            body.items = items;
-        }
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &mut grammar.cases[case].attrs;
+        body.items = items;
         done?;
         let entry = &grammar.cases[case];
-        let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs else { continue };
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs;
         let mut elems = body.items.front.iter().chain(body.items.after.iter().flatten());
         if matches!(elems.next(), Some(Elem::Glued)) || matches!(elems.last(), Some(Elem::Glued)) {
             return Err(syn::Error::new(entry.title.span(), "`_` at a rule's edge: use `#[peggen(trim = …)]`"));
@@ -106,7 +104,6 @@ fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut
                             && match entry.attrs {
                                 Attr::Parse(_) => true,
                                 Attr::Error(..) => error,
-                                Attr::Empty => false,
                             }
                     });
                     if !known {

@@ -1,4 +1,4 @@
-use peggen::{peggen, Message};
+use peggen::{peggen, ErrorMsg};
 
 /// The README calculator: `+` and `-` bind looser than `*` and `/`; all four associate to the left.
 #[peggen(space = r"\s*", trim = true)]
@@ -34,7 +34,7 @@ pub enum CalcEx {
 
 /// Parses an arithmetic expression. On any failure, returns every message: each unclosed parenthesis
 /// that was skipped, and the one that stopped parsing, if any.
-pub fn parse(input: &str) -> Result<CalcEx, Vec<Message<'_>>> {
+pub fn parse(input: &str) -> Result<CalcEx, Vec<ErrorMsg<'_>>> {
     match peggen::parse::<CalcEx, ()>(input, &mut ()) {
         Ok((tree, messages)) if messages.is_empty() => Ok(tree),
         Ok((_, messages)) | Err(messages) => Err(messages),

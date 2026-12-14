@@ -40,8 +40,6 @@ Speeds are from [Benchmarks](docs/BENCH.md).
 [Architecture](docs/ARCHITECTURE.md)
 - [Error Handling](docs/ERROR.md)
 - [Left Recursion](docs/LEFTREC.md)
-- [Prefix Reuse](docs/PREFIXREUSE.md)
-- [Hot Cache](docs/HOTCACHE.md)
 - [Benchmarks](docs/BENCH.md)
 
 ## Examples

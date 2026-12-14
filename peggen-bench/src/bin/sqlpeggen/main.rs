@@ -2,6 +2,7 @@
 #[allow(dead_code)]
 mod grammar;
 
+use bumpalo::Bump;
 use clap::{Parser, ValueEnum};
 use grammar::Script;
 use std::path::{Path, PathBuf};
@@ -41,9 +42,10 @@ enum Load {
     Mutant,
 }
 
-/// Whether peggen reads `text` as a `Script`.
+/// Whether peggen reads `text` as a `Script`, its tree in one `Bump`.
 fn accepts(text: &str) -> bool {
-    peggen::parse::<Script, ()>(text, &mut ()).is_ok()
+    let bump = Bump::new();
+    peggen::parse::<Script, &Bump>(text, &mut &bump).is_ok()
 }
 
 /// `peggen-bench/data/sqllogictest`, which `fetch.sh` fills.

@@ -1,4 +1,4 @@
-use peggen::{peggen, Message};
+use peggen::{peggen, ErrorMsg};
 
 /// A JSON text (RFC 8259): one value, with whitespace skipped around it and between its parts.
 #[peggen(space = r"[ \t\n\r]*", trim = true)]
@@ -33,7 +33,7 @@ struct Text(String);
 
 /// Parses a JSON text. On any failure, returns every message: the bad arrays and objects that were skipped,
 /// and the one that stopped parsing, if any.
-pub fn parse(input: &str) -> Result<Json, Vec<Message<'_>>> {
+pub fn parse(input: &str) -> Result<Json, Vec<ErrorMsg<'_>>> {
     match peggen::parse::<Json, ()>(input, &mut ()) {
         Ok((json, messages)) if messages.is_empty() => Ok(json),
         Ok((_, messages)) | Err(messages) => Err(messages),

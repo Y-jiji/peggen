@@ -32,8 +32,6 @@ pub struct Case {
 
 /// A variant's peggen attribute.
 pub enum Attr {
-    /// Neither attribute: never matched.
-    Empty,
     /// `#[parse(…)]`.
     Parse(Body),
     /// `#[error("message" : …)]`.
@@ -104,6 +102,7 @@ pub struct Fold {
 
 /// Reads the `#[peggen]` arguments and the enum or struct, and removes `#[parse]` / `#[error]` from it.
 /// A struct takes exactly one `#[parse(…)]`, which becomes its one case, named after the struct.
+/// Each enum variant takes exactly one `#[parse]` or `#[error]`.
 pub fn grammar(attr: proc_macro2::TokenStream, item: &mut Item) -> syn::Result<Grammar> {
     let ours = |attrs: &mut Vec<Attribute>| -> Vec<Attribute> {
         let (ours, rest): (Vec<_>, Vec<_>) = attrs.drain(..)
@@ -127,12 +126,12 @@ pub fn grammar(attr: proc_macro2::TokenStream, item: &mut Item) -> syn::Result<G
     let setup: Setup = syn::parse2(attr)?;
     let mut cases = Vec::new();
     for (name, shape, ours) in found {
-        let mut attrs = Attr::Empty;
+        let mut attrs = None;
         for attr in ours {
-            if !matches!(attrs, Attr::Empty) {
+            if attrs.is_some() {
                 return Err(syn::Error::new_spanned(attr, "a variant takes one `#[parse]` or `#[error]`"));
             }
-            attrs = if attr.path().is_ident("parse") {
+            attrs = Some(if attr.path().is_ident("parse") {
                 Attr::Parse(attr.parse_args()?)
             } else {
                 attr.parse_args_with(|input: ParseStream| {
@@ -140,11 +139,14 @@ pub fn grammar(attr: proc_macro2::TokenStream, item: &mut Item) -> syn::Result<G
                     input.parse::<Token![:]>()?;
                     Ok(Attr::Error(message, input.parse()?))
                 })?
-            };
+            });
         }
-        if alone && !matches!(attrs, Attr::Parse(_)) {
+        if alone && !matches!(attrs, Some(Attr::Parse(_))) {
             return Err(syn::Error::new(name.span(), "a peggen struct takes exactly one `#[parse(…)]`"));
         }
+        let Some(attrs) = attrs else {
+            return Err(syn::Error::new(name.span(), "a peggen enum variant takes one `#[parse]` or `#[error]`"));
+        };
         cases.push(Case { title: name, shape, attrs });
     }
     Ok(Grammar { title, param, setup, cases, alone })

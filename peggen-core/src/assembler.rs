@@ -1,5 +1,14 @@
 use crate::chain::Chain;
-use crate::{Tag, VIx};
+use crate::ix::{Tag, VIx};
+
+/// Phase 2 of a peggen type.
+/// With `extra = T`, `#[peggen]` implements `Assemble<'a, T>`; without it, `Assemble<'a, Ex>` for every `Ex`.
+pub trait Assemble<'a, Ex>: Sized {
+    /// Takes the next `Variant` tag, then reads the tags of the variant with its `VIx`, runs the closures in input
+    /// order, and returns the variant. With `extra` declared, every closure gets `&mut *extra` as its last argument.
+    /// Caller obligation: the next tag was pushed for one of this type's variants.
+    fn assemble(assembler: &mut Assembler<'a>, extra: &mut Ex) -> Self;
+}
 
 /// Phase 2 state, finalized from a `Matcher` by `Matcher::end`: hands out the chain's tags in reading order.
 pub struct Assembler<'a> {

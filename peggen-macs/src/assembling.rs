@@ -8,7 +8,7 @@ use syn::{Expr, Fields, Ident, Lifetime};
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let (ig, tg, input, extra) = header(grammar);
     let title = &grammar.title;
-    let arms = (0..grammar.cases.len()).filter(|&case| !matches!(grammar.cases[case].attrs, Attr::Empty)).map(|case| {
+    let arms = (0..grammar.cases.len()).map(|case| {
         let body = arm(grammar, case);
         let case = Literal::u16_unsuffixed(case as u16);
         quote! { #case => #body, }
@@ -53,13 +53,10 @@ fn header(grammar: &Grammar) -> (TokenStream, TokenStream, Lifetime, TokenStream
 }
 
 /// One case's arm of `assemble`: reads its parts in order, then builds the variant, or the struct when `alone`, from
-/// bindings or the closure. Empty for a case without `#[parse]` or `#[error]`.
+/// bindings or the closure.
 fn arm(grammar: &Grammar, case: usize) -> TokenStream {
     let entry = &grammar.cases[case];
-    let body = match &entry.attrs {
-        Attr::Parse(body) | Attr::Error(_, body) => body,
-        Attr::Empty => return TokenStream::new(),
-    };
+    let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs;
     let mut names = Vec::new();
     let reads: TokenStream = body.items.front.iter().chain(body.items.after.iter().flatten())
         .map(|elem| element(grammar, elem, false, &mut names))

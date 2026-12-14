@@ -14,7 +14,7 @@ fn arena<'b, Ty>(value: Ty, bump: &mut &'b Bump) -> &'b Ty {
 #[cfg(test)]
 mod fixture {
     use alloc::{string::String, vec::Vec};
-    use peggen::Message;
+    use peggen::ErrorMsg;
     use rand::Rng;
 
     /// Removes one random char of `text` a third of the time, so that some valid texts become invalid.
@@ -27,7 +27,7 @@ mod fixture {
     }
 
     /// Each message as its line and column in `input`, and its text.
-    pub fn located(input: &str, messages: Vec<Message>) -> Vec<((usize, usize), &'static str)> {
+    pub fn located(input: &str, messages: Vec<ErrorMsg>) -> Vec<((usize, usize), &'static str)> {
         messages.iter().map(|message| (message.locate(input), message.text)).collect()
     }
 }

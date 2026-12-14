@@ -16,6 +16,7 @@ simd-json       = "0.19"
 clap            = { version = "4", features = ["derive"] }
 sqlparser       = "0.64"
 sqlite3-parser  = "0.17"
+bumpalo         = { version = "3.20", features = ["collections"] }
 
 [[bin]]
 name = "peggen-bench"
