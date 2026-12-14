@@ -18,6 +18,7 @@ It manages that semantics of the language a **variant** can use.
 - Call `m.group::<Type, 0>()`, `0` meaning every `#[parse]` variant
     - With limited variants `m.group::<Type, { mask::<Type>(&["V1", "V2"]) }>()`
     - Handles [left recursion](LEFTREC.md)
+    - Memoizes a call with more than 16 branching points; a later hit leaves a hole that `end` runs again
 - Message `m.message(kind, text)`, over the input from the running call's start to here
     - kind `Error` or `Fatal`
 

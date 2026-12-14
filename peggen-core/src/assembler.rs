@@ -10,11 +10,11 @@ pub trait Assemble<'a, Ex>: Sized {
     fn assemble(assembler: &mut Assembler<'a>, extra: &mut Ex) -> Self;
 }
 
-/// Phase 2 state, finalized from a `Matcher` by `Matcher::end`: hands out the chain's tags in reading order.
+/// **Assembler** phase 2 state from `Matcher::end`: hands out the tags in prefix order.
+/// * `stack` the tags left.
+/// * `place` how many tags it handed out, for panic messages.
 pub struct Assembler<'a> {
-    /// The tags left, read through the chain's links.
     stack: <Chain<Tag<'a>> as IntoIterator>::IntoIter,
-    /// How many tags it handed out, for panic messages.
     place: usize,
 }
 

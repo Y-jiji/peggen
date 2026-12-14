@@ -1,43 +1,52 @@
 use crate::chain::{Chain, ChainSnapshot, NodeId};
 use crate::{Assembler, Match, ErrorMsg, ErrorKind, Regex, TGIx, Tag, VIx};
 use alloc::vec::Vec;
+use hashbrown::HashMap;
+use rustc_hash::FxBuildHasher;
 
-/// Phase 1 state: the atoms a variant's generated code calls, each working in place and returning `Failable`.
+/// A call keeps a memo entry only with more branching points than this, and no message.
+const MEMO_BRANCHES: usize = 16;
+
+/// **Matcher** phase 1 state: the atoms that generated variant code calls.
+/// * `ast` the tags so far, in prefix order.
+/// * `err` the messages, in recording order.
+/// * `inp` the input given to `new`.
+/// * `pos` how many bytes of `inp` are matched.
+/// * `act` the running group calls: group, start position, and whether a nested call marked it to grow.
+/// * `rec` the growing call: group, reuse point, and the point a reuse moves to; `None` if no call grows.
+/// * `hit` whether the growing call's seed was reused since its reuse point.
+/// * `cmp` the branching points so far: variants tried and `repeat` items started; never rewound.
+/// * `mem` the memo: at (position, group), `Some(len)` for a match of `len` bytes, `None` for `Mismatch`.
 pub struct Matcher<'a> {
-    /// Tags so far, parent before children.
     ast: Chain<Tag<'a>>,
-    /// Messages, in the order they were recorded.
     err: Vec<ErrorMsg<'a>>,
-    /// The input given to `new`; it never changes.
     inp: &'a str,
-    /// How many bytes of `inp` are matched.
     pos: usize,
-    /// The calls of variant groups still running, in start order: group, start position, and whether a call of the
-    /// same group at the same place cut it off, so it must repeat. The calls at one place sit at the end.
     act: Vec<(TGIx, usize, bool)>,
-    /// The growing call's group, its reuse point, where each try starts, and the point a reuse of its seed moves to;
-    /// `None` when no call grows.
     rec: Option<(TGIx, MatcherSnapshot, MatcherSnapshot)>,
-    /// Whether the growing call's seed was reused since its reuse point; `rewind` restores it.
     hit: bool,
+    cmp: usize,
+    mem: HashMap<(usize, TGIx), Option<usize>, FxBuildHasher>,
 }
 
-/// How matching an element ended. The matcher stays with the caller, which can always rewind or go on.
+/// **Failable** how matching an element ended; the caller can always rewind or go on.
+/// * `Success` matched; the next element goes on from here.
+/// * `Mismatch` no match before `%`; the choice tries the next variant.
+/// * `Failure` an element after `%` failed; the choice tries the `#[error]` variants after it.
+/// * `Fatal` no `#[error]` variant recovered: the parse ends; inside an `#[error]` pattern it becomes `Mismatch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failable {
-    /// Matched; the next element goes on from here.
     Success,
-    /// No match before `%`; the choice rewinds and tries the next variant.
     Mismatch,
-    /// An element after `%` failed, or a part returned `Failure`; the choice tries the `#[error]` variants after it.
     Failure,
-    /// No `#[error]` variant recovered; the parse ends, 
-    /// unless an `#[error]` pattern called it, which makes it `Mismatch`.
     Fatal,
 }
 
-/// A point to rewind to: chain point, message count, position, and whether the seed was reused. It stays on the call
-/// stack of the method that took it.
+/// **MatcherSnapshot** a point that `rewind` restores; it stays on the stack of the method that took it.
+/// * `ast` the chain point.
+/// * `err` the message count.
+/// * `pos` the position.
+/// * `hit` whether the seed was reused since the reuse point.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MatcherSnapshot {
     ast: ChainSnapshot,
@@ -47,18 +56,41 @@ struct MatcherSnapshot {
 }
 
 impl<'a> Matcher<'a> {
-    /// Starts at the front of `input` with no tags and no messages.
+    /// Starts at the front of `input` with no tags, no messages and an empty memo.
     pub fn new(input: &'a str) -> Self {
-        Matcher { ast: Chain::new(), err: Vec::new(), inp: input, pos: 0, act: Vec::new(), rec: None, hit: false }
+        let (ast, err, act, mem) = (Chain::new(), Vec::new(), Vec::new(), HashMap::default());
+        Matcher { ast, err, inp: input, pos: 0, act, rec: None, hit: false, cmp: 0, mem }
     }
 
     
-    /// Ends phase 1. `Success` with no input left: `Ok` with an `Assembler` over the chain, and the messages. Else
-    /// `Err` with the messages, plus a `Fatal` "parsing stops here" over the input left unless `done` is `Fatal`.
+    /// Ends phase 1. `Success` with no input left: runs each `Hole`'s call again in its place, then `Ok` with an
+    /// `Assembler` over the chain, and messages. Else `Err` with messages, plus a `Fatal` "parsing stops here" over the
+    /// input left unless `done` is `Fatal`. Panics if a hole's call fails again.
     /// Caller obligation: `done` is what the last element returned.
     pub fn end(mut self, done: Failable) -> Result<(Assembler<'a>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
         match done {
-            Failable::Success if self.pos == self.inp.len() => Ok((Assembler::new(self.ast), self.err)),
+            Failable::Success if self.pos == self.inp.len() => {
+                let mut out = Chain::new();
+                let mut stack = Vec::from([core::mem::replace(&mut self.ast, Chain::new()).into_iter()]);
+                while let Some(read) = stack.last_mut() {
+                    match read.next() {
+                        Some(Tag::Hole(call, pos)) => {
+                            let err = self.err.len();
+                            self.pos = pos;
+                            let same = call(&mut self) == Failable::Success && self.err.len() == err;
+                            assert!(same, "peggen: a memoized call ran again to another result");
+                            stack.push(core::mem::replace(&mut self.ast, Chain::new()).into_iter());
+                        }
+                        Some(tag) => {
+                            out.insert(tag, out.snapshot(None));
+                        }
+                        None => {
+                            stack.pop();
+                        }
+                    }
+                }
+                Ok((Assembler::new(out), self.err))
+            }
             Failable::Fatal => Err(self.err),
             _ => {
                 let span = &self.inp[self.pos..];
@@ -127,6 +159,7 @@ impl<'a> Matcher<'a> {
         let mut count = 0;
         while count < max {
             let snap = self.snapshot();
+            self.cmp += 1;
             let step = match count > 0 {
                 true => match sep(self) {
                     Failable::Success => item(self),
@@ -151,10 +184,11 @@ impl<'a> Matcher<'a> {
         Failable::Success
     }
 
-    /// One call of `Ty`'s variants in `SET`, bit `n` for `VIx(n)`; `0` means all but `Ty::ERROR`. Reuses the seed if
-    /// `rec` is this group's and at its reuse point. Else `Mismatch` if a call of it runs here, marking that call. Else
-    /// tries the variants, `rescue` after `Failure`; a match while marked goes on in `grow`.
-    /// Fulfills `grow`'s obligation.
+    /// One call of `Ty`'s variants in `SET`; `0`: all but `Ty::ERROR`. Reuses `rec`'s seed at its reuse point if this
+    /// group's. Else `Mismatch`, marking a running call of it here. Under an earlier call, a memo entry gives
+    /// `Mismatch` or a `Hole`. Else tries the variants, `rescue` after `Failure`, `grow` if marked, memoizing past
+    /// `MEMO_BRANCHES`. Fulfills `grow`'s obligation.
+    /// SADDLER: SHAME(TALLFUNC)
     pub fn group<Ty: Match, const SET: u128>(&mut self) -> Failable {
         let (owner, set) = const {
             let every = if Ty::VNAME.is_empty() { 0 } else { u128::MAX >> (128 - Ty::VNAME.len()) };
@@ -167,11 +201,21 @@ impl<'a> Matcher<'a> {
                 return Failable::Success;
             }
         }
-        let pos = self.pos;
+        let (pos, cmp) = (self.pos, self.cmp);
         let running = self.act.iter_mut().rev().take_while(|call| call.1 == pos).find(|call| call.0 == owner);
         if let Some((_, _, again)) = running {
             *again = true;
             return Failable::Mismatch;
+        }
+        let free = self.act.last().is_some_and(|call| call.1 != pos);
+        match free.then(|| self.mem.get(&(pos, owner)).copied()).flatten() {
+            Some(None) => return Failable::Mismatch,
+            Some(Some(len)) => {
+                self.ast.insert(Tag::Hole(Self::group::<Ty, SET>, pos), self.ast.snapshot(None));
+                self.pos += len;
+                return Failable::Success;
+            }
+            None => {}
         }
         self.act.push((owner, pos, false));
         let start = self.snapshot();
@@ -180,6 +224,7 @@ impl<'a> Matcher<'a> {
         while rest != 0 && done == Failable::Mismatch {
             let vix = VIx(rest.trailing_zeros() as u16);
             rest &= rest - 1;
+            self.cmp += 1;
             self.rewind(start);
             done = match Ty::variant(self, vix) {
                 Failable::Success => {
@@ -198,6 +243,12 @@ impl<'a> Matcher<'a> {
             self.rewind(start);
         }
         self.act.pop();
+        let keep = free && self.cmp - cmp > MEMO_BRANCHES && self.err.len() == start.err;
+        match done {
+            Failable::Success if keep => self.mem.insert((pos, owner), Some(self.pos - pos)),
+            Failable::Mismatch if keep => self.mem.insert((pos, owner), None),
+            _ => None,
+        };
         done
     }
 
@@ -218,6 +269,7 @@ impl<'a> Matcher<'a> {
                 let vix = VIx(rest.trailing_zeros() as u16);
                 rest &= rest - 1;
                 self.rewind(from);
+                self.cmp += 1;
                 match Ty::variant(self, vix) {
                     Failable::Success if self.pos > snap.pos => {
                         if !self.hit {
@@ -248,6 +300,7 @@ impl<'a> Matcher<'a> {
         self.rewind(start);
         let after = Ty::ERROR.checked_shr(vix.0 as u32 + 1).unwrap_or(0);
         for fix in vix.0 + 1..vix.0 + 1 + (!after).trailing_zeros() as u16 {
+            self.cmp += 1;
             match Ty::variant(self, VIx(fix)) {
                 Failable::Success => {
                     self.ast.insert(Tag::Variant(VIx(fix)), start.ast);

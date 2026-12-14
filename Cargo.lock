@@ -326,6 +326,10 @@ dependencies = [
 [[package]]
 name = "peggen-core"
 version = "0.6.0"
+dependencies = [
+ "hashbrown 0.17.2",
+ "rustc-hash",
+]
 
 [[package]]
 name = "peggen-examples"
@@ -518,6 +522,12 @@ name = "regex-syntax"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a66a03ae7c801facd77a29370b4faec201768915ac14a721ba36f20bc9c209b"
+
+[[package]]
+name = "rustc-hash"
+version = "2.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
 
 [[package]]
 name = "ryu"

@@ -6,12 +6,12 @@ pub struct ErrorMsg<'a> {
     pub text: &'static str,
 }
 
-/// What a message reports.
+/// **ErrorKind** what a message reports.
+/// * `Error` an `#[error]` variant matched `span`, and parsing went on.
+/// * `Fatal` the parse ended at `span`: no `#[error]` variant recovered, or `span` was left unparsed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// An `#[error]` variant matched `span`, and parsing went on.
     Error,
-    /// The parse ended: no `#[error]` variant recovered the failed variant at `span`, or `span` was left unparsed.
     Fatal,
 }
 

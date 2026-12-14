@@ -1,25 +1,25 @@
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitBool, LitStr, Path, Token, Type};
 
-/// `#[peggen(…)]` arguments.
+/// **Setup** `#[peggen(…)]` arguments.
+/// * `space` `space = r"…"`: the regex skipped between elements, and around a call as `trim` says.
+/// * `extra` `extra = T`: closures get `&mut T` as their last argument.
+/// * `start` whether a call skips `space` before its match: `trim = true` or `trim = start`.
+/// * `trail` whether a call skips `space` after its match: `trim = true` or `trim = end`.
 pub struct Setup {
-    /// `space = r"…"`: the regex skipped between the elements of each rule, and around a call as `trim` says.
     pub space: Option<LitStr>,
-    /// `extra = T`: closures get `&mut T` as their last argument.
     pub extra: Option<Type>,
-    /// Whether a call skips `space` before its match: `trim = true` or `trim = start`.
     pub start: bool,
-    /// Whether a call skips `space` after its match: `trim = true` or `trim = end`.
     pub trail: bool,
 }
 
-/// The annotated enum or struct.
+/// **Grammar** the annotated enum or struct.
+/// * `alone` true for a struct: its one case is the whole type and is built as `Self`.
 pub struct Grammar {
     pub title: Ident,
     pub param: Generics,
     pub setup: Setup,
     pub cases: Vec<Case>,
-    /// True for a struct: its one case is the whole type and is built as `Self`.
     pub alone: bool,
 }
 
@@ -30,11 +30,11 @@ pub struct Case {
     pub attrs: Attr,
 }
 
-/// A variant's peggen attribute.
+/// **Attr** a variant's peggen attribute.
+/// * `Parse` `#[parse(…)]`.
+/// * `Error` `#[error("message" : …)]`.
 pub enum Attr {
-    /// `#[parse(…)]`.
     Parse(Body),
-    /// `#[error("message" : …)]`.
     Error(LitStr, Body),
 }
 
@@ -51,22 +51,22 @@ pub struct Seq {
     pub after: Option<Vec<Elem>>,
 }
 
-/// One element of a sequence.
+/// **Elem** one element of a sequence.
+/// * `Plain` `"abc"`: plain text.
+/// * `Regex` `r"abc"`: a regex and the index of its static.
+/// * `Glued` `_`: no space here, between two elements.
+/// * `Typed` `Type` or `Type@{V1, V2}`; an empty list means every `#[parse]` variant.
+/// * `Field` `var`, parsed as its field's type; stored in `var` at a rule's top, passed on inside a group.
+/// * `Bound` `var = (…)`: the group's value, stored in `var`.
+/// * `Group` `(…)` without `var =`: its value goes to the enclosing closure.
 #[derive(Clone)]
 pub enum Elem {
-    /// `"abc"`: plain text.
     Plain(LitStr),
-    /// `r"abc"`: a regex and the index of its static.
     Regex(LitStr, usize),
-    /// `_`: no space here, between two elements.
     Glued,
-    /// `Type` or `Type@{V1, V2}`; an empty list means every `#[parse]` variant.
     Typed(Path, Vec<Ident>),
-    /// `var` and its field's type: parsed as that type; stored in `var` at the top of a rule, passed on inside a group.
     Field(Ident, Type),
-    /// `var = (…)`: the group's value, stored in `var`.
     Bound(Ident, Group),
-    /// `(…)` without `var =`: its value goes to the enclosing closure.
     Group(Group),
 }
 
@@ -77,16 +77,16 @@ pub struct Group {
     pub apply: Apply,
 }
 
-/// What a group does with its values.
+/// **Apply** what a group does with its values.
+/// * `Plain` `(exp)`: passes them on.
+/// * `Close` `(exp ; closure)`: calls `closure` on them.
+/// * `Maybe` `(exp ; closure)?`: calls `closure` on `Some(values)` or `None`.
+/// * `Folds` `(exp ; init ; fold) sep *` or `+`.
 #[derive(Clone)]
 pub enum Apply {
-    /// `(exp)`: passes them on.
     Plain,
-    /// `(exp ; closure)`: calls `closure` on them.
     Close(Expr),
-    /// `(exp ; closure)?`: calls `closure` on `Some(values)` or `None`.
     Maybe(Expr),
-    /// `(exp ; init ; fold) sep *` or `+`.
     Folds(Fold),
 }
 

@@ -4,14 +4,14 @@ use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 
-/// How a step handles a part that did not return `Success`.
+/// **Mode** how a step handles a part that did not return `Success`.
+/// * `Front` before `%` in a `#[parse]` rule: returns the state as it is.
+/// * `After` after `%` in a `#[parse]` rule: `Mismatch` becomes `Failure`.
+/// * `Error` in an `#[error]` rule: every state becomes `Mismatch`.
 #[derive(Clone, Copy)]
 enum Mode {
-    /// Before `%` in a `#[parse]` rule: returns the state as it is.
     Front,
-    /// After `%` in a `#[parse]` rule: `Mismatch` becomes `Failure`.
     After,
-    /// In an `#[error]` rule: every state becomes `Mismatch`.
     Error,
 }
 

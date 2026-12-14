@@ -1,16 +1,14 @@
-/// A regex that `#[peggen]` compiled into a DFA at compile time. It matches at the front of a text, leftmost-first,
-/// as the `regex` crate matches `^(?:…)`, with no cache, no lock and nothing built at run time.
+/// **Regex** a DFA compiled by `#[peggen]`; it matches at the front of a text, leftmost-first, like `^(?:…)`.
+/// * `class` the byte class of each byte value.
+/// * `table` row `s`, column `c`: the state after `s` reads class `c` (last column: the text's end); state 0 is dead.
+/// * `width` columns per row: the byte classes, then the end of the text.
+/// * `start` the state before the first byte.
+/// * `marks` whether each state is a match state; it is entered one byte after its match ends.
 pub struct Regex {
-    /// The byte class of each byte value.
     class: &'static [u8; 256],
-    /// Row `s`, column `c`: the state after state `s` reads a byte of class `c`; the last column reads the end of the
-    /// text. State 0 is dead.
     table: &'static [u32],
-    /// Columns per row: the byte classes, then the end of the text.
     width: usize,
-    /// The state before the first byte.
     start: u32,
-    /// Whether each state is a match state; a match state is entered one byte after its match ends.
     marks: &'static [bool],
 }
 

@@ -1,13 +1,16 @@
-/// One matched element. A variant's tag is pushed after its children and linked before them, so it is read first.
+use crate::{Failable, Matcher};
+
+/// **Tag** one matched element; a parent tag is read before its children.
+/// * `Text` a regex match: the matched slice.
+/// * `Variant` a variant's match: its `VIx`; its place in the reading order gives its type.
+/// * `Many` a `repeat`'s match: how many items matched.
+/// * `Hole` a memoized call's match, in place of its tags: the call and its start position; `end` runs it again.
 #[derive(Debug, Clone, Copy)]
 pub enum Tag<'a> {
-    /// A regex match: the matched slice.
     Text(&'a str),
-    /// One variant's match: its `VIx`. Its place in the reading order gives its type. Read before its inner tags,
-    /// pushed after them.
     Variant(VIx),
-    /// One `repeat`: how many items matched. Read before the items, pushed after them.
     Many(usize),
+    Hole(fn(&mut Matcher<'a>) -> Failable, usize),
 }
 
 /// A variant's declaration index within its type.
@@ -16,7 +19,7 @@ pub struct VIx(pub u16);
 
 /// A variant group's number: one FNV-1a hash of its type's name and its variant set, worked out in const evaluation.
 /// Equal sets of one type get the same one, wherever they are written; other groups differ unless the hash collides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TGIx(u64);
 
 impl TGIx {

@@ -1,21 +1,20 @@
 use alloc::vec::Vec;
 
-/// A singly linked list in prefix order, stored in insertion order. Every stored element is in the list, and the
-/// cursor is its last element. `insert` links an element after a recorded position; only `purge` removes elements.
+/// **Chain** a singly linked list in prefix order, with a cursor at its last element; only `purge` removes elements.
+/// * `stack` every stored element, in insertion order.
+/// * `first` the first element in list order, or `NO_NODE`.
+/// * `caret` the cursor: the last element in list order, or `NO_NODE` if the list is empty.
 pub(crate) struct Chain<T> {
-    /// Every element inserted and not purged, in insertion order.
     stack: Vec<Node<T>>,
-    /// The first element in list order, or `NO_NODE`.
     first: usize,
-    /// The cursor: the last element in list order, or `NO_NODE` while the list is empty.
     caret: usize,
 }
 
-/// One element and the element after it in list order.
+/// **Node** one element and the link to the next.
+/// * `next` the next element in list order, or `NO_NODE`.
+/// * `data` the element.
 struct Node<T> {
-    /// The element after it in list order, or `NO_NODE`.
     next: usize,
-    /// The element.
     data: T,
 }
 
@@ -23,28 +22,27 @@ struct Node<T> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NodeId(usize);
 
-/// A point to purge back to: element count, cursor, anchor, and the element after the anchor. The anchor is the
-/// position after which a call starting at this point inserts its tag. Only `snapshot` makes one.
+/// **ChainSnapshot** a point that `purge` restores; only `snapshot` makes one.
+/// * `len` the element count.
+/// * `cur` the cursor, or `NO_NODE` for the front.
+/// * `anc` the anchor: where a call starting here inserts its tag, or `NO_NODE` for the front.
+/// * `nxt` the element after the anchor, or `NO_NODE`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChainSnapshot {
-    /// How many elements the chain held.
     len: usize,
-    /// The cursor, or `NO_NODE` for the front.
     cur: usize,
-    /// The anchor, or `NO_NODE` for the front.
     anc: usize,
-    /// The element after the anchor, or `NO_NODE`.
     nxt: usize,
 }
 
 /// Holds `Reader`, so no path outside this file names it; other modules reach it as
 /// `<Chain<T> as IntoIterator>::IntoIter`.
 mod read {
-    /// A chain's items in reading order, taken by value from the front; owns the chain.
+    /// **Reader** the chain's elements in list order, by value; owns the chain.
+    /// * `chain` the chain read.
+    /// * `place` the next element to give, or `NO_NODE` after the last.
     pub(crate) struct Reader<T> {
-        /// The chain read; its items stay where they are.
         pub(super) chain: super::Chain<T>,
-        /// The next item to give, or `NO_NODE` after the last.
         pub(super) place: usize,
     }
 }
