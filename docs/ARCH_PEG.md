@@ -14,3 +14,4 @@ If we ignore repetition, then it simply parses the input string's prefix as the 
 
 Additionally, we do not accept empty string in any non-terminal. 
 According to the paper, removing predicate operator makes PEG weaker only if original PEG accepts empty string. 
+Also, terminal like regex / token should not admit empty. 
