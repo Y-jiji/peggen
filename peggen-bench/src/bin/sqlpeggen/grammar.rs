@@ -1,6 +1,6 @@
 //! SQL after SQLite's `parse.y` as SQLite builds it by default: one type per nonterminal, its variants the
 //! nonterminal's rules. Names, numbers and strings are slices of the input, quotes kept. Operator precedence
-//! follows `parse.y`'s `%left` and `%right` lines through variant groups of `Expr`. `docs/bench/SQL-SQLLOGICTEST.md`
+//! follows `parse.y`'s `%left` and `%right` lines through variant groups of `Expr`. `docs/BENCH_SQL-SQLLOGICTEST.md`
 //! lists where it departs from SQLite. The tree lives in a `Bump`, as sqlite3-parser's does: every type with a
 //! lifetime takes `extra = &'a Bump`; the types without one sit in the last block, without `extra`.
 use bumpalo::Bump;

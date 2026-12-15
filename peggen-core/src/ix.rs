@@ -22,6 +22,10 @@ pub struct VIx(pub u16);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TGIx(u64);
 
+/// A type's number: one FNV-1a hash of its name, worked out in const evaluation; types differ unless the hash collides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TIx(u64);
+
 impl TGIx {
     /// The group `set` of the type named `title`: FNV-1a over the bytes of `title`, one `0xFF` byte, which no `str`
     /// holds, then the 16 bytes of `set`.
@@ -42,5 +46,20 @@ impl TGIx {
             place += 1;
         }
         TGIx(hash)
+    }
+}
+
+impl TIx {
+    /// The type named `title`: FNV-1a over the bytes of `title`.
+    pub(crate) const fn of(title: &str) -> TIx {
+        const PRIME: u64 = 0x0000_0100_0000_01B3;
+        let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
+        let bytes = title.as_bytes();
+        let mut place = 0;
+        while place < bytes.len() {
+            hash = (hash ^ bytes[place] as u64).wrapping_mul(PRIME);
+            place += 1;
+        }
+        TIx(hash)
     }
 }

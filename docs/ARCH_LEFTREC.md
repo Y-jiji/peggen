@@ -4,12 +4,14 @@ Vanilla PEG does not support left recursion at all.
 We therefore develop a semantics to iterate until fixed point.  
 
 ```
-def choose(A, input, pos):
-    if A at pos is on stack: return its seed
-    seed = None                     # len(None.str) = 0
+def choose(A, input, pos, seed):
+    if A at pos is on stack:
+        if seed is A: return seed
+        else: return Mismatch
+    seed = None # len(None.str) = 0
     'outer: loop:
         for var in A.variants:
-            res = var(input, pos)
+            res = var(input, pos, seed)
             if not res.ok: continue
             if len(res.ast.str) > len(seed.str): 
                 seed = res.ast

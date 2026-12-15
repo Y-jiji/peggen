@@ -1,4 +1,5 @@
 use crate::chain::{Chain, ChainSnapshot, NodeId};
+use crate::ix::TIx;
 use crate::{Assembler, Match, ErrorMsg, ErrorKind, Regex, TGIx, Tag, VIx};
 use alloc::vec::Vec;
 use hashbrown::HashMap;
@@ -12,8 +13,8 @@ const MEMO_BRANCHES: usize = 16;
 /// * `err` the messages, in recording order.
 /// * `inp` the input given to `new`.
 /// * `pos` how many bytes of `inp` are matched.
-/// * `act` the running group calls: group, start position, and whether a nested call marked it to grow.
-/// * `rec` the growing call: group, reuse point, and the point a reuse moves to; `None` if no call grows.
+/// * `act` the running group calls: type, group, start position, and whether a nested call marked it to grow.
+/// * `rec` the growing call: type, the seed's variant, reuse point, and the point a reuse moves to; `None` if none.
 /// * `hit` whether the growing call's seed was reused since its reuse point.
 /// * `cmp` the branching points so far: variants tried and `repeat` items started; never rewound.
 /// * `mem` the memo: at (position, group), `Some(len)` for a match of `len` bytes, `None` for `Mismatch`.
@@ -22,8 +23,8 @@ pub struct Matcher<'a> {
     err: Vec<ErrorMsg<'a>>,
     inp: &'a str,
     pos: usize,
-    act: Vec<(TGIx, usize, bool)>,
-    rec: Option<(TGIx, MatcherSnapshot, MatcherSnapshot)>,
+    act: Vec<(TIx, TGIx, usize, bool)>,
+    rec: Option<(TIx, VIx, MatcherSnapshot, MatcherSnapshot)>,
     hit: bool,
     cmp: usize,
     mem: HashMap<(usize, TGIx), Option<usize>, FxBuildHasher>,
@@ -103,7 +104,7 @@ impl<'a> Matcher<'a> {
     /// Records a message of `kind` over the input from the start of the innermost running group call, or from the
     /// front if none runs, to the current position. An `#[error]` variant calls it last, so it covers what it ate.
     pub fn message(&mut self, kind: ErrorKind, text: &'static str) {
-        let from = self.act.last().map_or(0, |call| call.1);
+        let from = self.act.last().map_or(0, |call| call.2);
         self.err.push(ErrorMsg { span: &self.inp[from..self.pos], kind, text });
     }
 
@@ -184,30 +185,33 @@ impl<'a> Matcher<'a> {
         Failable::Success
     }
 
-    /// One call of `Ty`'s variants in `SET`; `0`: all but `Ty::ERROR`. Reuses `rec`'s seed at its reuse point if this
-    /// group's. Else `Mismatch`, marking a running call of it here. Under an earlier call, a memo entry gives
-    /// `Mismatch` or a `Hole`. Else tries the variants, `rescue` after `Failure`, `grow` if marked, memoizing past
-    /// `MEMO_BRANCHES`. Fulfills `grow`'s obligation.
+    /// Calls `Ty`'s variants in `SET`; `0`: all but `Ty::ERROR`. At `rec`'s reuse point, takes a seed of `Ty` with its
+    /// variant in `SET`. Else `Mismatch` if `Ty` grows here or this group runs here, marking `Ty`'s outermost call
+    /// here. Else a memo entry under an earlier call, or the variants: `rescue`, `grow` if marked, memo. Fulfills
+    /// `grow`'s obligation.
     /// SADDLER: SHAME(TALLFUNC)
     pub fn group<Ty: Match, const SET: u128>(&mut self) -> Failable {
-        let (owner, set) = const {
+        let (owner, kind, set) = const {
             let every = if Ty::VNAME.is_empty() { 0 } else { u128::MAX >> (128 - Ty::VNAME.len()) };
             let set = if SET == 0 { every & !Ty::ERROR } else { SET };
-            (TGIx::of(Ty::TITLE, set), set)
+            (TGIx::of(Ty::TITLE, set), TIx::of(Ty::TITLE), set)
         };
-        if let Some((group, from, after)) = self.rec {
-            if group == owner && self.snapshot() == from {
+        if let Some((typ, vix, from, after)) = self.rec {
+            if typ == kind && set >> vix.0 & 1 == 1 && self.snapshot() == from {
                 self.rewind(after);
                 return Failable::Success;
             }
         }
         let (pos, cmp) = (self.pos, self.cmp);
-        let running = self.act.iter_mut().rev().take_while(|call| call.1 == pos).find(|call| call.0 == owner);
-        if let Some((_, _, again)) = running {
-            *again = true;
+        let growing = self.rec.is_some_and(|(typ, _, from, _)| typ == kind && from.pos == pos);
+        let first = self.act.len() - self.act.iter().rev().take_while(|call| call.2 == pos).count();
+        if growing || self.act[first..].iter().any(|call| call.1 == owner) {
+            if let Some(call) = self.act[first..].iter_mut().find(|call| call.0 == kind) {
+                call.3 = true;
+            }
             return Failable::Mismatch;
         }
-        let free = self.act.last().is_some_and(|call| call.1 != pos);
+        let free = self.act.last().is_some_and(|call| call.2 != pos);
         match free.then(|| self.mem.get(&(pos, owner)).copied()).flatten() {
             Some(None) => return Failable::Mismatch,
             Some(Some(len)) => {
@@ -217,7 +221,7 @@ impl<'a> Matcher<'a> {
             }
             None => {}
         }
-        self.act.push((owner, pos, false));
+        self.act.push((kind, owner, pos, false));
         let start = self.snapshot();
         let mut rest = set;
         let mut done = Failable::Mismatch;
@@ -229,8 +233,8 @@ impl<'a> Matcher<'a> {
             done = match Ty::variant(self, vix) {
                 Failable::Success => {
                     let root = self.ast.insert(Tag::Variant(vix), start.ast);
-                    match self.act.last().is_some_and(|call| call.2) {
-                        true => self.grow::<Ty>(owner, set, start, root),
+                    match self.act.last().is_some_and(|call| call.3) {
+                        true => self.grow::<Ty>(vix, set, start, root),
                         false => Failable::Success,
                     }
                 }
@@ -252,18 +256,19 @@ impl<'a> Matcher<'a> {
         done
     }
 
-    /// Grows a marked call of `owner` from `start`, root `seed`. Reuse point: `start`'s position, the seed in the
-    /// chain, no reuse yet. Each try of `set` starts there; the first eating past the seed gets a new root; unless it
-    /// reused the seed, `purge` first drops it.
+    /// Grows `Ty`'s marked call from `start`, root `seed`, variant `label`. Reuse point: `start`'s position, the seed
+    /// in the chain, no reuse yet. Each try of `set` starts there; the first eating past the seed gets a new root and
+    /// label; unless it reused the seed, `purge` first drops it.
     /// Caller obligation: `group` calls it after its first match. Fulfills `Chain::purge`'s obligation.
-    fn grow<Ty: Match>(&mut self, owner: TGIx, set: u128, start: MatcherSnapshot, mut seed: NodeId) -> Failable {
+    fn grow<Ty: Match>(&mut self, mut label: VIx, set: u128, start: MatcherSnapshot, mut seed: NodeId) -> Failable {
+        let owner = const { TIx::of(Ty::TITLE) };
         let outer = self.rec;
         let mut kept = self.hit;
         let done = 'round: loop {
             let snap = self.snapshot();
             let from = MatcherSnapshot { ast: self.ast.snapshot(Some(start.ast)), pos: start.pos, hit: false, ..snap };
             let after = MatcherSnapshot { pos: snap.pos, hit: true, ..from };
-            self.rec = Some((owner, from, after));
+            self.rec = Some((owner, label, from, after));
             let mut rest = set;
             while rest != 0 {
                 let vix = VIx(rest.trailing_zeros() as u16);
@@ -277,6 +282,7 @@ impl<'a> Matcher<'a> {
                             kept = start.hit;
                         }
                         seed = self.ast.insert(Tag::Variant(vix), start.ast);
+                        label = vix;
                         continue 'round;
                     }
                     Failable::Success | Failable::Mismatch => {}
@@ -320,7 +326,7 @@ impl<'a> Matcher<'a> {
     fn snapshot(&self) -> MatcherSnapshot {
         let now = MatcherSnapshot { ast: self.ast.snapshot(None), err: self.err.len(), pos: self.pos, hit: self.hit };
         match self.rec {
-            Some((_, from, _)) if MatcherSnapshot { ast: self.ast.snapshot(Some(from.ast)), ..now } == from => from,
+            Some((_, _, from, _)) if MatcherSnapshot { ast: self.ast.snapshot(Some(from.ast)), ..now } == from => from,
             _ => now,
         }
     }

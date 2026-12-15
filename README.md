@@ -37,10 +37,7 @@ Speeds are from [Benchmarks](docs/BENCH.md).
 
 ## Documentation
 
-[Architecture](docs/ARCHITECTURE.md)
-- [Error Handling](docs/ERROR.md)
-- [Left Recursion](docs/LEFTREC.md)
-- [Benchmarks](docs/BENCH.md)
+[Documentation](docs/)
 
 ## Examples
 

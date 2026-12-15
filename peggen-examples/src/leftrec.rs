@@ -37,6 +37,19 @@ pub enum Pong {
     Leaf,
 }
 
+/// `Field` starts with `Access@{Field, Name}`, a group other than the bare `Access`, as the rust grammar's left
+/// operands do; `Times` starts with the bare `Access`.
+#[peggen]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Access {
+    #[parse(_0 = (Access@{Field, Name} ; Box::new) ".b")]
+    Field(Box<Access>),
+    #[parse(_0 = (Access ; Box::new) "*" _1 = (Access@{Field, Name} ; Box::new))]
+    Times(Box<Access>, Box<Access>),
+    #[parse("a")]
+    Name,
+}
+
 #[cfg(test)]
 mod correct {
     use super::*;
@@ -79,6 +92,34 @@ mod correct {
                 text.push_str(" y");
                 let pong = peggen::parse::<Pong, ()>(&text, &mut ()).ok().map(|(found, _)| found);
                 assert_eq!(pong, Some(Pong::Yes(Box::new(tree))), "{text:?}");
+            }
+        }
+    }
+
+    /// 2000 pseudo-random `Access` trees, printed, parse back equal: `a.b*a` reads only if `Access` grows through
+    /// `Access@{Field, Name}`.
+    #[test]
+    fn access() {
+        let mut rng = StdRng::seed_from_u64(0xACCE_55ED);
+        for _ in 0..2000 {
+            let (tree, text) = build(&mut rng, true, 4);
+            let found = peggen::parse::<Access, ()>(&text, &mut ()).ok().map(|(found, _)| found);
+            assert_eq!(found, Some(tree), "{text:?}");
+        }
+    }
+
+    /// A pseudo-random `Access` at most `depth` deep and its text; `Times` only if `times`, as the groups allow.
+    fn build(rng: &mut StdRng, times: bool, depth: u32) -> (Access, String) {
+        match (depth, rng.random_range(0..if times { 3 } else { 2 })) {
+            (0, _) | (_, 0) => (Access::Name, String::from("a")),
+            (_, 1) => {
+                let (inner, text) = build(rng, false, depth - 1);
+                (Access::Field(Box::new(inner)), format!("{text}.b"))
+            }
+            _ => {
+                let (left, ltext) = build(rng, true, depth - 1);
+                let (right, rtext) = build(rng, false, depth - 1);
+                (Access::Times(Box::new(left), Box::new(right)), format!("{ltext}*{rtext}"))
             }
         }
     }
