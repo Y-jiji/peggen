@@ -4,21 +4,25 @@ Vanilla PEG does not support left recursion at all.
 We therefore develop a semantics to iterate until fixed point.  
 
 ```
-def choose(A, input, pos, seed):
+def choose(A, input, pos):
     if A at pos is on stack:
-        if seed is A: return seed
+        entry = the stack entry of A at pos
+        if entry.len > 0: return entry.seed
         else: return Mismatch
-    seed = None # len(None.str) = 0
+    entry = push A at pos with seed = None, len = 0
     'outer: loop:
         for var in A.variants:
-            res = var(input, pos, seed)
+            res = var(input, pos)
             if not res.ok: continue
-            if len(res.ast.str) > len(seed.str): 
-                seed = res.ast
+            if len(res.ast.str) > entry.len: 
+                entry.seed, entry.len = res.ast, len(res.ast.str)
                 continue 'outer
         break 'outer
-    return seed
+    pop entry
+    return entry.seed
 ```
+
+- `len = 0` means no seed: no non-terminal accepts the empty string. A nested call reads the entry of its own type at `pos`, so calls of other types in between cannot hide it.
 
 ## Optimization
 

@@ -19,7 +19,7 @@ Each variant is a sequence of combinations of terminal / repetition / choice / c
 
 `Assembler` stores prefix code from `Matcher`. 
 
-- **Terminal** `TERM := "(" REGEX / LITERAL ";" CLOSURE ")" / REGEX / LITERAL` call `CLOSURE` to process the matched string. 
+- **Terminal** `TERM := "(" REGEX / LITERAL ";" CLOSURE ")" / REGEX / LITERAL` call `CLOSURE` to process the matched string or directly take the str with input lifetime. 
 - **Repetition** `REP := "(" PAT ";" INIT ";" FOLD ")"` call `INIT` and then `FOLD` assembled `PAT` repeatedly. 
 - **Choice** Assemble `Type` using its sequence recursively. 
 - **Commit** This is a no-op in assemble stage. It only provides a sense of "what is an error".  
