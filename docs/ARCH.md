@@ -10,23 +10,33 @@ We implement parsing in two stages:
 It implements the semantics of the **operators** a **variant** can use. 
 Each variant is a sequence of combinations of terminal / repetition / choice / commit. 
 
+Matcher contains private fields: 
+- `inp`: input str
+- `pos`: next to read from input str
+- `err`: error messages
+- `ppn`: PPN stored using TTLL
+- `stk`: call stack representing `(pos, err, ppn)` snapshots
+- `mem`: memorization
+
+Matcher `m` provides public methods (no private methods): 
 - **Terminal** `TERM` -> Regex `m.regex(&regex)?` / Literal `m.literal(&str)?` / Space `m.skip(&regex)?`
 - **Repetition** `REP SEP "+"` -> `m.repeat(min, max, |m| m.regex(SEP), |m| { TRANSLATE(REP) })?`
 - **Choice** `Type@{V1, V2}` -> `m.choose::<Type, V1 | V2>()?`
-- **Commit** `BEFORE "%" AFTER` -> `TRANSLATE(BEFORE) if ISERR(TRANSLATE(AFTER)) { RECOVER } else { OK }`
+- **Commit** `BEFORE "%" AFTER` -> `TRANSLATE(BEFORE) if ISERR(TRANSLATE(AFTER)) { for R in RECOVER { if MATCH(R) { m.err(...); break } } } else { OK }`
 
 ## Assemble
 
-`Assembler` stores prefix code from `Matcher`. 
+`Assembler` takes PPN iterator from `Matcher`. 
 
 - **Terminal** `TERM := "(" REGEX / LITERAL ";" CLOSURE ")" / REGEX / LITERAL` call `CLOSURE` to process the matched string or directly take the str with input lifetime. 
 - **Repetition** `REP := "(" PAT ";" INIT ";" FOLD ")"` call `INIT` and then `FOLD` assembled `PAT` repeatedly. 
 - **Choice** Assemble `Type` using its sequence recursively. 
-- **Commit** This is a no-op in assemble stage. It only provides a sense of "what is an error".  
-
+- **Commit** This is a no-op in assemble stage. It only provides a sense of "what is an error".
+ 
 ## Data Structures
 
 - **Time Travel Linked List** [TTLL](./ARCH_UNDO_LINKEDLIST.md)
+- **Call Stack** [STK](./ARCH_STACK.md)
 
 ## Semantics
 
