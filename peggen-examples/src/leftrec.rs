@@ -50,8 +50,9 @@ mod correct {
     use rand::{Rng, SeedableRng};
 
     /// 2000 pseudo-random chains of `Twice`, `Back(Yes(…))` and `Back(Wait(…))` from `a` or `b x`, printed with
-    /// random spaces, parse back equal as `Ping`; with a trailing `y` also as `Pong` when no `Twice` follows `Back`
-    /// or `b x`: in `Pong`'s rounds, `Ping` takes `Pong`'s seed, never calls itself, so never grows.
+    /// random spaces, parse back equal as `Ping` unless a `Twice` grows `b x`: there `Back` matches `b x` first in the
+    /// round, no longer than the seed, so growth ends. With a trailing `y` also as `Pong` when no `Twice` follows
+    /// `Back` or `b x`: in `Pong`'s rounds, `Ping` takes `Pong`'s seed, never calls itself, so never grows.
     #[test]
     fn pingpong() {
         let mut rng = StdRng::seed_from_u64(0x5EED_B0B0);
@@ -60,7 +61,7 @@ mod correct {
                 true => (Ping::Leaf, String::from("a"), false),
                 false => (Ping::Back(Box::new(Pong::Leaf)), String::from("b x"), true),
             };
-            let mut fits = true;
+            let (root, mut fits, mut twice) = (back, true, false);
             for _ in 0..rng.random_range(0..8) {
                 let space = [" ", "", "\t"][rng.random_range(0..3)];
                 let (next, word) = match rng.random_range(0..3) {
@@ -70,10 +71,11 @@ mod correct {
                 };
                 fits &= !(back && word == "z");
                 back |= word != "z";
+                twice |= word == "z";
                 (tree, text) = (next, format!("{text}{space}{word}"));
             }
             let ping = peggen::parse::<Ping, ()>(&text, &mut ()).ok().map(|(found, _)| found);
-            assert_eq!(ping, Some(tree.clone()), "{text:?}");
+            assert_eq!(ping, (!(root && twice)).then(|| tree.clone()), "{text:?}");
             if fits {
                 text.push_str(" y");
                 let pong = peggen::parse::<Pong, ()>(&text, &mut ()).ok().map(|(found, _)| found);

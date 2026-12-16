@@ -10,3 +10,8 @@ repository  = "https://github.com/Y-jiji/peggen"
 [dependencies]
 rustc-hash = { version = "2.1", default-features = false }
 hashbrown  = { version = "0.17", default-features = false }
+
+# Test knobs for the memo: `memo-all` stores every call, `memo-off` stores and looks up none.
+[features]
+memo-all = []
+memo-off = []

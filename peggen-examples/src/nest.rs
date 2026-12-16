@@ -67,10 +67,8 @@ mod correct {
     }
 
     /// Random nestings 40 deep, each level closed by `x` or `y`, mostly `y`, which makes the second route run,
-    /// parse back to the nesting that printed them.
-    /// Ignored while peggen stores no decisions, as `Nest` then takes 2^40 parses.
+    /// parse back to the nesting that printed them. Takes 2^40 parses without the memo, under `peggen/memo-off`.
     #[test]
-    #[ignore = "2^40 parses while peggen stores no decisions"]
     fn nest() {
         let mut seed = 0x9E37_79B9_7F4A_7C15;
         for _ in 0..20 {

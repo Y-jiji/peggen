@@ -141,7 +141,7 @@ fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut
     Ok(())
 }
 /// Whether `seq` can match the empty string: `_`, `?` and `*` can; a literal, a regex, a call and `+` cannot.
-fn empty(seq: &Seq) -> bool {
+pub(crate) fn empty(seq: &Seq) -> bool {
     seq.front.iter().chain(seq.after.iter().flatten()).all(|elem| match elem {
         Elem::Glued => true,
         Elem::Plain(_) | Elem::Regex(..) | Elem::Typed(..) | Elem::Field(..) => false,

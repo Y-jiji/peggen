@@ -38,14 +38,22 @@ To fix an error that happens in a critical action, the fix needs a separate sanc
 # Production Implementation Style
 
 + **GENERAL**
-    + Minimize caller obligation / context dependence:
+    + Enforce Object-Method Linearity:
+        + This applies to every product type (struct / class / record). 
+        + Consider each field and each their published field/method, they must be used in at least one public method. 
+    + Eliminate Rumination:
+        + Apply taint analysis on data extracted from one object's method. 
+        + This data should not come back to the same object without combining with data tainted by objects with same / longer lifetime. 
+    + Ensure Unique Export:
+        + To publish a type/function/etc., either re-export through the super module or publish a submodule directly, never both.
+        + In languages where pub module is not supported or always pub (like typescript), only import function for ancestor's siblings in the file/module tree. 
+    + Minimize Caller Obligation:
         + For a given type, can all public methods of an object be called in any order under any concurrency?
+        + If cannot, can it be done on a single thread?
         + If cannot, make the type system forbid such usage.
         + If cannot, panic loudly when things go wrong and make sure this obligation does not propagate through the system.
             + Wherever such obligation needs fulfilling, mark them into comment of both callee function and caller function.
         + Caller should be able to use methods without preparation. 
-    + Ensure unique path to every ident:
-        + To publish a type/function/etc., either re-export through the super module or publish a submodule directly, never both.
     + Tag a function in the last line of its comment block, as `SADDLER: SHAME(MANYARG), ...`, for each limit it exceeds:
         + 6 args `SHAME(MANYARG)`
         + 60 lines for RUST / PYTHON, 100 lines for TYPESCRIPT / CPP `SHAME(TALLFUNC)`
@@ -78,6 +86,10 @@ To fix an error that happens in a critical action, the fix needs a separate sanc
     + Avoid tautology
         + Test written after implementation and passes immediately is garbage
         + Remove them immediately after you find such tests
+    + No benchmark
+        + Profile primitive functions or basic data structures
+        + Do not depend on external data
+        + Do not benchmark on local machine
 + **RUST**
     + `#[cfg(test)] mod correct { ... }` sibling to tested `struct` for correctness
         + `#[test]` + `fn funcname() { ... }`

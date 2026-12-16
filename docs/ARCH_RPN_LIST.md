@@ -35,7 +35,7 @@ Use in `repeat` (`*`, `+`):
 - `F` is the point after `Open`. Each item, or a tail hit's `Tail`, starts at `I = F`; a failed one is `undo(I)`;
   then `F = ckpt(I)`.
 - `E` is the point after the first item after `Open` that pushed a value, else `F`. The rest continues at `E`;
-  `Many(n)` is pushed there, or, for a leading one, right before the `Variant` tag.
+  `Many(n)` is pushed there, or, for a leading one, at its unit's end ([ARCH](./ARCH.md) Tags).
 - Read from the end: `Many(n)`, the items first to last, then `Open`; with `Open` after the first item, that item
   comes after `Open`.
 

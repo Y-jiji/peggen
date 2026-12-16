@@ -32,8 +32,8 @@ A variant that cannot reach `A` at `pos` gives the same result in every round of
 it never reads `A`'s seed, and other running calls keep their seeds until `choose` returns.
 
 Implementation:
-1. In static analysis, mark variants that reach `A` at the same position; calls made by leading `?` and `*` items
-   count ([STATIC](./ARCH_STATIC_ANALYSIS.md)).
+1. In static analysis, mark the variants that, or whose `#[error]` variants right after them, reach `A` at the same
+   position; calls made by leading `?` and `*` items count ([STATIC](./ARCH_STATIC_ANALYSIS.md)).
 2. Run an unmarked variant at most once per `choose(A, input, pos)`, and reuse its result in later rounds.
 3. Run marked variants in every round.
 

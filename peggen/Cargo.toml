@@ -11,3 +11,8 @@ readme      = "../README.md"
 [dependencies]
 peggen-core = { path = "../peggen-core", version = "0.6.0" }
 peggen-macs = { path = "../peggen-macs", version = "0.6.0" }
+
+# Test knobs for the memo: `memo-all` stores every call, `memo-off` stores and looks up none.
+[features]
+memo-all = ["peggen-core/memo-all"]
+memo-off = ["peggen-core/memo-off"]

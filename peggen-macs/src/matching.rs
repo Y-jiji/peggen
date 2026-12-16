@@ -145,16 +145,18 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     }
 }
 
-/// A call of `ty`'s variants `set`: skips `ty`'s `SPACE` before under its `TRIMHEAD`, runs `m.group::<ty, set>()`,
-/// and after `Success` skips it under its `TRIMTAIL`.
+/// A call of `ty`'s variants `set`: compiles only if `ty` is `MatchNested`; skips `ty`'s `SPACE` before under its
+/// `TRIMHEAD`, runs `m.choose::<ty, set>()`, and after `Success` skips it under its `TRIMTAIL`.
 fn calling(ty: &TokenStream, set: TokenStream) -> TokenStream {
     let here = quote!(<#ty as ::peggen::Match>);
     let some = quote!(::core::option::Option::Some);
     quote!({
+        fn nested<Ty: ::peggen::MatchNested + ?::core::marker::Sized>() {}
+        nested::<#ty>();
         if let (true, #some(rx)) = (#here::TRIMHEAD, #here::SPACE) {
             m.skip(rx);
         }
-        let done = m.group::<#ty, #set>();
+        let done = m.choose::<#ty, #set>();
         if let (::peggen::Failable::Success, true, #some(rx)) = (done, #here::TRIMTAIL, #here::SPACE) {
             m.skip(rx);
         }
@@ -162,9 +164,10 @@ fn calling(ty: &TokenStream, set: TokenStream) -> TokenStream {
     })
 }
 
-/// `impl Match`: `TITLE`, `VNAME`, `ERROR` as one `u128` literal, `SPACE`, `TRIMHEAD`, `TRIMTAIL`, and `variant`:
-/// one `match` over `vix.0` that calls `MatchVariant<N>::variant` for each case, and panics past the last. Then
-/// `impl MatchNested` unless `nullable`.
+/// `impl Match`: `TITLE`, `VNAME`, `ERROR` as one `u128` literal, `SPACE`, `TRIMHEAD`, `TRIMTAIL`, `LEFT` from each
+/// rule's calls up to its first element that cannot match empty, and `variant`: one `match` over `vix.0` that calls
+/// `MatchVariant<N>::variant` for each case, and panics past the last. Then `impl MatchNested` unless `nullable`.
+/// SADDLER: SHAME(TALLFUNC)
 fn implement(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let name = title.to_string();
@@ -181,6 +184,38 @@ fn implement(grammar: &Grammar) -> TokenStream {
     };
     let (start, trail) = (grammar.setup.start, grammar.setup.trail);
     let nested = (!grammar.setup.empty).then(|| quote!(impl #ig ::peggen::MatchNested for #title #tg #wc {}));
+    let mut left: Vec<TokenStream> = Vec::new();
+    for case in &grammar.cases {
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &case.attrs;
+        let mut todo: Vec<&Seq> = vec![&body.items];
+        while let Some(seq) = todo.pop() {
+            for elem in seq.front.iter().chain(seq.after.iter().flatten()) {
+                let (callee, more) = match elem {
+                    Elem::Glued => (None, true),
+                    Elem::Plain(_) | Elem::Regex(..) => (None, false),
+                    Elem::Typed(path, _) if path.is_ident(title) => (Some(quote!(Self)), false),
+                    Elem::Typed(path, _) => (Some(quote!(#path)), false),
+                    Elem::Field(_, ty) => (Some(quote!(#ty)), false),
+                    Elem::Bound(_, group) | Elem::Group(group) => {
+                        todo.push(&group.inner);
+                        let more = match &group.apply {
+                            Apply::Maybe(_) => true,
+                            Apply::Folds(fold) => fold.least == 0,
+                            Apply::Plain | Apply::Close(_) => crate::check::empty(&group.inner),
+                        };
+                        (None, more)
+                    }
+                };
+                if let Some(callee) = callee.filter(|ty| left.iter().all(|seen| seen.to_string() != ty.to_string())) {
+                    left.push(callee);
+                }
+                if !more {
+                    break;
+                }
+            }
+        }
+    }
+    let left = left.iter().map(|ty| quote!(::peggen::Callee(<#ty as ::peggen::Match>::TITLE, ::peggen::callees::<#ty>)));
     let calls = (0..grammar.cases.len()).map(|case| {
         let case = number(case);
         quote!(#case => <Self as ::peggen::MatchVariant<#case>>::variant(m),)
@@ -193,6 +228,7 @@ fn implement(grammar: &Grammar) -> TokenStream {
             const SPACE: ::core::option::Option<&'static ::peggen::Regex> = #space;
             const TRIMHEAD: bool = #start;
             const TRIMTAIL: bool = #trail;
+            const LEFT: &'static [::peggen::Callee] = &[#(#left),*];
             fn variant(m: &mut ::peggen::Matcher<'_>, vix: ::peggen::VIx) -> ::peggen::Failable {
                 match vix.0 {
                     #(#calls)*

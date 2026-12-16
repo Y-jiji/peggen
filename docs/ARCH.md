@@ -20,7 +20,8 @@ Matcher contains private fields:
 
 Matcher `m` public methods (for **operators**): 
 - **Terminal** `TERM` -> Regex `m.regex(&regex)?` / Literal `m.literal(&str)?` / Space `m.skip(&regex)?`
-- **Repetition** `REP SEP "+"` -> `m.repeat(min, max, |m| m.regex(SEP), |m| { TRANSLATE(REP) })?`
+- **Repetition** `REP SEP "+"` -> `m.repeat(min, max, |m| m.regex(SEP), |m| { TRANSLATE(REP) }, layout)`; `(REP)?`
+  -> `m.maybe(|m| { TRANSLATE(REP) }, lead)`; a leading one's count goes to `m.many(count)` at its unit's end
 - **Choice** `Type@{V1, V2}` -> `m.choose::<Type, V1 | V2>()?`
 - **Commit** `BEFORE "%" AFTER` -> `TRANSLATE(BEFORE)`, then `TRANSLATE(AFTER)` with `Mismatch` turned into
   `Failure`; `choose` recovers a `Failure` with `#[error]` variants ([ERROR](./ARCH_ERROR.md))
@@ -35,14 +36,15 @@ Matcher `m` private methods:
 
 The RPN list holds tags in reverse Polish notation: a node's tag follows its children's tags.
 - `Text(str)`: a regex's match.
-- `Variant(VIx)`: after the tags of the variant's items.
+- `Case(VIx)`: after the tags of the variant's items.
 - `Many(n)`: after a repetition's `n` items, or after a `?`'s 0 or 1 item.
 - `Open`: before a `*` or `+`'s items, which it lists last to first ([RPN](./ARCH_RPN_LIST.md)).
 - `Hole`, `Tail`, `Grow`: memo hits, which `Matcher::end` replays ([MEMO](./ARCH_MEMO.md)).
 
-An item of a variant is leading if every item before it can match nothing ([STATIC](./ARCH_STATIC_ANALYSIS.md)):
-- A leading `?` or `*` that matches nothing pushes nothing; the `Many` of a leading `?`, `*` or `+` goes right
-  before the `Variant` tag.
+A unit is a variant or one item of a `*` or `+`; an item is leading if every item before it in its unit can match
+nothing ([STATIC](./ARCH_STATIC_ANALYSIS.md)):
+- A leading `?` or `*` that matches nothing pushes nothing; the `Many` tags of the leading `?`, `*` and `+` go at
+  the unit's end, in item order: right before the `Case` tag, or at the end of the item.
 - A leading `*` or `+` puts `Open` first if its item cannot read a seed, else right after its first item.
 So nothing is pushed before a seed read ([LEFTREC](./ARCH_LEFTREC.md)).
 
@@ -65,8 +67,8 @@ So nothing is pushed before a seed read ([LEFTREC](./ARCH_LEFTREC.md)).
 
 ## Assemble
 
-`Assembler` reads the RPN from its last tag: a node's tag, then its children last to first; a variant's leading
-`Many` tags right after its `Variant` tag; a repetition's `Many(n)`, then its items first to last, then `Open`.
+`Assembler` reads the RPN from its last tag: a node's tag, then its children last to first; a unit's leading `Many`
+tags first, after its `Case` tag if a variant; a repetition's `Many(n)`, then its items first to last, then `Open`.
 
 - **Terminal** `TERM := "(" REGEX / LITERAL ";" CLOSURE ")" / REGEX / LITERAL` call `CLOSURE` to process the matched string or directly take the str with input lifetime. 
 - **Repetition** `REP := "(" PAT ";" INIT ";" FOLD ")"` call `INIT` and then `FOLD` assembled `PAT` repeatedly.

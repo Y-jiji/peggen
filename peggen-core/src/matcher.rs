@@ -1,169 +1,156 @@
+use crate::ix::{ErrorKind, ErrorMsg, Failable, Memo, TIx, Tag, Tail, VIx};
+use crate::stk::CallStack;
 use crate::ttll::{Checkpoint, TTLList};
-use crate::ix::TIx;
-use crate::{Assembler, Match, MatchNested, ErrorMsg, ErrorKind, Regex, TGIx, Tag, VIx};
+use crate::{Assembler, Callee, Match, Regex};
+use alloc::rc::Rc;
 use alloc::vec::Vec;
-use hashbrown::HashMap;
-use rustc_hash::FxBuildHasher;
 
-/// A call keeps a memo entry only with more branching points than this, and no message.
-const MEMO_BRANCHES: usize = 16;
+/// A call is stored only if running it again would cost more than this, in variants and items. `memo-all` stores
+/// every call; `memo-off` none, and looks none up.
+const THRESHOLD: usize = if cfg!(feature = "memo-off") {
+    usize::MAX
+} else if cfg!(feature = "memo-all") {
+    0
+} else {
+    16
+};
 
 /// **Matcher** phase 1 state: the atoms that generated variant code calls.
-/// * `ast` the tags so far, in prefix order.
-/// * `err` the messages, in recording order.
 /// * `inp` the input given to `new`.
 /// * `pos` how many bytes of `inp` are matched.
-/// * `act` the running group calls: type, group, start position, and whether a nested call marked it to grow.
-/// * `rec` the growing call: type, the seed's variant, reuse point, and the point a reuse moves to; `None` if none.
-/// * `hit` whether the growing call's seed was reused since its reuse point.
-/// * `cmp` the branching points so far: variants tried and `repeat` items started; never rewound.
-/// * `mem` the memo: at (position, group), `Some(len)` for a match of `len` bytes, `None` for `Mismatch`.
+/// * `err` the messages, in recording order.
+/// * `ppn` the tags so far, in prefix order.
+/// * `stk` the running group calls.
+/// * `mem` the memo.
 pub struct Matcher<'a> {
-    ast: TTLList<Tag<'a>>,
-    err: Vec<ErrorMsg<'a>>,
     inp: &'a str,
     pos: usize,
-    act: Vec<(TIx, TGIx, usize, bool)>,
-    rec: Option<(TIx, VIx, MatcherSnapshot, MatcherSnapshot)>,
-    hit: bool,
-    cmp: usize,
-    mem: HashMap<(usize, TGIx), Option<usize>, FxBuildHasher>,
-}
-
-/// **Failable** how matching an element ended; the caller can always rewind or go on.
-/// * `Success` matched; the next element goes on from here.
-/// * `Mismatch` no match before `%`; the choice tries the next variant.
-/// * `Failure` an element after `%` failed; the choice tries the `#[error]` variants after it.
-/// * `Fatal` no `#[error]` variant recovered: the parse ends; inside an `#[error]` pattern it becomes `Mismatch`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Failable {
-    Success,
-    Mismatch,
-    Failure,
-    Fatal,
-}
-
-/// **MatcherSnapshot** a point that `rewind` restores; it stays on the stack of the method that took it.
-/// * `ast` the checkpoint `rewind` undoes to; at the reuse point, a duplicate of the growing call's.
-/// * `own` a fresh `ckpt` taken at that point: a tag pushed at it lands after the seed.
-/// * `err` the message count.
-/// * `pos` the position.
-/// * `hit` whether the seed was reused since the reuse point.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct MatcherSnapshot {
-    ast: Checkpoint,
-    own: Checkpoint,
-    err: usize,
-    pos: usize,
-    hit: bool,
+    err: Vec<ErrorMsg<'a>>,
+    ppn: TTLList<Tag<'a>>,
+    stk: CallStack,
+    mem: Memo<'a>,
 }
 
 impl<'a> Matcher<'a> {
-    /// Starts at the front of `input` with no tags, no messages and an empty memo.
+    /// Starts at the front of `input` with no tags, no messages, no running call and an empty memo.
     pub fn new(input: &'a str) -> Self {
-        let (ast, err, act, mem) = (TTLList::new(), Vec::new(), Vec::new(), HashMap::default());
-        Matcher { ast, err, inp: input, pos: 0, act, rec: None, hit: false, cmp: 0, mem }
+        let (err, ppn, stk, mem) = (Vec::new(), TTLList::new(), CallStack::default(), Memo::default());
+        Matcher { inp: input, pos: 0, err, ppn, stk, mem }
     }
 
-    
-    /// Ends phase 1. `Success` with no input left: runs each `Hole`'s call again in its place, then `Ok` with an
-    /// `Assembler` over the list, and messages. Else `Err` with messages, plus a `Fatal` "parsing stops here" over the
-    /// input left unless `done` is `Fatal`. Panics if a hole's call fails again.
+    /// Ends phase 1. `Success` with no input left: runs each `Hole`'s call and each `Tail`'s items again in its place,
+    /// dropping their messages, then `Ok` with an `Assembler` over the tags, and messages. Else `Err` with messages,
+    /// plus a `Fatal` "parsing stops here" over the input left. Panics if a hole or tail fails again.
     /// Caller obligation: `done` is what the last element returned.
     pub fn end(mut self, done: Failable) -> Result<(Assembler<'a>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
-        match done {
-            Failable::Success if self.pos == self.inp.len() => {
-                let mut out = TTLList::new();
-                let mut stack = Vec::from([core::mem::replace(&mut self.ast, TTLList::new()).finalize()]);
-                while let Some(read) = stack.last_mut() {
-                    match read.next() {
-                        Some(Tag::Hole(call, pos)) => {
-                            let err = self.err.len();
-                            self.pos = pos;
-                            let same = call(&mut self) == Failable::Success && self.err.len() == err;
-                            assert!(same, "peggen: a memoized call ran again to another result");
-                            stack.push(core::mem::replace(&mut self.ast, TTLList::new()).finalize());
+        if done == Failable::Success && self.pos == self.inp.len() && !self.mem.hit {
+            return Ok((Assembler::new(self.ppn), self.err));
+        }
+        if done == Failable::Success && self.pos == self.inp.len() {
+            let mut out = TTLList::new();
+            let mut stack = Vec::from([core::mem::replace(&mut self.ppn, TTLList::new()).finalize()]);
+            while let Some(read) = stack.last_mut() {
+                match read.next() {
+                    Some(Tag::Hole(call, pos)) => {
+                        let err = self.err.len();
+                        self.pos = pos;
+                        assert!(call(&mut self) == Failable::Success, "peggen: a memoized call failed again");
+                        self.err.truncate(err);
+                        stack.push(core::mem::replace(&mut self.ppn, TTLList::new()).finalize());
+                    }
+                    Some(Tag::Tail(sep, item, pos, size)) => {
+                        let err = self.err.len();
+                        self.pos = pos;
+                        for _ in 0..size {
+                            let fine = sep(&mut self) == Failable::Success && item(&mut self) == Failable::Success;
+                            assert!(fine, "peggen: a memoized repetition failed again");
                         }
-                        Some(tag) => {
-                            out.push(tag, &mut out.ckpt());
-                        }
-                        None => {
-                            stack.pop();
-                        }
+                        self.err.truncate(err);
+                        stack.push(core::mem::replace(&mut self.ppn, TTLList::new()).finalize());
+                    }
+                    Some(tag) => {
+                        out.push(tag, &mut out.ckpt());
+                    }
+                    None => {
+                        stack.pop();
                     }
                 }
-                Ok((Assembler::new(out), self.err))
             }
-            Failable::Fatal => Err(self.err),
-            _ => {
-                let span = &self.inp[self.pos..];
-                self.err.push(ErrorMsg { span, kind: ErrorKind::Fatal, text: "parsing stops here" });
-                Err(self.err)
-            }
+            return Ok((Assembler::new(out), self.err));
         }
+        let span = &self.inp[self.pos..];
+        self.err.push(ErrorMsg { span, kind: ErrorKind::Fatal, text: "parsing stops here" });
+        Err(self.err)
     }
 
     /// Records a message of `kind` over the input from the start of the innermost running group call, or from the
     /// front if none runs, to the current position. An `#[error]` variant calls it last, so it covers what it ate.
     pub fn message(&mut self, kind: ErrorKind, text: &'static str) {
-        let from = self.act.last().map_or(0, |call| call.2);
+        let from = self.stk.top().map_or(0, |top| top.0);
         self.err.push(ErrorMsg { span: &self.inp[from..self.pos], kind, text });
     }
 
     /// Eats `lit` at the front. `Mismatch` if the input does not start with it.
     pub fn literal(&mut self, lit: &str) -> Failable {
-        match {
-            let this = &self;
-            &this.inp[this.pos..]
-        }.starts_with(lit) {
-            true => {
-                self.pos += lit.len();
-                Failable::Success
-            }
-            false => Failable::Mismatch,
+        if !self.inp[self.pos..].starts_with(lit) {
+            return Failable::Mismatch;
         }
+        self.pos += lit.len();
+        Failable::Success
     }
 
     /// Eats what `rx` matches at the front and pushes `Text`. `Mismatch` if nothing matches there.
     pub fn regex(&mut self, rx: &Regex) -> Failable {
-        match rx.find({
-            let this = &self;
-            &this.inp[this.pos..]
-        }) {
-            Some(end) => {
-                let text = &self.inp[self.pos..self.pos + end];
-                self.ast.push(Tag::Text(text), &mut self.ast.ckpt());
-                self.pos += end;
-                Failable::Success
-            }
-            None => Failable::Mismatch,
-        }
+        let Some(end) = rx.find(&self.inp[self.pos..]) else {
+            return Failable::Mismatch;
+        };
+        let text = &self.inp[self.pos..self.pos + end];
+        self.ppn.push(Tag::Text(text), &mut self.ppn.ckpt());
+        self.pos += end;
+        Failable::Success
     }
 
     /// Eats the spaces `rx` matches at the front; pushes nothing; never misses.
     pub fn skip(&mut self, rx: &Regex) {
-        if let Some(end) = rx.find({
-            let this = &self;
-            &this.inp[this.pos..]
-        }) {
+        if let Some(end) = rx.find(&self.inp[self.pos..]) {
             self.pos += end;
         }
     }
 
-    /// Matches at most `max` items, `sep` before each but the first; an item that misses or eats nothing is rewound
-    /// and ends them. Then pushes a `Many` tag before the items, at a duplicate of its start's `ast` if the seed was
-    /// read in place, else of its `own`. `Failure` and `Fatal` pass on; `Mismatch`, rewound, if fewer than `min`
-    /// matched. Fulfills `TTLList::push`'s obligation.
+    /// Matches at most `max` items, `sep` before each but the first; an item that misses or eats nothing is rolled
+    /// back and ends them. Past the first item, a stored tail that fits replaces the rest, as one `Tail` tag; a run
+    /// that `max` did not cut stores its tails after items costing over `THRESHOLD`. Pushes `Many` before the items.
+    /// `Failure` passes on; `Mismatch`, rolled back, if fewer than `min` matched.
+    /// SADDLER: SHAME(TALLFUNC)
     pub fn repeat(
-        &mut self, min: usize, max: usize, 
-        sep: fn(&mut Self) -> Failable, 
+        &mut self, min: usize, max: usize,
+        sep: fn(&mut Self) -> Failable,
         item: fn(&mut Self) -> Failable,
     ) -> Failable {
-        let start = self.snapshot();
+        let (pos, err, mut ppn) = self.snapshot();
+        let (key, mut since, mut cut, mut lent) = ((item as usize, sep as usize), self.mem.cnt, false, 0);
+        let (mut ends, mut offs, mut marks) = (Vec::new(), Vec::new(), Vec::new());
         let mut count = 0;
-        while count < max {
-            let snap = self.snapshot();
-            self.cmp += 1;
+        loop {
+            if count == max {
+                cut = true;
+                break;
+            }
+            let found = (count > 0).then(|| self.mem.rep.get(&(key.0, key.1, self.pos))).flatten();
+            if let Some((tail, at)) = found.filter(|(tail, at)| tail.size - at <= max - count) {
+                let size = tail.size - at;
+                lent = tail.msgs.len() - tail.offs[*at];
+                self.err.extend_from_slice(&tail.msgs[tail.offs[*at]..]);
+                if size > 0 {
+                    self.ppn.push(Tag::Tail(sep, item, self.pos, size), &mut self.ppn.ckpt());
+                    self.mem.hit = true;
+                }
+                self.pos = tail.last;
+                count += size;
+                break;
+            }
+            self.mem.cnt += 1;
+            let (at, mark, back) = self.snapshot();
             let step = match count > 0 {
                 true => match sep(self) {
                     Failable::Success => item(self),
@@ -172,188 +159,179 @@ impl<'a> Matcher<'a> {
                 false => item(self),
             };
             match step {
-                Failable::Success if self.pos > snap.pos => count += 1,
+                Failable::Success if self.pos > at => {
+                    count += 1;
+                    ends.push(self.pos);
+                    offs.push(mark - err);
+                    if self.mem.cnt - since > THRESHOLD {
+                        marks.push(count);
+                        since = self.mem.cnt;
+                    }
+                }
                 Failable::Success | Failable::Mismatch => {
-                    self.rewind(snap);
+                    self.rollback(at, mark, back);
                     break;
                 }
-                other => return other,
+                Failable::Failure => return Failable::Failure,
+            }
+        }
+        if !cut && !marks.is_empty() {
+            offs.push(self.err.len() - err - lent);
+            let (msgs, last) = (self.err[err..].to_vec(), self.pos);
+            let tail = Rc::new(Tail { offs, msgs, size: count, last });
+            for at in marks {
+                self.mem.rep.insert((key.0, key.1, ends[at - 1]), (tail.clone(), at));
             }
         }
         if count < min {
-            self.rewind(start);
+            self.rollback(pos, err, ppn);
             return Failable::Mismatch;
         }
-        let mut at = if self.hit { start.ast } else { start.own };
-        self.ast.push(Tag::Many(count), &mut at);
+        self.ppn.push(Tag::Many(count), &mut ppn);
         Failable::Success
     }
 
-    /// Calls `Ty`'s variants in `SET` as `enter` does; `Ty` is not `nullable`, so every call eats input.
-    pub fn group<Ty: MatchNested, const SET: u128>(&mut self) -> Failable {
-        self.enter::<Ty, SET>()
-    }
-
-    /// Calls `Ty`'s variants in `SET`; `0`: all but `Ty::ERROR`. At `rec`'s reuse point, takes a seed of `Ty` with its
-    /// variant in `SET`. Else `Mismatch` if `Ty` grows here or this group runs here, marking `Ty`'s outermost call
-    /// here. Else a memo entry under an earlier call, or the variants: tag pushed, as `repeat` pushes, `rescue`, `grow`
-    /// if marked, memo. Fulfills `grow`'s obligation and `TTLList::push`'s.
+    /// Calls `Ty`'s variants in `SET`; `0`: all but `Ty::ERROR`. `CallStack::trypush` gives `Mismatch`, a running
+    /// seed (copying its tags), or a new call, which hides `Ty`'s older calls here; so, called by another call and
+    /// with no other type it reaches running here (`CallStack::reach`), it may be in the memo. Else it grows in
+    /// rounds: a round's first match, or a `Failure`'s first matching `#[error]` variant, replaces a shorter seed.
+    /// Unrecovered `Failure` escalates from where it failed.
     /// SADDLER: SHAME(TALLFUNC)
-    pub(crate) fn enter<Ty: Match, const SET: u128>(&mut self) -> Failable {
-        let (owner, kind, set) = const {
+    pub fn choose<Ty: Match, const SET: u128>(&mut self) -> Failable {
+        let (typ, set) = const {
             let every = if Ty::VNAME.is_empty() { 0 } else { u128::MAX >> (128 - Ty::VNAME.len()) };
-            let set = if SET == 0 { every & !Ty::ERROR } else { SET };
-            (TGIx::of(Ty::TITLE, set), TIx::of(Ty::TITLE), set)
+            (TIx::of(Ty::TITLE), if SET == 0 { every & !Ty::ERROR } else { SET })
         };
-        if let Some((typ, vix, from, after)) = self.rec {
-            if typ == kind && set >> vix.0 & 1 == 1 && self.snapshot() == from {
-                self.rewind(after);
+        let (pos, mark, ppn) = self.snapshot();
+        let root = self.stk.top().is_none();
+        match self.stk.trypush(typ, set, pos, mark, ppn) {
+            Err(()) => return Failable::Mismatch,
+            Ok(Some((end, _, seg))) => {
+                self.ppn.copy(seg, &mut self.ppn.ckpt());
+                self.pos = end;
                 return Failable::Success;
             }
+            Ok(None) => {}
         }
-        let (pos, cmp) = (self.pos, self.cmp);
-        let growing = self.rec.is_some_and(|(typ, _, from, _)| typ == kind && from.pos == pos);
-        let first = self.act.len() - self.act.iter().rev().take_while(|call| call.2 == pos).count();
-        if growing || self.act[first..].iter().any(|call| call.1 == owner) {
-            if let Some(call) = self.act[first..].iter_mut().find(|call| call.0 == kind) {
-                call.3 = true;
-            }
-            return Failable::Mismatch;
-        }
-        let free = self.act.last().is_some_and(|call| call.2 != pos);
-        match free.then(|| self.mem.get(&(pos, owner)).copied()).flatten() {
-            Some(None) => return Failable::Mismatch,
-            Some(Some(len)) => {
-                self.ast.push(Tag::Hole(Self::enter::<Ty, SET>, pos), &mut self.ast.ckpt());
-                self.pos += len;
-                return Failable::Success;
-            }
-            None => {}
-        }
-        self.act.push((kind, owner, pos, false));
-        let start = self.snapshot();
-        let mut rest = set;
-        let mut done = Failable::Mismatch;
-        while rest != 0 && done == Failable::Mismatch {
-            let vix = VIx(rest.trailing_zeros() as u16);
-            rest &= rest - 1;
-            self.cmp += 1;
-            self.rewind(start);
-            done = match Ty::variant(self, vix) {
-                Failable::Success => {
-                    let mut root = if self.hit { start.ast } else { start.own };
-                    self.ast.push(Tag::Variant(vix), &mut root);
-                    match self.act.last().is_some_and(|call| call.3) {
-                        true => self.grow::<Ty>(vix, set, start, root),
-                        false => Failable::Success,
-                    }
-                }
-                Failable::Mismatch => Failable::Mismatch,
-                Failable::Failure => self.rescue::<Ty>(vix, start),
-                Failable::Fatal => Failable::Fatal,
-            };
-        }
-        if done == Failable::Mismatch {
-            self.rewind(start);
-        }
-        self.act.pop();
-        let keep = free && self.cmp - cmp > MEMO_BRANCHES && self.err.len() == start.err;
-        match done {
-            Failable::Success if keep => self.mem.insert((pos, owner), Some(self.pos - pos)),
-            Failable::Mismatch if keep => self.mem.insert((pos, owner), None),
-            _ => None,
-        };
-        done
-    }
-
-    /// Grows `Ty`'s marked call from `start`; its tag of variant `label` was pushed at `root`. Reuse point: `start`'s
-    /// position right after `root`'s last operation, no reuse yet. Each try of `set` starts there; the first eating
-    /// past the seed pushes a new tag at `root`; unless it reused the seed, `unlink` at `root` first drops it.
-    /// Caller obligation: `enter` calls it after its first match. Fulfills `TTLList`'s obligations.
-    fn grow<Ty: Match>(&mut self, mut label: VIx, set: u128, start: MatcherSnapshot, mut root: Checkpoint) -> Failable {
-        let owner = const { TIx::of(Ty::TITLE) };
-        let outer = self.rec;
-        let mut kept = self.hit;
-        let done = 'round: loop {
-            let snap = self.snapshot();
-            let from = MatcherSnapshot { ast: root, pos: start.pos, hit: false, ..snap };
-            let after = MatcherSnapshot { pos: snap.pos, hit: true, ..from };
-            self.rec = Some((owner, label, from, after));
-            let mut rest = set;
-            while rest != 0 {
-                let vix = VIx(rest.trailing_zeros() as u16);
-                rest &= rest - 1;
-                self.rewind(from);
-                self.cmp += 1;
-                match Ty::variant(self, vix) {
-                    Failable::Success if self.pos > snap.pos => {
-                        if !self.hit {
-                            self.ast.unlink(&mut root);
-                            kept = start.hit;
+        let free = THRESHOLD != usize::MAX && !root && {
+            if !self.mem.ret.contains_key(&typ) {
+                let (mut seen, mut todo) = (Vec::from([typ]), Vec::from([Ty::LEFT]));
+                while let Some(list) = todo.pop() {
+                    for &Callee(title, left) in list {
+                        let kind = TIx::of(title);
+                        if !seen.contains(&kind) {
+                            seen.push(kind);
+                            todo.push(left());
                         }
-                        self.ast.push(Tag::Variant(vix), &mut root);
-                        label = vix;
-                        continue 'round;
                     }
-                    Failable::Success | Failable::Mismatch => {}
-                    Failable::Failure => break 'round self.rescue::<Ty>(vix, start),
-                    Failable::Fatal => break 'round Failable::Fatal,
                 }
+                seen.remove(0);
+                seen.sort_unstable();
+                self.mem.ret.insert(typ, seen);
             }
-            self.rewind(after);
-            self.hit = kept;
-            break 'round Failable::Success;
+            !self.stk.reach(&self.mem.ret[&typ])
         };
-        self.rec = outer;
-        done
-    }
-
-    /// After `Ty`'s variant `vix` returned `Failure`, rewinds to `start` and tries the `ERROR` run after `vix`; the
-    /// first that matches gets its tag, pushed as `repeat` pushes: `Success`. Else `Fatal`, with a message over what
-    /// the failed try ate.
-    /// Caller obligation: the call that took `start` is running, and `vix`'s try began at or after it.
-    fn rescue<Ty: Match>(&mut self, vix: VIx, start: MatcherSnapshot) -> Failable {
-        let span = &self.inp[start.pos..self.pos];
-        self.rewind(start);
-        let after = Ty::ERROR.checked_shr(vix.0 as u32 + 1).unwrap_or(0);
-        for fix in vix.0 + 1..vix.0 + 1 + (!after).trailing_zeros() as u16 {
-            self.cmp += 1;
-            match Ty::variant(self, VIx(fix)) {
-                Failable::Success => {
-                    let mut at = if self.hit { start.ast } else { start.own };
-                    self.ast.push(Tag::Variant(VIx(fix)), &mut at);
-                    return Failable::Success;
-                }
-                Failable::Mismatch | Failable::Failure | Failable::Fatal => self.rewind(start),
+        if let Some((out, end, list)) = free.then(|| self.mem.tab.get(&(typ, set, pos))).flatten() {
+            let (out, end) = (*out, *end);
+            self.err.extend_from_slice(list);
+            self.stk.pop();
+            if out == Failable::Success {
+                self.ppn.push(Tag::Hole(Self::choose::<Ty, SET>, pos), &mut self.ppn.ckpt());
+                self.mem.hit = true;
             }
+            self.pos = end;
+            return out;
         }
-        let text = "no match after `%`, and no `#[error]` variant matched";
-        self.err.push(ErrorMsg { span, kind: ErrorKind::Fatal, text });
-        Failable::Fatal
+        let base = self.mem.cnt;
+        let (mut miss, mut done, mut seeded) = (0u128, 0u128, false);
+        let fail = 'grow: loop {
+            let (_, end, err, mut ppn, hits) = self.stk.top().expect("peggen: `choose` lost its call");
+            let mut rest = set & !miss;
+            let first = loop {
+                if rest == 0 {
+                    break None;
+                }
+                let bit = rest & rest.wrapping_neg();
+                rest ^= bit;
+                if done & bit != 0 {
+                    break 'grow false;
+                }
+                let vix = VIx(bit.trailing_zeros() as u16);
+                self.rollback(pos, err, ppn);
+                self.mem.cnt += 1;
+                let since = self.stk.top().map_or(0, |top| top.4);
+                let found = match Ty::variant(self, vix) {
+                    Failable::Success => Some(vix),
+                    Failable::Mismatch => None,
+                    Failable::Failure => {
+                        let after = Ty::ERROR.checked_shr(vix.0 as u32 + 1).unwrap_or(0);
+                        let mut fixes = (vix.0 + 1..vix.0 + 1 + (!after).trailing_zeros() as u16).map(VIx);
+                        let (fail, kept) = (self.pos, self.err.split_off(err));
+                        let fix = fixes.find(|&fix| {
+                            self.rollback(pos, err, ppn);
+                            self.mem.cnt += 1;
+                            Ty::variant(self, fix) == Failable::Success
+                        });
+                        if fix.is_none() {
+                            self.err.truncate(err);
+                            self.err.extend(kept);
+                            self.pos = fail;
+                            break 'grow true;
+                        }
+                        fix
+                    }
+                };
+                match (self.stk.top().is_some_and(|top| top.4 == since), found) {
+                    (true, Some(_)) => done |= bit,
+                    (true, None) => miss |= bit,
+                    (false, _) => {}
+                }
+                if let Some(tag) = found {
+                    break Some((vix, tag));
+                }
+            };
+            match first {
+                Some((vix, tag)) if self.pos > end || !seeded => {
+                    if seeded {
+                        self.ppn.unlink(&mut ppn);
+                    }
+                    self.ppn.push(Tag::Variant(tag), &mut ppn);
+                    self.stk.seed(vix, self.pos, self.err.len(), ppn);
+                    seeded = true;
+                    if self.stk.top().is_some_and(|top| top.4 == hits) {
+                        break 'grow false;
+                    }
+                }
+                _ => break 'grow false,
+            }
+        };
+        let (end, err, ppn, _) = self.stk.pop();
+        let out = match (fail, seeded) {
+            (true, _) => Failable::Failure,
+            (false, true) => Failable::Success,
+            (false, false) => Failable::Mismatch,
+        };
+        if !fail {
+            self.rollback(end, err, ppn);
+        }
+        if free && self.mem.cnt - base > THRESHOLD {
+            self.mem.tab.insert((typ, set, pos), (out, self.pos, self.err[mark..].to_vec()));
+            self.mem.cnt = base;
+        }
+        out
     }
 
-    /// The current checkpoint, message count, position and reuse flag. At the growing call's reuse point, where all
-    /// but `ast` equal that point, it returns that point, whose checkpoint duplicates the growing call's, so a call
-    /// starting there that reads the seed pushes its tag before the seed.
-    fn snapshot(&self) -> MatcherSnapshot {
-        let (ast, err, pos, hit) = (self.ast.ckpt(), self.err.len(), self.pos, self.hit);
-        let now = MatcherSnapshot { ast, own: ast, err, pos, hit };
-        match self.rec {
-            Some((_, _, from, _)) if MatcherSnapshot { ast: from.ast, ..now } == from => from,
-            _ => now,
-        }
+    /// The position, message count and a fresh checkpoint.
+    fn snapshot(&self) -> (usize, usize, Checkpoint) {
+        (self.pos, self.err.len(), self.ppn.ckpt())
     }
 
-    /// Moves to `snap`: undoes the list to its checkpoint, and sets messages, position and reuse flag to its own;
-    /// `snap` may have a further position, as `after` does. Panics if `snap` holds more messages.
-    /// Caller obligation: `snap` was taken from this matcher by a method that is still running, which fulfills
-    /// `TTLList::undo`'s.
-    fn rewind(&mut self, snap: MatcherSnapshot) {
-        let fits = snap.err <= self.err.len();
-        assert!(fits, "peggen: `rewind` got a snapshot from another matcher or from a later point");
-        self.ast.undo(snap.ast);
-        self.err.truncate(snap.err);
-        self.pos = snap.pos;
-        self.hit = snap.hit;
+    /// Back to `pos` with `err` messages, the tags undone to `ppn`. Panics if `err` is past the messages.
+    /// Caller obligation: `ppn` is valid, which fulfills `TTLList::undo`'s.
+    fn rollback(&mut self, pos: usize, err: usize, ppn: Checkpoint) {
+        assert!(err <= self.err.len(), "peggen: `rollback` got more messages than are recorded");
+        self.ppn.undo(ppn);
+        self.err.truncate(err);
+        self.pos = pos;
     }
 }
