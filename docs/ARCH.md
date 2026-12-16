@@ -24,6 +24,10 @@ Each variant is a sequence of combinations of terminal / repetition / choice / c
 - **Choice** Assemble `Type` using its sequence recursively. 
 - **Commit** This is a no-op in assemble stage. It only provides a sense of "what is an error".  
 
+## Data Structures
+
+- **Time Travel Linked List** [TTLL](./ARCH_UNDO_LINKEDLIST.md)
+
 ## Semantics
 
 - **Original PEG** [PEG](./ARCH_PEG.md)

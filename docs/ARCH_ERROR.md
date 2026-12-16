@@ -35,3 +35,9 @@ def choice(A, input, pos):
 ```
 
 - In a grow round, the seed is one terminal standing for `input[pos : pos + len(seed.str)]`; `var.errors` see it too.
+
+## Messages
+
+- Every `#[error]` variant that matches pushes its message; backtracking past it drops the message.
+- A failure that no `#[error]` variant recovers pushes no message: it escalates as `recover` up to the start rule.
+- When the start rule does not match the whole input, `parse` returns `Err` with the messages kept, plus one `Fatal` message over the input left.
