@@ -25,15 +25,25 @@ def choose(A, input, pos):
 
 ## Optimization
 
-A call stops after its first round if no `trypush` in that round found its entry (its `count` in
+A call stops after its first round if no `trypush` in that round found its entry (its `hitcnt` in
 [STK](./ARCH_STACK.md) is 0): a second round would reach the same first match, no longer than the seed.
 
 A variant that cannot reach `A` at `pos` gives the same result in every round of one `choose(A, input, pos)`:
 it never reads `A`'s seed, and other running calls keep their seeds until `choose` returns.
 
 Implementation:
-1. In static analysis, mark variants that reach `A` at the same position; calls after prefixes that can match empty count.
+1. In static analysis, mark variants that reach `A` at the same position; calls made by leading `?` and `*` items
+   count ([STATIC](./ARCH_STATIC_ANALYSIS.md)).
 2. Run an unmarked variant at most once per `choose(A, input, pos)`, and reuse its result in later rounds.
 3. Run marked variants in every round.
 
+## Seeds in the RPN
 
+A call reads a seed in place: the seed's tags are the last ones in the list.
+- Nothing is pushed before a seed read: a leading `?` or `*` that matches nothing pushes nothing, one that matches
+  eats input so no seed read follows at `pos`, and a leading `*` or `+` whose item can read a seed puts `Open` after
+  that item ([ARCH](./ARCH.md) Tags).
+- A new seed holds the old one as its leftmost descendant: a match that reads no seed of this growth is round 1's
+  first match, which is not longer.
+- A match that reads an outer seed while an inner growth's seed is listed after it is not kept: it reads no seed of
+  the inner growth, so it is that growth's round 1 match, which is not longer.

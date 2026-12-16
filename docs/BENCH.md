@@ -12,10 +12,10 @@
 
 | item | implementations | report |
 |---|---|---|
-| rust registry | peggen, pest, syn | [RUST-REGISTRY](bench/RUST-REGISTRY.md) |
-| rust registry:mutant | peggen, pest, syn | [RUST-REGISTRY-MUTANT](bench/RUST-REGISTRY-MUTANT.md) |
-| json canada | peggen, pest, serde, simd | [JSON-CANADA](bench/JSON-CANADA.md) |
-| json citm_catalog | peggen, pest, serde, simd | [JSON-CITM_CATALOG](bench/JSON-CITM_CATALOG.md) |
-| json twitter | peggen, pest, serde, simd | [JSON-TWITTER](bench/JSON-TWITTER.md) |
-| sql sqllogictest | peggen, sqlparser, sqlite | [SQL-SQLLOGICTEST](bench/SQL-SQLLOGICTEST.md) |
-| sql sqllogictest:mutant | peggen, sqlparser, sqlite | [SQL-SQLLOGICTEST-MUTANT](bench/SQL-SQLLOGICTEST-MUTANT.md) |
+| rust registry | peggen, pest, syn | [RUST-REGISTRY](./BENCH_RUST-REGISTRY.md) |
+| rust registry:mutant | peggen, pest, syn | [RUST-REGISTRY-MUTANT](./BENCH_RUST-REGISTRY-MUTANT.md) |
+| json canada | peggen, pest, serde, simd | [JSON-CANADA](./BENCH_JSON-CANADA.md) |
+| json citm_catalog | peggen, pest, serde, simd | [JSON-CITM_CATALOG](./BENCH_JSON-CITM_CATALOG.md) |
+| json twitter | peggen, pest, serde, simd | [JSON-TWITTER](./BENCH_JSON-TWITTER.md) |
+| sql sqllogictest | peggen, sqlparser, sqlite | [SQL-SQLLOGICTEST](./BENCH_SQL-SQLLOGICTEST.md) |
+| sql sqllogictest:mutant | peggen, sqlparser, sqlite | [SQL-SQLLOGICTEST-MUTANT](./BENCH_SQL-SQLLOGICTEST-MUTANT.md) |
