@@ -6,7 +6,7 @@ mod ix;         pub use ix::{Tag, VIx, Failable, ErrorMsg, ErrorKind};
 mod apply;      pub use apply::*;
 mod dfa;        pub use dfa::Regex;
 mod rpn;
-mod reach;      pub use reach::{Node, Rule, lateopen};
+mod reach;      pub use reach::{Node, NodeRef, Rule, lateopen};
 mod stk;
 mod matcher;    pub use matcher::{Matcher, Layout};
 mod grammar;    pub use grammar::{Match, MatchVariant, MatchNested, mask};

@@ -1,5 +1,9 @@
 # Memorization
 
+Requirements: 
+- Store and access are both O(1)
+- With/without memorization, parse should give the same result
+
 Memorize `choose`:
 - `count`: the cost of running this call again: 1 per terminal, `repeat` and `choose` it runs, nested calls' included; a stored or hit call costs one lookup, so it returns 1.
 - Only calls whose count passes `THRESHOLD` are stored: a cheaper call costs less to run again than to keep its entry.
@@ -23,10 +27,8 @@ Memorize `repeat`:
 - A repetition from `pos` scans to its end, so starts that reach the same position `q` after a body would scan the same tail again; PEG repetition is greedy and never backtracks, so the tail after `q` is the same for every start, as in Ford's desugaring of `e*` into a memoized non-terminal.
 - Iterations add to `count`, so a long repetition does not look cheap to its caller.
 - `max` cuts a run, so only uncut runs store tails; with fewer iterations left, a greedy tail is a prefix of the stored one.
-- An entry keeps no tags: the tail's last position, its size, and the range of its messages in the message list the
-  memo owns; a run copies its messages there once, so `steps[i:]` costs no copy.
-- A tail hit pushes a `Tail` (sep, body, start, steps) for its steps, starting at `F` like an item
-  ([RPN](./ARCH_RPN_LIST.md)); `Matcher::end` replays it, putting each step in front of the previous one.
+- An entry keeps no tags: the tail's end, size and range in the memo's message list, where a run copies its messages
+  once; a hit pushes a `Tail` (sep, body, start, steps), which `Matcher::end` replays as `repeat` pushes.
 
 ```
 def repeat(R, input, pos, memo):              # R: body, sep, min, max
@@ -72,12 +74,9 @@ Left Recursion:
 
 Periodic Checkpointing Left Recursion: 
 - A growth's result starts at `pos`, so no other start reuses it; growths of `A` at many starts cost quadratic rounds, as a repetition does.
-- `direct` ([STATIC](./ARCH_STATIC_ANALYSIS.md)): every marked variant of `A` has a call to `A` as its first item and comes before every unmarked one. A round then tries the marked variants on the seed ending at `e`, and otherwise reaches round 1's first match, which ends growth: the same at every start; hence the key `(A, e)`.
-- As in `repeat`, an entry keeps no tags: the growth that stored it may be rolled back, which removes its tags. It
-  keeps the final seed, the number of rounds after `e`, and the range of their messages in a message list the memo
-  owns; a growth copies its messages after its first mark there once.
-- A hit pushes a `Grow` (grow, start, seed, rounds) for the rounds after `e`, which `Matcher::end` replays: it seeds
-  `A` at `start` with `seed`, then runs that many rounds. A hit costs 1.
+- With `direct` ([STATIC](./ARCH_STATIC_ANALYSIS.md)), a round tries the marked variants on the seed ending at `e`, and otherwise reaches round 1's first match, which ends growth: the same at every start; hence the key `(A, e)`.
+- As in `repeat`, an entry keeps no tags: the final seed, the rounds after `e` and their message range; a hit pushes
+  a `Grow` (grow, start, seed, rounds), which `Matcher::end` replays by seeding `A` at `start` and running the rounds.
 
 ```
     ...                                    # grow loop: the seed just took a new end e

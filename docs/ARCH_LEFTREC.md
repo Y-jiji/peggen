@@ -22,6 +22,8 @@ def choose(A, input, pos):
 
 - `len = 0` means no seed: no called non-terminal accepts the empty string, as only `peggen::parse` takes a `nullable` one. A nested call reads the entry of its own type at `pos`, so calls of other types in between cannot hide it.
 - Each round is an ordered choice: its first match replaces the seed only if it is longer; otherwise growth ends.
+- A call reads its seed in place, as the last tags in the list ([RPN](./ARCH_RPN_LIST.md)); a kept match reads the
+  seed of its own growth, as one that does not is that growth's round 1 match, which is not longer.
 
 ## Optimization
 
@@ -32,18 +34,6 @@ A variant that cannot reach `A` at `pos` gives the same result in every round of
 it never reads `A`'s seed, and other running calls keep their seeds until `choose` returns.
 
 Implementation:
-1. In static analysis, mark the variants that, or whose `#[error]` variants right after them, reach `A` at the same
-   position; calls made by leading `?` and `*` items count ([STATIC](./ARCH_STATIC_ANALYSIS.md)).
+1. In static analysis, mark variants that reach `A` at the same position ([STATIC](./ARCH_STATIC_ANALYSIS.md)).
 2. Run an unmarked variant at most once per `choose(A, input, pos)`, and reuse its result in later rounds.
 3. Run marked variants in every round.
-
-## Seeds in the RPN
-
-A call reads a seed in place: the seed's tags are the last ones in the list.
-- Nothing is pushed before a seed read: a leading `?` or `*` that matches nothing pushes nothing, one that matches
-  eats input so no seed read follows at `pos`, and a leading `*` or `+` whose item can read a seed puts `Open` after
-  that item ([ARCH](./ARCH.md) Tags).
-- A new seed holds the old one as its leftmost descendant: a match that reads no seed of this growth is round 1's
-  first match, which is not longer.
-- A match that reads an outer seed while an inner growth's seed is listed after it is not kept: it reads no seed of
-  the inner growth, so it is that growth's round 1 match, which is not longer.

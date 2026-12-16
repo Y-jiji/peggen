@@ -7,7 +7,7 @@ use syn::Ident;
 /// `#[parse]` rule, or not a `#[parse]` or `#[error]` variant in an `#[error]` rule; a field bound twice or never;
 /// `var =` next to an end-of-rule closure; `_` at a rule's start or end, where `trim` decides; an empty literal; a
 /// regex that can match the empty string; a rule that can match the empty string, unless `nullable`; more than 128
-/// variants.
+/// variants. Then numbers each case's leading groups through `lead::order`.
 pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.type_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
@@ -29,6 +29,10 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
         let (Attr::Parse(body) | Attr::Error(_, body)) = &mut grammar.cases[case].attrs;
         body.items = items;
         done?;
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &mut grammar.cases[case].attrs;
+        let mut next = 0;
+        crate::lead::order(&mut body.items, true, &mut next);
+        body.leads = next;
         let entry = &grammar.cases[case];
         let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs;
         let mut elems = body.items.front.iter().chain(body.items.after.iter().flatten());

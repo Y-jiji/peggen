@@ -26,6 +26,24 @@ pub struct Rule {
     pub call: &'static [(&'static Node, u128)],
 }
 
+/// **NodeRef** a type's `Node` behind a raw pointer. Constant validation follows references into statics, so two
+/// `#[peggen]` statics that read each other's `Match::NODE` as `&'static Node` form a cycle; it does not follow raw
+/// pointers, so through `NodeRef` they do not.
+#[derive(Clone, Copy)]
+pub struct NodeRef(*const Node);
+
+impl NodeRef {
+    /// Points at `node`.
+    pub const fn new(node: &'static Node) -> Self {
+        NodeRef(node)
+    }
+
+    /// The node it points at; sound, as `new` takes only a `&'static Node`.
+    pub const fn get(self) -> &'static Node {
+        unsafe { &*self.0 }
+    }
+}
+
 /// **Reach** the types a root type reaches before eating input, and through which of its variants.
 /// * `tixs` the reached types, sorted.
 /// * `vias` per reached type, the root's variants that, with the `#[error]` variants right after them, reach it.
@@ -151,11 +169,10 @@ const fn widen(node: &'static Node, mask: u128) -> u128 {
     let mut out = base;
     let mut var = 0;
     while var < count {
-        if base >> var & 1 == 1 {
-            let after = node.errs.checked_shr(var as u32 + 1).unwrap_or(0);
-            let width = (!after).trailing_zeros();
+        if base >> var & 1 == 1 && var + 1 < 128 {
+            let width = (!(node.errs >> (var + 1))).trailing_zeros();
             let run = if width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
-            out |= run.checked_shl(var as u32 + 1).unwrap_or(0);
+            out |= run << (var + 1);
         }
         var += 1;
     }
@@ -218,7 +235,7 @@ impl Reach {
     }
 }
 
-/// Per-type results, each evaluated once per type at compile time: `TABLE` is `Reach::of(Self::NODE)`, `MARKS` the
+/// Per-type results, each evaluated once per type at compile time: `TABLE` is `Reach::of(Self::NODE.get())`, `MARKS` the
 /// marked variants, those whose reach holds the type itself.
 pub(crate) trait Analyzed: Match {
     const TABLE: Reach;
@@ -226,7 +243,7 @@ pub(crate) trait Analyzed: Match {
 }
 
 impl<Ty: Match> Analyzed for Ty {
-    const TABLE: Reach = Reach::of(Ty::NODE);
+    const TABLE: Reach = Reach::of(Ty::NODE.get());
     const MARKS: u128 = Self::TABLE.via(TIx::of(Ty::TITLE));
 }
 
@@ -283,7 +300,7 @@ pub(crate) const fn direct(node: &'static Node, set: u128, keep: u128) -> bool {
 
 #[cfg(test)]
 pub(crate) mod fixture {
-    use super::{Node, Rule};
+    use super::{Node, NodeRef, Rule};
     use crate::{Failable, Match, Matcher, Regex, VIx};
     use alloc::vec::Vec;
 
@@ -324,7 +341,7 @@ pub(crate) mod fixture {
                 const SPACE: Option<&'static Regex> = None;
                 const TRIMHEAD: bool = false;
                 const TRIMTAIL: bool = false;
-                const NODE: &'static Node = &$node;
+                const NODE: NodeRef = NodeRef::new(&$node);
                 fn variant(_: &mut Matcher<'_>, _: VIx) -> Failable {
                     panic!("fixture types match nothing")
                 }

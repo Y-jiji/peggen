@@ -41,9 +41,11 @@ pub enum Attr {
 }
 
 /// A variant's pattern and its optional end-of-rule closure.
+/// * `leads` how many leading `?`, `*` and `+` groups its unit has, from `lead::order`.
 pub struct Body {
     pub items: Seq,
     pub close: Option<ExprClosure>,
+    pub leads: usize,
 }
 
 /// A sequence; `%` splits it into the part before and the part after.
@@ -73,10 +75,12 @@ pub enum Elem {
 }
 
 /// A parenthesized group and what is done with its values.
+/// * `order` its place among the leading groups of its unit, if it is one, from `lead::order`.
 #[derive(Clone)]
 pub struct Group {
     pub inner: Seq,
     pub apply: Apply,
+    pub order: Option<usize>,
 }
 
 /// **Apply** what a group does with its values.
@@ -94,12 +98,14 @@ pub enum Apply {
 
 /// `(exp ; init ; fold) sep *` or `+`.
 /// With `extra`, `init` is a closure called on it; without, an expression.
+/// * `leads` how many leading groups its item, a unit, has, from `lead::order`.
 #[derive(Clone)]
 pub struct Fold {
     pub start: Expr,
     pub merge: Expr,
     pub delim: Option<Box<Elem>>,
     pub least: usize,
+    pub leads: usize,
 }
 
 /// Reads the `#[peggen]` arguments and the enum or struct, and removes `#[parse]` / `#[error]` from it.
@@ -205,7 +211,7 @@ impl Parse for Body {
         if !input.is_empty() {
             return Err(input.error("expected the end of the rule"));
         }
-        Ok(Body { items, close })
+        Ok(Body { items, close, leads: 0 })
     }
 }
 
@@ -299,9 +305,9 @@ fn group(input: ParseStream) -> syn::Result<Group> {
                 input.parse::<Token![*]>()?;
                 0
             };
-            Apply::Folds(Fold { start, merge, delim, least })
+            Apply::Folds(Fold { start, merge, delim, least, leads: 0 })
         }
         _ => return Err(input.error("a group takes at most two `;`")),
     };
-    Ok(Group { inner, apply })
+    Ok(Group { inner, apply, order: None })
 }

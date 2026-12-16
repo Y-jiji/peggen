@@ -1,7 +1,7 @@
 use peggen::peggen;
 
-/// `Grown` grows `Seed` through `Pre`, whose optional `z` pushes a tag before `Pre` reads `Seed`: off the reuse
-/// point, so the seed is copied.
+/// `Grown` grows `Seed` through `Pre`, whose leading optional `z` pushes nothing when absent, so `Pre` reads the
+/// seed in place.
 #[peggen]
 pub enum Seed {
     #[parse(_0 = (Pre ; Box::new) "a")]
@@ -184,6 +184,37 @@ pub enum Letter {
     Bc,
     #[error("bee" : "b")]
     Bee,
+}
+
+/// `Tie` repeats `Knot "y"` with a leading optional `q` in each item: the first item reads `Knot`'s seed.
+#[peggen]
+pub enum Knot {
+    #[parse(_0 = ((r"q" ; |found: Option<&str>| found.is_some())? Knot "y" ; Vec::new() ;
+        |list: &mut Vec<(bool, Knot)>, mark, item| list.push((mark, item))) +)]
+    Tie(Vec<(bool, Knot)>),
+    #[parse("x")]
+    Leaf,
+}
+
+/// `Up` grows `Tally` directly.
+#[peggen]
+pub enum Tally {
+    #[parse(_0 = (Tally ; Box::new) "+" "1")]
+    Up(Box<Tally>),
+    #[parse("1")]
+    One,
+}
+
+/// `Step` reads `1 +`, a `Bark`, then `!`; `Loud` grows `Tally` then reads `!`. A `Step` that fails at its `!` leaves
+/// `Tally` growth tails that a `Loud` from an earlier start reuses, so stored growth tails replay.
+#[peggen]
+pub enum Bark {
+    #[parse("1" "+" _0 = (Bark ; Box::new) "!")]
+    Step(Box<Bark>),
+    #[parse(_0 "!")]
+    Loud(Tally),
+    #[parse("1")]
+    One,
 }
 
 #[cfg(test)]
@@ -502,6 +533,67 @@ mod correct {
             Rule::error("bad plus", vec![Call(0, 0), Lit("+")]),
             Rule::parse(vec![Lit("n")], None),
         ]]
+    }
+
+    impl Tree for Knot {
+        fn tree(&self) -> Node {
+            let mark = |found: bool| Many(if found { vec![vec![Text("q".into())]] } else { vec![] });
+            match self {
+                Knot::Tie(list) => Var(0, 0, vec![Many(list.iter().map(|(q, item)| vec![mark(*q), item.tree()]).collect())]),
+                Knot::Leaf => Var(0, 1, vec![]),
+            }
+        }
+    }
+
+    impl Tree for Bark {
+        fn tree(&self) -> Node {
+            match self {
+                Bark::Step(inner) => Var(0, 0, vec![inner.tree()]),
+                Bark::Loud(tally) => Var(0, 1, vec![tally.tree()]),
+                Bark::One => Var(0, 2, vec![]),
+            }
+        }
+    }
+
+    impl Tree for Tally {
+        fn tree(&self) -> Node {
+            match self {
+                Tally::Up(inner) => Var(1, 0, vec![inner.tree()]),
+                Tally::One => Var(1, 1, vec![]),
+            }
+        }
+    }
+
+    /// `Knot`.
+    fn knots() -> Vec<Vec<Rule>> {
+        vec![vec![
+            Rule::parse(vec![Rep(vec![Opt(vec![Word("q")]), Call(0, 0), Lit("y")], None, 1)], None),
+            Rule::parse(vec![Lit("x")], None),
+        ]]
+    }
+
+    /// `Bark`, `Tally`.
+    fn barks() -> Vec<Vec<Rule>> {
+        vec![
+            vec![
+                Rule::parse(vec![Lit("1"), Lit("+"), Call(0, 0), Lit("!")], None),
+                Rule::parse(vec![Call(1, 0), Lit("!")], None),
+                Rule::parse(vec![Lit("1")], None),
+            ],
+            vec![Rule::parse(vec![Call(1, 0), Lit("+"), Lit("1")], None), Rule::parse(vec![Lit("1")], None)],
+        ]
+    }
+
+    /// `Knot` against the reference on every word over `qxyz` up to 7 letters and 3000 derived words.
+    #[test]
+    fn knot() {
+        sweep::<Knot>(&knots(), 0, "qxyz", 7, 3000, 0x5EED_0010);
+    }
+
+    /// `Bark` against the reference on every word over `1+!` up to 11 letters and 3000 derived words.
+    #[test]
+    fn bark() {
+        sweep::<Bark>(&barks(), 0, "1+!", 11, 3000, 0x5EED_0011);
     }
 
     /// `Seed` against the reference on every word over `xacz` up to 7 letters and 3000 derived words.

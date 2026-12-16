@@ -1,4 +1,4 @@
-use crate::{Failable, Matcher, Node, Regex, VIx};
+use crate::{Failable, Matcher, NodeRef, Regex, VIx};
 
 /// Phase 1 of a peggen type: the rules collected on it, which `Matcher` calls.
 pub trait Match {
@@ -16,9 +16,9 @@ pub trait Match {
     const TRIMHEAD: bool;
     /// Whether a caller skips `SPACE` after a call of this type matched, under `trim = true` or `end`.
     const TRIMTAIL: bool;
-    /// The type's static analysis input: `&PEGGEN_NODE`, a `static` that `#[peggen]` emits, so `Matcher` and
-    /// `CallStack` read compile-time results through `reach::Analyzed`.
-    const NODE: &'static Node;
+    /// The type's static analysis input: `NodeRef::new(&PEGGEN_NODE)`, a `static` that `#[peggen]` emits, so
+    /// `Matcher` and `CallStack` read compile-time results through `reach::Analyzed`.
+    const NODE: NodeRef;
     /// Applies variant `vix` at the front of the input; does not rewind. An `#[error]` variant returns only `Success`
     /// or `Mismatch`. Panics for a `vix` past the last variant. Calls `MatchVariant<VIX>::variant` for `vix`.
     fn variant(m: &mut Matcher<'_>, vix: VIx) -> Failable;

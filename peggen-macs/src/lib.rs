@@ -1,5 +1,6 @@
 mod syntax;
 mod check;
+mod lead;
 mod matching;
 mod assembling;
 mod automaton;
