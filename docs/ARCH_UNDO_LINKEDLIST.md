@@ -33,4 +33,4 @@ Semantics (over the operation stream):
 - A duplicate of `C` shares `C`'s history up to the duplication.
 - `finalize` reads copies as their values.
 
-Testing: fuzz => exact before multiple ops = after checkpoint
+Testing: fuzz op stream => check against naive rebuild on op stream
