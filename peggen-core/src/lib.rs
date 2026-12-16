@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 mod ix;         pub use ix::{Tag, VIx, TGIx};
 mod apply;      pub use apply::*;
 mod dfa;        pub use dfa::Regex;
-mod chain;
+mod ttll;
 mod report;     pub use report::{ErrorMsg, ErrorKind};
 mod matcher;    pub use matcher::{Matcher, Failable};
 mod grammar;    pub use grammar::{Match, MatchVariant, mask};

@@ -1,4 +1,4 @@
-use crate::chain::Chain;
+use crate::ttll::{TTLList, TTLReader};
 use crate::ix::{Tag, VIx};
 
 /// Phase 2 of a peggen type.
@@ -14,14 +14,14 @@ pub trait Assemble<'a, Ex>: Sized {
 /// * `stack` the tags left.
 /// * `place` how many tags it handed out, for panic messages.
 pub struct Assembler<'a> {
-    stack: <Chain<Tag<'a>> as IntoIterator>::IntoIter,
+    stack: TTLReader<Tag<'a>>,
     place: usize,
 }
 
 impl<'a> Assembler<'a> {
     /// Starts at the first tag of `stack` in reading order.
-    pub(crate) fn new(stack: Chain<Tag<'a>>) -> Self {
-        Assembler { stack: stack.into_iter(), place: 0 }
+    pub(crate) fn new(stack: TTLList<Tag<'a>>) -> Self {
+        Assembler { stack: stack.finalize(), place: 0 }
     }
 
     /// Takes a `Variant` tag and returns its `VIx`. Panics on another tag or past the end.

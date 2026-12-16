@@ -1,4 +1,4 @@
-use crate::chain::{Chain, ChainSnapshot, NodeId};
+use crate::ttll::{Checkpoint, TTLList};
 use crate::ix::TIx;
 use crate::{Assembler, Match, ErrorMsg, ErrorKind, Regex, TGIx, Tag, VIx};
 use alloc::vec::Vec;
@@ -19,7 +19,7 @@ const MEMO_BRANCHES: usize = 16;
 /// * `cmp` the branching points so far: variants tried and `repeat` items started; never rewound.
 /// * `mem` the memo: at (position, group), `Some(len)` for a match of `len` bytes, `None` for `Mismatch`.
 pub struct Matcher<'a> {
-    ast: Chain<Tag<'a>>,
+    ast: TTLList<Tag<'a>>,
     err: Vec<ErrorMsg<'a>>,
     inp: &'a str,
     pos: usize,
@@ -44,13 +44,15 @@ pub enum Failable {
 }
 
 /// **MatcherSnapshot** a point that `rewind` restores; it stays on the stack of the method that took it.
-/// * `ast` the chain point.
+/// * `ast` the checkpoint `rewind` undoes to; at the reuse point, a duplicate of the growing call's.
+/// * `own` a fresh `ckpt` taken at that point: a tag pushed at it lands after the seed.
 /// * `err` the message count.
 /// * `pos` the position.
 /// * `hit` whether the seed was reused since the reuse point.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MatcherSnapshot {
-    ast: ChainSnapshot,
+    ast: Checkpoint,
+    own: Checkpoint,
     err: usize,
     pos: usize,
     hit: bool,
@@ -59,20 +61,20 @@ struct MatcherSnapshot {
 impl<'a> Matcher<'a> {
     /// Starts at the front of `input` with no tags, no messages and an empty memo.
     pub fn new(input: &'a str) -> Self {
-        let (ast, err, act, mem) = (Chain::new(), Vec::new(), Vec::new(), HashMap::default());
+        let (ast, err, act, mem) = (TTLList::new(), Vec::new(), Vec::new(), HashMap::default());
         Matcher { ast, err, inp: input, pos: 0, act, rec: None, hit: false, cmp: 0, mem }
     }
 
     
     /// Ends phase 1. `Success` with no input left: runs each `Hole`'s call again in its place, then `Ok` with an
-    /// `Assembler` over the chain, and messages. Else `Err` with messages, plus a `Fatal` "parsing stops here" over the
+    /// `Assembler` over the list, and messages. Else `Err` with messages, plus a `Fatal` "parsing stops here" over the
     /// input left unless `done` is `Fatal`. Panics if a hole's call fails again.
     /// Caller obligation: `done` is what the last element returned.
     pub fn end(mut self, done: Failable) -> Result<(Assembler<'a>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
         match done {
             Failable::Success if self.pos == self.inp.len() => {
-                let mut out = Chain::new();
-                let mut stack = Vec::from([core::mem::replace(&mut self.ast, Chain::new()).into_iter()]);
+                let mut out = TTLList::new();
+                let mut stack = Vec::from([core::mem::replace(&mut self.ast, TTLList::new()).finalize()]);
                 while let Some(read) = stack.last_mut() {
                     match read.next() {
                         Some(Tag::Hole(call, pos)) => {
@@ -80,10 +82,10 @@ impl<'a> Matcher<'a> {
                             self.pos = pos;
                             let same = call(&mut self) == Failable::Success && self.err.len() == err;
                             assert!(same, "peggen: a memoized call ran again to another result");
-                            stack.push(core::mem::replace(&mut self.ast, Chain::new()).into_iter());
+                            stack.push(core::mem::replace(&mut self.ast, TTLList::new()).finalize());
                         }
                         Some(tag) => {
-                            out.insert(tag, out.snapshot(None));
+                            out.push(tag, &mut out.ckpt());
                         }
                         None => {
                             stack.pop();
@@ -130,7 +132,7 @@ impl<'a> Matcher<'a> {
         }) {
             Some(end) => {
                 let text = &self.inp[self.pos..self.pos + end];
-                self.ast.insert(Tag::Text(text), self.ast.snapshot(None));
+                self.ast.push(Tag::Text(text), &mut self.ast.ckpt());
                 self.pos += end;
                 Failable::Success
             }
@@ -149,8 +151,9 @@ impl<'a> Matcher<'a> {
     }
 
     /// Matches at most `max` items, `sep` before each but the first; an item that misses or eats nothing is rewound
-    /// and ends them. Then pushes a `Many` tag, linked before the items. `Failure` and `Fatal` pass on; `Mismatch`,
-    /// rewound, if fewer than `min` matched.
+    /// and ends them. Then pushes a `Many` tag before the items, at a duplicate of its start's `ast` if the seed was
+    /// read in place, else of its `own`. `Failure` and `Fatal` pass on; `Mismatch`, rewound, if fewer than `min`
+    /// matched. Fulfills `TTLList::push`'s obligation.
     pub fn repeat(
         &mut self, min: usize, max: usize, 
         sep: fn(&mut Self) -> Failable, 
@@ -181,14 +184,15 @@ impl<'a> Matcher<'a> {
             self.rewind(start);
             return Failable::Mismatch;
         }
-        self.ast.insert(Tag::Many(count), start.ast);
+        let mut at = if self.hit { start.ast } else { start.own };
+        self.ast.push(Tag::Many(count), &mut at);
         Failable::Success
     }
 
     /// Calls `Ty`'s variants in `SET`; `0`: all but `Ty::ERROR`. At `rec`'s reuse point, takes a seed of `Ty` with its
     /// variant in `SET`. Else `Mismatch` if `Ty` grows here or this group runs here, marking `Ty`'s outermost call
-    /// here. Else a memo entry under an earlier call, or the variants: `rescue`, `grow` if marked, memo. Fulfills
-    /// `grow`'s obligation.
+    /// here. Else a memo entry under an earlier call, or the variants: tag pushed, as `repeat` pushes, `rescue`, `grow`
+    /// if marked, memo. Fulfills `grow`'s obligation and `TTLList::push`'s.
     /// SADDLER: SHAME(TALLFUNC)
     pub fn group<Ty: Match, const SET: u128>(&mut self) -> Failable {
         let (owner, kind, set) = const {
@@ -215,7 +219,7 @@ impl<'a> Matcher<'a> {
         match free.then(|| self.mem.get(&(pos, owner)).copied()).flatten() {
             Some(None) => return Failable::Mismatch,
             Some(Some(len)) => {
-                self.ast.insert(Tag::Hole(Self::group::<Ty, SET>, pos), self.ast.snapshot(None));
+                self.ast.push(Tag::Hole(Self::group::<Ty, SET>, pos), &mut self.ast.ckpt());
                 self.pos += len;
                 return Failable::Success;
             }
@@ -232,7 +236,8 @@ impl<'a> Matcher<'a> {
             self.rewind(start);
             done = match Ty::variant(self, vix) {
                 Failable::Success => {
-                    let root = self.ast.insert(Tag::Variant(vix), start.ast);
+                    let mut root = if self.hit { start.ast } else { start.own };
+                    self.ast.push(Tag::Variant(vix), &mut root);
                     match self.act.last().is_some_and(|call| call.3) {
                         true => self.grow::<Ty>(vix, set, start, root),
                         false => Failable::Success,
@@ -256,17 +261,17 @@ impl<'a> Matcher<'a> {
         done
     }
 
-    /// Grows `Ty`'s marked call from `start`, root `seed`, variant `label`. Reuse point: `start`'s position, the seed
-    /// in the chain, no reuse yet. Each try of `set` starts there; the first eating past the seed gets a new root and
-    /// label; unless it reused the seed, `purge` first drops it.
-    /// Caller obligation: `group` calls it after its first match. Fulfills `Chain::purge`'s obligation.
-    fn grow<Ty: Match>(&mut self, mut label: VIx, set: u128, start: MatcherSnapshot, mut seed: NodeId) -> Failable {
+    /// Grows `Ty`'s marked call from `start`; its tag of variant `label` was pushed at `root`. Reuse point: `start`'s
+    /// position right after `root`'s last operation, no reuse yet. Each try of `set` starts there; the first eating
+    /// past the seed pushes a new tag at `root`; unless it reused the seed, `unlink` at `root` first drops it.
+    /// Caller obligation: `group` calls it after its first match. Fulfills `TTLList`'s obligations.
+    fn grow<Ty: Match>(&mut self, mut label: VIx, set: u128, start: MatcherSnapshot, mut root: Checkpoint) -> Failable {
         let owner = const { TIx::of(Ty::TITLE) };
         let outer = self.rec;
         let mut kept = self.hit;
         let done = 'round: loop {
             let snap = self.snapshot();
-            let from = MatcherSnapshot { ast: self.ast.snapshot(Some(start.ast)), pos: start.pos, hit: false, ..snap };
+            let from = MatcherSnapshot { ast: root, pos: start.pos, hit: false, ..snap };
             let after = MatcherSnapshot { pos: snap.pos, hit: true, ..from };
             self.rec = Some((owner, label, from, after));
             let mut rest = set;
@@ -278,10 +283,10 @@ impl<'a> Matcher<'a> {
                 match Ty::variant(self, vix) {
                     Failable::Success if self.pos > snap.pos => {
                         if !self.hit {
-                            self.ast.purge(start.ast, Some(seed));
+                            self.ast.unlink(&mut root);
                             kept = start.hit;
                         }
-                        seed = self.ast.insert(Tag::Variant(vix), start.ast);
+                        self.ast.push(Tag::Variant(vix), &mut root);
                         label = vix;
                         continue 'round;
                     }
@@ -299,7 +304,8 @@ impl<'a> Matcher<'a> {
     }
 
     /// After `Ty`'s variant `vix` returned `Failure`, rewinds to `start` and tries the `ERROR` run after `vix`; the
-    /// first that matches gets its tag: `Success`. Else `Fatal`, with a message over what the failed try ate.
+    /// first that matches gets its tag, pushed as `repeat` pushes: `Success`. Else `Fatal`, with a message over what
+    /// the failed try ate.
     /// Caller obligation: the call that took `start` is running, and `vix`'s try began at or after it.
     fn rescue<Ty: Match>(&mut self, vix: VIx, start: MatcherSnapshot) -> Failable {
         let span = &self.inp[start.pos..self.pos];
@@ -309,7 +315,8 @@ impl<'a> Matcher<'a> {
             self.cmp += 1;
             match Ty::variant(self, VIx(fix)) {
                 Failable::Success => {
-                    self.ast.insert(Tag::Variant(VIx(fix)), start.ast);
+                    let mut at = if self.hit { start.ast } else { start.own };
+                    self.ast.push(Tag::Variant(VIx(fix)), &mut at);
                     return Failable::Success;
                 }
                 Failable::Mismatch | Failable::Failure | Failable::Fatal => self.rewind(start),
@@ -320,25 +327,26 @@ impl<'a> Matcher<'a> {
         Failable::Fatal
     }
 
-    /// The current chain point, message count, position and reuse flag. At the growing call's reuse point it returns
-    /// that point, whose anchor is where the growing call's tag goes, so a call starting there inserts its tag before
-    /// the seed.
+    /// The current checkpoint, message count, position and reuse flag. At the growing call's reuse point, where all
+    /// but `ast` equal that point, it returns that point, whose checkpoint duplicates the growing call's, so a call
+    /// starting there that reads the seed pushes its tag before the seed.
     fn snapshot(&self) -> MatcherSnapshot {
-        let now = MatcherSnapshot { ast: self.ast.snapshot(None), err: self.err.len(), pos: self.pos, hit: self.hit };
+        let (ast, err, pos, hit) = (self.ast.ckpt(), self.err.len(), self.pos, self.hit);
+        let now = MatcherSnapshot { ast, own: ast, err, pos, hit };
         match self.rec {
-            Some((_, _, from, _)) if MatcherSnapshot { ast: self.ast.snapshot(Some(from.ast)), ..now } == from => from,
+            Some((_, _, from, _)) if MatcherSnapshot { ast: from.ast, ..now } == from => from,
             _ => now,
         }
     }
 
-    /// Moves to `snap`: purges the chain to its point, and sets messages, position and reuse flag to its own; `snap`
-    /// may have a further position, as `after` does. Panics if `snap` holds more messages.
+    /// Moves to `snap`: undoes the list to its checkpoint, and sets messages, position and reuse flag to its own;
+    /// `snap` may have a further position, as `after` does. Panics if `snap` holds more messages.
     /// Caller obligation: `snap` was taken from this matcher by a method that is still running, which fulfills
-    /// `Chain::purge`'s.
+    /// `TTLList::undo`'s.
     fn rewind(&mut self, snap: MatcherSnapshot) {
         let fits = snap.err <= self.err.len();
         assert!(fits, "peggen: `rewind` got a snapshot from another matcher or from a later point");
-        self.ast.purge(snap.ast, None);
+        self.ast.undo(snap.ast);
         self.err.truncate(snap.err);
         self.pos = snap.pos;
         self.hit = snap.hit;
