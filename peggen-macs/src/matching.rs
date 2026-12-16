@@ -163,7 +163,8 @@ fn calling(ty: &TokenStream, set: TokenStream) -> TokenStream {
 }
 
 /// `impl Match`: `TITLE`, `VNAME`, `ERROR` as one `u128` literal, `SPACE`, `TRIMHEAD`, `TRIMTAIL`, and `variant`:
-/// one `match` over `vix.0` that calls `MatchVariant<N>::variant` for each case, and panics past the last.
+/// one `match` over `vix.0` that calls `MatchVariant<N>::variant` for each case, and panics past the last. Then
+/// `impl MatchNested` unless `nullable`.
 fn implement(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let name = title.to_string();
@@ -179,6 +180,7 @@ fn implement(grammar: &Grammar) -> TokenStream {
         None => quote!(::core::option::Option::None),
     };
     let (start, trail) = (grammar.setup.start, grammar.setup.trail);
+    let nested = (!grammar.setup.empty).then(|| quote!(impl #ig ::peggen::MatchNested for #title #tg #wc {}));
     let calls = (0..grammar.cases.len()).map(|case| {
         let case = number(case);
         quote!(#case => <Self as ::peggen::MatchVariant<#case>>::variant(m),)
@@ -198,6 +200,7 @@ fn implement(grammar: &Grammar) -> TokenStream {
                 }
             }
         }
+        #nested
     }
 }
 

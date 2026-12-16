@@ -28,6 +28,11 @@ pub trait MatchVariant<const VIX: u16> {
     fn variant(m: &mut Matcher<'_>) -> Failable;
 }
 
+/// **MatchNested** a peggen type that another may call: `#[peggen]` implements it unless `nullable`, so each of its
+/// rules eats input. `Matcher::group` takes only these.
+#[diagnostic::on_unimplemented(message = "`{Self}` is `nullable` or not `#[peggen]`: no peggen type may call it")]
+pub trait MatchNested: Match {}
+
 /// Bit `n` for each of `names`, `n` being its place in `Ty::VNAME`. Panics in const evaluation, so it fails to
 /// compile, unless each name is a variant of `Ty`, in declaration order, each once, at a place below 128.
 pub const fn mask<Ty: Match>(names: &[&str]) -> u128 {

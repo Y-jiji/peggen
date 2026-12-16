@@ -58,7 +58,7 @@ pub enum Json {
     String(String),
     #[parse("[" % _0 = (Json ; Vec::new() ; |list, value| list.push(value)) "," * "]")]
     Array(Vec<Json>),
-    #[error("bad array, skipped to its `]`" : "[" r"[^\]]*" "]")]
+    #[error("bad array, skipped to its `]`" : r"\[[^\]]*\]")]
     BadArray,
     #[parse("{" % _0 = (
         Text ":" Json
@@ -66,13 +66,13 @@ pub enum Json {
         ; |members, Text(name), value| members.push((name, value))
     ) "," * "}")]
     Object(Vec<(String, Json)>),
-    #[error("bad object, skipped to its `}`" : "{" r"[^}]*" "}")]
+    #[error("bad object, skipped to its `}`" : r"\{[^}]*\}")]
     BadObject,
 }
 
 /// A JSON string with its escapes decoded (RFC 8259, section 7).
 #[peggen]
-#[parse("\"" % _0 = (r#"(?:[^"\\\x00-\x1F]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"# ; unescape) "\"")]
+#[parse("\"" % _0 = (r#"(?:[^"\\\x00-\x1F]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})+"# ; |body| match body { Some(body) => unescape(body), None => String::new() })? "\"")]
 struct Text(String);
 ```
 
@@ -105,7 +105,7 @@ pub enum CalcEx {
     Div(Box<CalcEx>, Box<CalcEx>),
     #[parse("(" % _0 = (CalcEx ; Box::new) ")")]
     Paren(Box<CalcEx>),
-    #[error("unclosed parenthesis" : "(" r"[^)]*")]
+    #[error("unclosed parenthesis" : r"\([^)]*")]
     Unclosed,
     #[parse(_0 = (r"[0-9]+" ; |x: &str| x.parse::<usize>().unwrap()))]
     Num(usize),

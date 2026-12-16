@@ -6,7 +6,8 @@ mod automaton;
 
 use proc_macro::TokenStream;
 
-/// `#[peggen(space = r"…", trim = true | false | start | end, extra = T)]`, `space` and `trim` only together, on an
+/// `#[peggen(nullable, space = r"…", trim = true | false | start | end, extra = T)]`, `space` and `trim` only together;
+/// `nullable` lets its rules match nothing and keeps every peggen type from calling it; on an
 /// enum whose variants carry `#[parse(…)]` or `#[error("…" : …)]`,
 /// or on a struct that carries one `#[parse(…)]` after `#[peggen]`.
 /// Emits the item without those attributes, then `Match` and `Assemble`, inside one `const _: () = { … };` block.

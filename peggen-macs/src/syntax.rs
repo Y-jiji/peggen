@@ -6,11 +6,13 @@ use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitBool, 
 /// * `extra` `extra = T`: closures get `&mut T` as their last argument.
 /// * `start` whether a call skips `space` before its match: `trim = true` or `trim = start`.
 /// * `trail` whether a call skips `space` after its match: `trim = true` or `trim = end`.
+/// * `empty` `nullable`: its rules may match the empty input; no `MatchNested`, so no peggen type may call it.
 pub struct Setup {
     pub space: Option<LitStr>,
     pub extra: Option<Type>,
     pub start: bool,
     pub trail: bool,
+    pub empty: bool,
 }
 
 /// **Grammar** the annotated enum or struct.
@@ -154,12 +156,16 @@ pub fn grammar(attr: proc_macro2::TokenStream, item: &mut Item) -> syn::Result<G
 
 impl Parse for Setup {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let mut setup = Setup { space: None, extra: None, start: false, trail: false };
+        let mut setup = Setup { space: None, extra: None, start: false, trail: false, empty: false };
         let (mut trim, mut space) = (None, None);
         while !input.is_empty() {
             let key: Ident = input.parse()?;
-            input.parse::<Token![=]>()?;
-            if key == "space" {
+            if key != "nullable" {
+                input.parse::<Token![=]>()?;
+            }
+            if key == "nullable" {
+                setup.empty = true;
+            } else if key == "space" {
                 setup.space = Some(input.parse()?);
                 space = Some(key.span());
             } else if key == "extra" {
@@ -178,7 +184,7 @@ impl Parse for Setup {
                 };
                 trim = Some(key.span());
             } else {
-                return Err(syn::Error::new(key.span(), "expected `space`, `extra` or `trim`"));
+                return Err(syn::Error::new(key.span(), "expected `space`, `extra`, `trim` or `nullable`"));
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;

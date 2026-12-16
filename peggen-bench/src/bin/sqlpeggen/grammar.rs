@@ -155,6 +155,7 @@ pub enum JoinKind { Plain, Inner, Cross, Left, Right, Full }
 
 spaced! {
     #[peggen(
+        nullable,
         space = r"(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*",
         trim = true,
         extra = &'a Bump,
@@ -378,9 +379,10 @@ spaced! {
                 "
                 ; resolve
             ) r"(?i-u)into\b" _1 = (AliasedName)
-            _2 = ("(" (Name ; list ; push) "," + ")" ; |found, _| found)? _3 = (Select) _4 = (Upsert)
+            _2 = ("(" (Name ; list ; push) "," + ")" ; |found, _| found)?
+            _3 = (Select) _4 = (Upsert ; |found, _| found)?
         )]
-        Insert(Option<ResolveType>, AliasedName<'a>, Option<BVec<'a, Name<'a>>>, Select<'a>, Upsert<'a>),
+        Insert(Option<ResolveType>, AliasedName<'a>, Option<BVec<'a, Name<'a>>>, Select<'a>, Option<Upsert<'a>>),
         /// `DELETE FROM xfullname where_opt`: `tridxby` empty.
         #[parse(
             r"(?i-u)delete\b" r"(?i-u)from\b" _0 = (AliasedName)
@@ -591,8 +593,8 @@ spaced! {
     /// except the last, and `values` has neither.
     pub enum Compound<'a> {
         /// The rules led by `SELECT`, up to `window_clause`, then what follows.
-        #[parse(_0 = (SelectCore) _1 = (Continuation))]
-        Select(SelectCore<'a>, Continuation<'a>),
+        #[parse(_0 = (SelectCore) _1 = (Continuation ; |found, _| found)?)]
+        Select(SelectCore<'a>, Option<Continuation<'a>>),
         /// `values` and `mvalues`: each row; then `multiselect_op` and the rest, if any.
         #[parse(
             r"(?i-u)values\b" _0 = ("(" (Expr ; list ; push) "," + ")" ; list ; push) "," +
@@ -606,15 +608,14 @@ spaced! {
         /// `multiselect_op`, then the rest.
         #[parse(_0 = (CompoundOperator) _1 = (Compound ; arena))]
         Compound(CompoundOperator, &'a Compound<'a>),
-        /// `orderby_opt limit_opt`, as this `SELECT` is the last.
+        /// `ORDER BY sortlist limit_opt`, as this `SELECT` is the last.
         #[parse(
-            _0 = (
-                r"(?i-u)order\b" r"(?i-u)by\b" (SortedColumn ; list ; push) "," +
-                ; |found, _| found.map(|(_, _, list)| list)
-            )?
-            _1 = (Limit ; |found, _| found)?
+            r"(?i-u)order\b" r"(?i-u)by\b" _0 = (SortedColumn ; list ; push) "," + _1 = (Limit ; |found, _| found)?
         )]
-        Last(Option<BVec<'a, SortedColumn<'a>>>, Option<Limit<'a>>),
+        Ordering(BVec<'a, SortedColumn<'a>>, Option<Limit<'a>>),
+        /// `limit`, as this `SELECT` is the last.
+        #[parse(_0 = (Limit))]
+        Limiting(Limit<'a>),
     }
 
     /// `SELECT distinct selcollist from where_opt groupby_opt having_opt [window_clause]`.
@@ -737,13 +738,14 @@ spaced! {
     }
 
     /// `windowdefn`: `nm AS LP window RP`.
-    #[parse(_0 = (Name) r"(?i-u)as\b" "(" _1 = (Window) ")")]
+    #[parse(_0 = (Name) r"(?i-u)as\b" _1 = (Window))]
     pub struct WindowDef<'a>(pub Name<'a>, pub Window<'a>);
 
-    /// `window`: the base window, never `partition`, `range`, `rows` or `groups`, as Lemon reads those as keywords
-    /// there; `PARTITION BY`; `ORDER BY`; the frame. `sqlident.py word partition range rows groups` prints the
-    /// regex of the base's words.
+    /// `LP window RP`: the base window, never `partition`, `range`, `rows` or `groups`, as Lemon reads those as
+    /// keywords there; `PARTITION BY`; `ORDER BY`; the frame. `sqlident.py word partition range rows groups` prints
+    /// the regex of the base's words.
     #[parse(
+        "("
         _0 = (
             r#"(?x)
     (?i-u:(?:a(?:d(?:d[$0-9_a-z]|[$0-9_a-ce-z])|l(?:l[$0-9_a-z]|t(?:e(?:r[$0-9_a-z]|[$0-9_a-qs-z])|[$0-9_a-df-z])|
@@ -842,6 +844,7 @@ spaced! {
             ; |found, _| found.map(|(_, _, list)| list)
         )?
         _3 = (FrameClause ; |found, _| found)?
+        ")"
     )]
     pub struct Window<'a>(
         pub Option<Name<'a>>,
@@ -899,21 +902,20 @@ spaced! {
         Following(&'a Expr<'a>),
     }
 
-    /// `filter_over`: the condition of `filter_clause`, `over_clause`; never both absent, as a call that matches
-    /// nothing here takes `None`.
-    #[parse(
-        _0 = (
-            r"(?i-u)filter\b" "(" r"(?i-u)where\b" Expr ")"
-            ; |found, bump| found.map(|(_, _, value)| arena(value, bump))
-        )?
-        _1 = (Over ; |found, _| found)?
-    )]
-    pub struct FunctionTail<'a>(pub Option<&'a Expr<'a>>, pub Option<Over<'a>>);
+    /// `filter_over`: `filter_clause` with maybe `over_clause`, or `over_clause` alone.
+    pub enum FunctionTail<'a> {
+        /// `filter_clause`, then maybe `over_clause`.
+        #[parse(r"(?i-u)filter\b" "(" r"(?i-u)where\b" _0 = (Expr ; arena) ")" _1 = (Over ; |found, _| found)?)]
+        Filter(&'a Expr<'a>, Option<Over<'a>>),
+        /// `over_clause` alone.
+        #[parse(_0 = (Over))]
+        Window(Over<'a>),
+    }
 
     /// `over_clause`.
     pub enum Over<'a> {
         /// `OVER LP window RP`.
-        #[parse(r"(?i-u)over\b" "(" _0 = (Window) ")")]
+        #[parse(r"(?i-u)over\b" _0 = (Window))]
         Window(Window<'a>),
         /// `OVER nm`.
         #[parse(r"(?i-u)over\b" _0 = (Name))]
@@ -1388,8 +1390,8 @@ spaced! {
     /// What `INSERT` inserts.
     pub enum InsertBody<'a> {
         /// `select upsert`.
-        #[parse(_0 = (Select) _1 = (Upsert))]
-        Select(Select<'a>, Upsert<'a>),
+        #[parse(_0 = (Select) _1 = (Upsert ; |found, _| found)?)]
+        Select(Select<'a>, Option<Upsert<'a>>),
         /// `DEFAULT VALUES returning`.
         #[parse(
             r"(?i-u)default\b" r"(?i-u)values\b"
@@ -1401,21 +1403,36 @@ spaced! {
         Default(Option<BVec<'a, ResultColumn<'a>>>),
     }
 
-    /// `upsert`: its `ON CONFLICT` clauses, a clause without a target last; then `RETURNING`.
-    #[parse(
-        (
-            r"(?i-u)on\b" r"(?i-u)conflict\b" "(" (SortedColumn ; list ; push) "," + ")"
-            (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))? UpsertDo
-            ; list ; |list, _, _, cols, cond, act, _| list.push(UpsertClause(Some((cols, cond)), act))
-        ) *
-        (r"(?i-u)on\b" r"(?i-u)conflict\b" UpsertDo ; |found, _| found.map(|(_, _, act)| UpsertClause(None, act)))?
-        (r"(?i-u)returning\b" (ResultColumn ; list ; push) "," + ; |found, _| found.map(|(_, list)| list))?
-        |mut list: BVec<'a, UpsertClause<'a>>, last, rets, _| {
-            list.extend(last);
-            (list, rets)
-        }
-    )]
-    pub struct Upsert<'a>(pub BVec<'a, UpsertClause<'a>>, pub Option<BVec<'a, ResultColumn<'a>>>);
+    /// `upsert`, never empty: a caller that matches nothing here takes `None`.
+    pub enum Upsert<'a> {
+        /// `ON CONFLICT` clauses with a target, maybe one without last; then `RETURNING`.
+        #[parse(
+            (
+                r"(?i-u)on\b" r"(?i-u)conflict\b" "(" (SortedColumn ; list ; push) "," + ")"
+                (r"(?i-u)where\b" Expr ; |found, _| found.map(|(_, value)| value))? UpsertDo
+                ; list ; |list, _, _, cols, cond, act, _| list.push(UpsertClause(Some((cols, cond)), act))
+            ) +
+            (
+                r"(?i-u)on\b" r"(?i-u)conflict\b" UpsertDo
+                ; |found, _| found.map(|(_, _, act)| UpsertClause(None, act))
+            )?
+            (r"(?i-u)returning\b" (ResultColumn ; list ; push) "," + ; |found, _| found.map(|(_, list)| list))?
+            |mut list: BVec<'a, UpsertClause<'a>>, last, rets, _| {
+                list.extend(last);
+                (list, rets)
+            }
+        )]
+        Targeted(BVec<'a, UpsertClause<'a>>, Option<BVec<'a, ResultColumn<'a>>>),
+        /// `ON CONFLICT` without a target, then what to do; then `RETURNING`.
+        #[parse(
+            r"(?i-u)on\b" r"(?i-u)conflict\b" _0 = (UpsertDo)
+            _1 = (r"(?i-u)returning\b" (ResultColumn ; list ; push) "," + ; |found, _| found.map(|(_, list)| list))?
+        )]
+        Fallback(UpsertDo<'a>, Option<BVec<'a, ResultColumn<'a>>>),
+        /// `RETURNING` alone.
+        #[parse(r"(?i-u)returning\b" _0 = (ResultColumn ; list ; push) "," +)]
+        Returned(BVec<'a, ResultColumn<'a>>),
+    }
 
     /// One `ON CONFLICT` clause: the target's columns and `where_opt`, then what to do.
     #[parse(
@@ -1578,10 +1595,6 @@ spaced! {
         Keyword(&'a str),
     }
 
-    /// `vtabarg`: its tokens, maybe none.
-    #[parse(_0 = (ModuleToken@{Plain, Nested} ; list ; push) *)]
-    pub struct ModuleArgument<'a>(pub BVec<'a, ModuleToken<'a>>);
-
     /// A `vtabargtoken`, or an item of `anylist`.
     pub enum ModuleToken<'a> {
         /// `ANY`: one token other than `(`, `)` and `,`.
@@ -1721,6 +1734,10 @@ spaced! {
         Indexed(&'a str),
     }
 }
+
+/// `vtabarg`: its tokens, maybe none; `Virtual` builds it by splitting its tokens at `,`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModuleArgument<'a>(pub BVec<'a, ModuleToken<'a>>);
 
 spaced! {
     #[peggen(

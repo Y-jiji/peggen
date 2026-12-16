@@ -1,17 +1,5 @@
 use peggen::peggen;
 
-/// `Pair` starts with `Hollow@{Pair, Void}`, which matches empty input through `Void`, and calls it again.
-#[peggen]
-#[derive(Debug, Clone, PartialEq)]
-pub enum Hollow {
-    #[parse(_0 = (Hollow@{Pair, Void} ; Box::new) _1 = (Hollow@{Pair, Void} ; Box::new) "x")]
-    Pair(Box<Hollow>, Box<Hollow>),
-    #[parse("")]
-    Void,
-    #[parse("y")]
-    Word,
-}
-
 /// `Back` starts with `Pong`, whose variants start with `Ping`, so `Ping` grows through `Pong`; `Twice` grows it
 /// directly.
 #[peggen(space = r"\s*", trim = true)]
@@ -50,18 +38,16 @@ pub enum Access {
     Name,
 }
 
+/// Any run of `x`, none included: its count. Only `peggen::parse` may take it.
+#[peggen(nullable)]
+#[parse(_0 = (r"x" ; 0 ; |count: &mut usize, _| *count += 1) *)]
+pub struct Hollow(pub usize);
+
 #[cfg(test)]
 mod correct {
     use super::*;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
-
-    /// `x` as `Hollow` is `Pair(Void, Void)`: the second `Void` comes from a fresh call of the first one's group.
-    #[test]
-    fn hollow() {
-        let found = peggen::parse::<Hollow, ()>("x", &mut ()).ok().map(|(tree, _)| tree);
-        assert_eq!(found, Some(Hollow::Pair(Box::new(Hollow::Void), Box::new(Hollow::Void))));
-    }
 
     /// 2000 pseudo-random chains of `Twice`, `Back(Yes(…))` and `Back(Wait(…))` from `a` or `b x`, printed with
     /// random spaces, parse back equal as `Ping`; with a trailing `y` also as `Pong` when no `Twice` follows `Back`
@@ -105,6 +91,19 @@ mod correct {
             let (tree, text) = build(&mut rng, true, 4);
             let found = peggen::parse::<Access, ()>(&text, &mut ()).ok().map(|(found, _)| found);
             assert_eq!(found, Some(tree), "{text:?}");
+        }
+    }
+
+    /// 2000 pseudo-random words over `x` and `y`, the empty one included: `Hollow` reads each run of `x` as its
+    /// length, and rejects any word with a `y`.
+    #[test]
+    fn hollow() {
+        let mut rng = StdRng::seed_from_u64(0x0B0D_1E55);
+        for _ in 0..2000 {
+            let text: String = (0..rng.random_range(0..6)).map(|_| if rng.random_bool(0.8) { 'x' } else { 'y' }).collect();
+            let found = peggen::parse::<Hollow, ()>(&text, &mut ()).ok().map(|(found, _)| found.0);
+            let want = text.chars().all(|letter| letter == 'x').then_some(text.len());
+            assert_eq!(found, want, "{text:?}");
         }
     }
 

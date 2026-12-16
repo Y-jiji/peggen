@@ -22,7 +22,7 @@ def choose(A, input, pos):
     return entry.seed
 ```
 
-- `len = 0` means no seed: no non-terminal accepts the empty string. A nested call reads the entry of its own type at `pos`, so calls of other types in between cannot hide it.
+- `len = 0` means no seed: no called non-terminal accepts the empty string, as only `peggen::parse` takes a `nullable` one. A nested call reads the entry of its own type at `pos`, so calls of other types in between cannot hide it.
 
 ## Optimization
 

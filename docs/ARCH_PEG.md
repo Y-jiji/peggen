@@ -12,6 +12,8 @@ In paper, it does not support left recursion. WLOG, every non-terminal is a mult
 
 If we ignore repetition, then it simply parses the input string's prefix as the earliest match in the search tree. And repetition just try to match the longest possible prefix at its position. 
 
-Additionally, we do not accept empty string in any non-terminal. 
+Additionally, we do not accept empty string in any non-terminal, except a type marked `#[peggen(nullable, …)]`.
+A `nullable` type may accept the empty string, and no type may call it, itself included: only `peggen::parse` takes it.
+So every non-terminal that a rule calls still eats input.
 According to the paper, removing predicate operator makes PEG weaker only if original PEG accepts empty string. 
 Also, terminal like regex / token should not admit empty. 

@@ -26,7 +26,7 @@ pub enum CalcEx {
     Div(Box<CalcEx>, Box<CalcEx>),
     #[parse("(" % _0 = (CalcEx ; Box::new) ")")]
     Paren(Box<CalcEx>),
-    #[error("unclosed parenthesis" : "(" r"[^)]*")]
+    #[error("unclosed parenthesis" : r"\([^)]*")]
     Unclosed,
     #[parse(_0 = (r"[0-9]+" ; |x: &str| x.parse::<usize>().unwrap()))]
     Num(usize),

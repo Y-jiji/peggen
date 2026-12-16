@@ -5,7 +5,8 @@ use syn::Ident;
 /// Turns a bare name that names a field into `Elem::Field`, numbers the regexes, and rejects with a spanned error:
 /// a regex that `automaton::compile` rejects; an `@{…}` name that is not a `#[parse]` variant of this enum in a
 /// `#[parse]` rule, or not a `#[parse]` or `#[error]` variant in an `#[error]` rule; a field bound twice or never;
-/// `var =` next to an end-of-rule closure; `_` at a rule's start or end, where `trim` decides; more than 128
+/// `var =` next to an end-of-rule closure; `_` at a rule's start or end, where `trim` decides; an empty literal; a
+/// regex that can match the empty string; a rule that can match the empty string, unless `nullable`; more than 128
 /// variants.
 pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.type_params().next() {
@@ -33,6 +34,9 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
         let mut elems = body.items.front.iter().chain(body.items.after.iter().flatten());
         if matches!(elems.next(), Some(Elem::Glued)) || matches!(elems.last(), Some(Elem::Glued)) {
             return Err(syn::Error::new(entry.title.span(), "`_` at a rule's edge: use `#[peggen(trim = …)]`"));
+        }
+        if !grammar.setup.empty && empty(&body.items) {
+            return Err(syn::Error::new(entry.title.span(), "a peggen rule must eat input; this one can match nothing"));
         }
         let bound: Vec<&Ident> = body.items.front.iter().chain(body.items.after.iter().flatten())
             .filter_map(|elem| match elem {
@@ -67,7 +71,8 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
 }
 
 /// Resolves one sequence of case `case`: a bare name that names a field becomes `Elem::Field` with its type,
-/// regexes get their numbers and must pass `automaton::compile`, `@{…}` names of this enum must be `#[parse]`
+/// literals must not be empty, regexes get their numbers and must pass `automaton::compile` and not match the empty
+/// string, `@{…}` names of this enum must be `#[parse]`
 /// variants, or also `#[error]` variants when `case` is an `#[error]` variant. `top` is false inside groups, where
 /// `var = (…)` is rejected.
 fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut usize) -> syn::Result<()> {
@@ -91,8 +96,15 @@ fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut
             continue;
         }
         match elem {
+            Elem::Plain(text) if text.value().is_empty() => {
+                return Err(syn::Error::new(text.span(), "a peggen literal must eat input; this one is empty"));
+            }
             Elem::Regex(text, number) => {
                 crate::automaton::compile(text)?;
+                let hir = regex_syntax::parse(&text.value()).map_err(|error| syn::Error::new(text.span(), error))?;
+                if hir.properties().minimum_len() == Some(0) {
+                    return Err(syn::Error::new(text.span(), "a peggen regex must eat input; this one can match nothing"));
+                }
                 *number = *count;
                 *count += 1;
             }
@@ -127,4 +139,16 @@ fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut
         }
     }
     Ok(())
+}
+/// Whether `seq` can match the empty string: `_`, `?` and `*` can; a literal, a regex, a call and `+` cannot.
+fn empty(seq: &Seq) -> bool {
+    seq.front.iter().chain(seq.after.iter().flatten()).all(|elem| match elem {
+        Elem::Glued => true,
+        Elem::Plain(_) | Elem::Regex(..) | Elem::Typed(..) | Elem::Field(..) => false,
+        Elem::Bound(_, group) | Elem::Group(group) => match &group.apply {
+            Apply::Plain | Apply::Close(_) => empty(&group.inner),
+            Apply::Maybe(_) => true,
+            Apply::Folds(fold) => fold.least == 0,
+        },
+    })
 }

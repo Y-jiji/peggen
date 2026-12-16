@@ -481,6 +481,7 @@ spaced! {
 
 /// `Crate`, after a byte order mark and a `SHEBANG`, each if there.
 #[peggen(
+    nullable,
     space = r"(?x)(?:\p{Pattern_White_Space}|//[^\n]*
             |/\*(?:[^/*]|/+[^/*]|\*+[^/*]|/*/\*(?:[^/*]|/+[^/*]|\*+[^/*])*\*+/)*\*+/)*",
     trim = true,
@@ -602,10 +603,11 @@ spaced! {
         Plain,
     }
 
-    /// `Function`.
+    /// `Function`, with `FunctionQualifiers` inlined, as they may all be absent.
     #[parse(
-        FunctionQualifiers r"fn(?-u:\b)" Identifier (GenericParams ; skip)? "(" (FunctionParameters ; skip)? ")"
-        (FunctionReturnType ; skip)? (WhereClause ; skip)? FunctionBody
+        (r"const(?-u:\b)" ; skip)? (r"async(?-u:\b)" ; skip)? (ItemSafety ; skip)?
+        (r"extern(?-u:\b)" (Abi ; skip)? ; skip)? r"fn(?-u:\b)" Identifier (GenericParams ; skip)?
+        "(" (FunctionParameters ; skip)? ")" (FunctionReturnType ; skip)? (WhereClause ; skip)? FunctionBody
     )]
     pub struct Function;
 
@@ -616,13 +618,6 @@ spaced! {
         #[parse(";")]
         Empty,
     }
-
-    /// `FunctionQualifiers`.
-    #[parse(
-        (r"const(?-u:\b)" ; skip)? (r"async(?-u:\b)" ; skip)? (ItemSafety ; skip)?
-        (r"extern(?-u:\b)" (Abi ; skip)? ; skip)?
-    )]
-    pub struct FunctionQualifiers;
 }
 
 /// `ItemSafety`.
@@ -2319,16 +2314,12 @@ spaced! {
 pub struct InferredType;
 
 spaced! {
-    /// `BareFunctionType`.
+    /// `BareFunctionType`, with `FunctionTypeQualifiers` inlined, as they may all be absent.
     #[parse(
-        (ForLifetimes ; skip)? FunctionTypeQualifiers r"fn(?-u:\b)"
+        (ForLifetimes ; skip)? (r"unsafe(?-u:\b)" ; skip)? (r"extern(?-u:\b)" (Abi ; skip)? ; skip)? r"fn(?-u:\b)"
         "(" (FunctionParametersMaybeNamedVariadic ; skip)? ")" (BareFunctionReturnType ; skip)?
     )]
     pub struct BareFunctionType;
-
-    /// `FunctionTypeQualifiers`.
-    #[parse((r"unsafe(?-u:\b)" ; skip)? (r"extern(?-u:\b)" (Abi ; skip)? ; skip)?)]
-    pub struct FunctionTypeQualifiers;
 
     /// `BareFunctionReturnType`.
     #[parse("->" TypeNoBounds)]
@@ -2399,8 +2390,8 @@ spaced! {
         Every,
     }
 
-    /// `LifetimeBounds`.
-    #[parse((Lifetime "+" ; () ; skipone)* (Lifetime ; skip)?)]
+    /// `LifetimeBounds` but empty, which its callers' `?` covers: `Lifetime (+ Lifetime)* +?`.
+    #[parse((Lifetime ; () ; skipone) "+" + ("+" ; skip)?)]
     pub struct LifetimeBounds;
 }
 

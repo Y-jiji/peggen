@@ -1,6 +1,6 @@
 use crate::ttll::{Checkpoint, TTLList};
 use crate::ix::TIx;
-use crate::{Assembler, Match, ErrorMsg, ErrorKind, Regex, TGIx, Tag, VIx};
+use crate::{Assembler, Match, MatchNested, ErrorMsg, ErrorKind, Regex, TGIx, Tag, VIx};
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 use rustc_hash::FxBuildHasher;
@@ -189,12 +189,17 @@ impl<'a> Matcher<'a> {
         Failable::Success
     }
 
+    /// Calls `Ty`'s variants in `SET` as `enter` does; `Ty` is not `nullable`, so every call eats input.
+    pub fn group<Ty: MatchNested, const SET: u128>(&mut self) -> Failable {
+        self.enter::<Ty, SET>()
+    }
+
     /// Calls `Ty`'s variants in `SET`; `0`: all but `Ty::ERROR`. At `rec`'s reuse point, takes a seed of `Ty` with its
     /// variant in `SET`. Else `Mismatch` if `Ty` grows here or this group runs here, marking `Ty`'s outermost call
     /// here. Else a memo entry under an earlier call, or the variants: tag pushed, as `repeat` pushes, `rescue`, `grow`
     /// if marked, memo. Fulfills `grow`'s obligation and `TTLList::push`'s.
     /// SADDLER: SHAME(TALLFUNC)
-    pub fn group<Ty: Match, const SET: u128>(&mut self) -> Failable {
+    pub(crate) fn enter<Ty: Match, const SET: u128>(&mut self) -> Failable {
         let (owner, kind, set) = const {
             let every = if Ty::VNAME.is_empty() { 0 } else { u128::MAX >> (128 - Ty::VNAME.len()) };
             let set = if SET == 0 { every & !Ty::ERROR } else { SET };
@@ -219,7 +224,7 @@ impl<'a> Matcher<'a> {
         match free.then(|| self.mem.get(&(pos, owner)).copied()).flatten() {
             Some(None) => return Failable::Mismatch,
             Some(Some(len)) => {
-                self.ast.push(Tag::Hole(Self::group::<Ty, SET>, pos), &mut self.ast.ckpt());
+                self.ast.push(Tag::Hole(Self::enter::<Ty, SET>, pos), &mut self.ast.ckpt());
                 self.pos += len;
                 return Failable::Success;
             }
@@ -264,7 +269,7 @@ impl<'a> Matcher<'a> {
     /// Grows `Ty`'s marked call from `start`; its tag of variant `label` was pushed at `root`. Reuse point: `start`'s
     /// position right after `root`'s last operation, no reuse yet. Each try of `set` starts there; the first eating
     /// past the seed pushes a new tag at `root`; unless it reused the seed, `unlink` at `root` first drops it.
-    /// Caller obligation: `group` calls it after its first match. Fulfills `TTLList`'s obligations.
+    /// Caller obligation: `enter` calls it after its first match. Fulfills `TTLList`'s obligations.
     fn grow<Ty: Match>(&mut self, mut label: VIx, set: u128, start: MatcherSnapshot, mut root: Checkpoint) -> Failable {
         let owner = const { TIx::of(Ty::TITLE) };
         let outer = self.rec;

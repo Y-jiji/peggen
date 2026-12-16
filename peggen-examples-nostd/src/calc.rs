@@ -30,7 +30,7 @@ pub enum CalcEx<'b> {
     Div(&'b CalcEx<'b>, &'b CalcEx<'b>),
     #[parse("(" % _0 = (CalcEx ; arena) ")")]
     Paren(&'b CalcEx<'b>),
-    #[error("unclosed parenthesis" : "(" r"[^)]*")]
+    #[error("unclosed parenthesis" : r"\([^)]*")]
     Unclosed,
     #[parse(_0 = (r"[0-9]+" ; |x: &str, _| x.parse::<usize>().unwrap()))]
     Num(usize),

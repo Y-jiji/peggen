@@ -17,7 +17,7 @@ pub enum Json<'b> {
     String(&'b str),
     #[parse("[" % _0 = (Json ; |bump| BVec::new_in(*bump) ; |list, value, _| list.push(value)) "," * "]")]
     Array(BVec<'b, Json<'b>>),
-    #[error("bad array, skipped to its `]`" : "[" r"[^\]]*" "]")]
+    #[error("bad array, skipped to its `]`" : r"\[[^\]]*\]")]
     BadArray,
     #[parse("{" % _0 = (
         Text ":" Json
@@ -25,13 +25,13 @@ pub enum Json<'b> {
         ; |members, Text(name), value, _| members.push((name, value))
     ) "," * "}")]
     Object(BVec<'b, (&'b str, Json<'b>)>),
-    #[error("bad object, skipped to its `}`" : "{" r"[^}]*" "}")]
+    #[error("bad object, skipped to its `}`" : r"\{[^}]*\}")]
     BadObject,
 }
 
 /// A JSON string with its escapes decoded into a `Bump` (RFC 8259, section 7).
 #[peggen(extra = &'b Bump)]
-#[parse("\"" % _0 = (r#"(?:[^"\\\x00-\x1F]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"# ; unescape) "\"")]
+#[parse("\"" % _0 = (r#"(?:[^"\\\x00-\x1F]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})+"# ; |body, bump| match body { Some(body) => unescape(body, bump), None => "" })? "\"")]
 struct Text<'b>(&'b str);
 
 /// Parses a JSON text into `bump`. On any failure, returns every message: the bad arrays and objects that were
