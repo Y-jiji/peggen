@@ -68,11 +68,11 @@ Left Recursion:
 
 Periodic Checkpointing Left Recursion: 
 - A growth's result starts at `pos`, so no other start reuses it; growths of `A` at many starts cost quadratic rounds, as a repetition does.
-- `direct`: every marked variant of `A` (see [LEFTREC](./ARCH_LEFTREC.md) Optimization) starts with `A`. Under these conditions, rounds after a seed ending at `e` do the same at every start; hence the key `(A, e)`.
+- `direct`: every marked variant of `A` (see [LEFTREC](./ARCH_LEFTREC.md) Optimization) starts with `A` and comes before every unmarked one. A round then tries the marked variants on the seed ending at `e`, and otherwise reaches round 1's first match, which ends growth: the same at every start; hence the key `(A, e)`.
 
 ```
     ...                                    # grow loop: the seed just took a new end e
-    if free and direct and no unmarked variant of A ends after e:
+    if free and direct:
         if (A, e) in ckpt: seed = apply(ckpt[(A, e)], seed); break
         if since > THRESHOLD:              # since: count since the last checkpoint
             marks.append(e)
@@ -102,4 +102,5 @@ Error Recovery:
     ...
 ```
 
-
+Variant Filter:
+- Every key also holds the call's group: `(A, group, pos)` and `(A, group, e)`. Calls of one type at one position with different groups give different results.

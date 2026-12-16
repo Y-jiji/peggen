@@ -29,9 +29,8 @@ def choice(A, input, pos):
                 for err in var.errors:
                     res = err(input, pos)
                     if res.ok: break
-                if not res.ok: return {recover: true, ok: false}
-            if not res.ok: continue
-            ...
+                if not res.ok: pop entry; return {recover: true, ok: false}
+            if res.ok: break
 ```
 
 - In a grow round, the seed is one terminal standing for `input[pos : pos + len(seed.str)]`; `var.errors` see it too.

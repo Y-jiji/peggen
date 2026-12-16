@@ -13,14 +13,12 @@ def choose(A, group, input, pos):
         if entry.len > 0 and entry.var in group: return entry.seed
         if group == entry.group: return Mismatch
     entry = push A at pos with group, seed = None, len = 0, var = None
-    'outer: loop:
+    loop:
         for var in group:
             res = var(input, pos)
-            if not res.ok: continue
-            if len(res.ast.str) > entry.len:
-                entry.seed, entry.len, entry.var = res.ast, len(res.ast.str), var
-                continue 'outer
-        break 'outer
+            if res.ok: break
+        if not res.ok or len(res.ast.str) <= entry.len: break
+        entry.seed, entry.len, entry.var = res.ast, len(res.ast.str), var
     pop entry
-    return entry.seed
+    return entry.seed if entry.len > 0 else Mismatch
 ```
