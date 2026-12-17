@@ -23,3 +23,16 @@ def choose(A, group, input, pos):
     pop entry
     return entry.seed if entry.len > 0 else Mismatch
 ```
+
+## Optimization
+
+In a call `A@g`, a lower variant starts with a call `A@h`, `h ≠ g` (`lower`, [STATIC](./ARCH_STATIC_ANALYSIS.md)).
+When the running seed's variant is outside `h`, that call starts its own growth of `A@h` at the same position. As
+groups only shrink, that growth rebuilds the running call's seeds that lie in `h`, so the variant gives what it gave,
+or would give, on the last such seed.
+
+- Round 1 skips every lower variant; a seeded round skips those that do not read the seed (`HEADS`, `READS`).
+- A probe runs the skipped variants whose result no earlier round showed; each must return `Mismatch`.
+- The call restarts without skips (`Doubt`) if a probe matches, a round fails, a match does not grow, or a seeded
+  round matches a lower variant outside its own head group.
+- It applies only if `A` has no `#[error]` variant and every marked variant of `g` starts with a call of `A`.

@@ -158,6 +158,116 @@ fn bytes(grammar: &Grammar, seq: &Seq, fails: bool, space: [u64; 4], out: &mut [
     true
 }
 
+/// `Rule::new`'s `rest`: none unless `seq` starts with a call outside `?`, `*` and `+`, and, if `fails`, before
+/// `%`; else the FIRST set of the items after it, past the skips after it, and whether `_` follows it. Every byte
+/// unless those items start with a literal or a regex, after optional items, and can neither be empty nor fail.
+pub fn rest(grammar: &Grammar, seq: &Seq, fails: bool) -> Option<([u64; 4], bool)> {
+    let space = grammar.setup.space.as_ref().map_or([0; 4], automaton::first);
+    let mut levels = Vec::new();
+    if descend(seq, false, &mut levels)? && fails {
+        return None;
+    }
+    Some(follows(grammar, &levels, fails, space))
+}
+
+/// `rest` over `levels` from `descend`.
+fn follows(grammar: &Grammar, levels: &[Vec<(&Elem, bool)>], fails: bool, space: [u64; 4]) -> ([u64; 4], bool) {
+    let (mut out, mut glue, mut first) = ([0; 4], false, true);
+    for level in levels.iter().rev() {
+        let mut glued = false;
+        for &(elem, after) in level {
+            if let Elem::Glued = elem {
+                glued = true;
+                continue;
+            }
+            if first {
+                (glue, first) = (glued, false);
+            } else if !glued {
+                (0..4).for_each(|word| out[word] |= space[word]);
+            }
+            glued = false;
+            if after && fails {
+                return ([u64::MAX; 4], glue);
+            }
+            match follow(grammar, elem, fails, space, &mut out) {
+                None => return ([u64::MAX; 4], glue),
+                Some(false) => return (out, glue),
+                Some(true) => {}
+            }
+        }
+    }
+    ([u64::MAX; 4], glue)
+}
+
+/// Pushes, per level from `seq` down to its first item, the items after the one that holds it, each with whether it
+/// comes after `%` (`after` for `seq`'s front). If that first item is a call outside `?`, `*` and `+`, whether it
+/// comes after `%`; else none.
+fn descend<'a>(seq: &'a Seq, after: bool, levels: &mut Vec<Vec<(&'a Elem, bool)>>) -> Option<bool> {
+    let front = seq.front.iter().map(|elem| (elem, after));
+    let items: Vec<(&Elem, bool)> = front.chain(seq.after.iter().flatten().map(|elem| (elem, true))).collect();
+    let at = items.iter().position(|(elem, _)| !matches!(elem, Elem::Glued))?;
+    levels.push(items[at + 1..].to_vec());
+    match items[at].0 {
+        Elem::Typed(..) | Elem::Field(..) => Some(items[at].1),
+        Elem::Bound(_, group) | Elem::Group(group) if matches!(group.apply, Apply::Plain | Apply::Close(_)) => {
+            descend(&group.inner, items[at].1, levels)
+        }
+        _ => None,
+    }
+}
+
+/// Adds to `out` the bytes `elem` can start with, `space` before each inner item a skip precedes; whether it can
+/// match nothing, or none if a call comes first. Every byte if `fails` and an inner item follows `%`.
+fn follow(grammar: &Grammar, elem: &Elem, fails: bool, space: [u64; 4], out: &mut [u64; 4]) -> Option<bool> {
+    let group = match elem {
+        Elem::Glued => return Some(true),
+        Elem::Typed(..) | Elem::Field(..) => return None,
+        Elem::Plain(text) => {
+            let Some(&byte) = text.value().as_bytes().first() else {
+                return Some(true);
+            };
+            out[usize::from(byte / 64)] |= 1 << (byte % 64);
+            return Some(false);
+        }
+        Elem::Regex(text, _) => {
+            let found = automaton::first(text);
+            (0..4).for_each(|word| out[word] |= found[word]);
+            return Some(false);
+        }
+        Elem::Bound(_, group) | Elem::Group(group) => group,
+    };
+    let (mut empty, mut glued) = (true, true);
+    let inner = &group.inner;
+    let items = inner.front.iter().map(|elem| (elem, false)).chain(inner.after.iter().flatten().map(|e| (e, true)));
+    for (elem, after) in items {
+        if let Elem::Glued = elem {
+            glued = true;
+            continue;
+        }
+        if !glued {
+            (0..4).for_each(|word| out[word] |= space[word]);
+        }
+        glued = false;
+        if after && fails {
+            *out = [u64::MAX; 4];
+            return Some(false);
+        }
+        match follow(grammar, elem, fails, space, out) {
+            None => return None,
+            Some(false) => {
+                empty = false;
+                break;
+            }
+            Some(true) => {}
+        }
+    }
+    Some(match &group.apply {
+        Apply::Plain | Apply::Close(_) => empty,
+        Apply::Maybe(_) => true,
+        Apply::Folds(fold) => fold.least == 0 || empty,
+    })
+}
+
 /// `tokens` with every lifetime, nested ones too, turned `'static`, so a type is valid in a `static`.
 fn statical(tokens: TokenStream) -> TokenStream {
     let mut tick = false;

@@ -3,10 +3,14 @@
 Requirements: 
 - Store and access are both O(1)
 - With/without memorization, parse should give the same result
+- An entry not stored only costs a rerun, so a rule that stores fewer entries keeps the result
 
 Memorize `choose`:
 - `count`: the cost of running this call again: 1 per terminal, `repeat` and `choose` it runs, nested calls' included; a stored or hit call costs one lookup, so it returns 1.
 - Only calls whose count passes `THRESHOLD` are stored: a cheaper call costs less to run again than to keep its entry.
+- Of those, a call is stored on the second such run of its key, as one run says little about a third. A table of
+  1024 key hashes counts the runs; two keys in one slot only lose entries.
+- Every stored call sets a bit for its (start, type); a lookup whose bit is clear skips hashing.
 - A hit pushes a `Hole` (call, start) for its tags, which `Matcher::end` replays; a call with no caller skips the lookup.
 
 ```
@@ -29,6 +33,8 @@ Memorize `repeat`:
 - `max` cuts a run, so only uncut runs store tails; with fewer iterations left, a greedy tail is a prefix of the stored one.
 - An entry keeps no tags: the tail's end, size and range in the memo's message list, where a run copies its messages
   once; a hit pushes a `Tail` (sep, body, start, steps), which `Matcher::end` replays as `repeat` pushes.
+- A position stores tails only after two lookups came there: 2 bits per position count none, one, two or more, and
+  a stored key, and a lookup hashes only at a stored key. Growth tails count their seed ends the same way.
 
 ```
 def repeat(R, input, pos, memo):              # R: body, sep, min, max
@@ -60,6 +66,8 @@ def repeat(R, input, pos, memo):              # R: body, sep, min, max
 Left Recursion: 
 - A left-recursive call growing at `pos` changes its seed every round; a call to `A` at `pos` that reaches it returns a result built on that seed, so `A`'s entry from an earlier round, or from before the growth, is invalid.
 - `free` detects this case with `reach::<A>(group)` ([STK](./ARCH_STACK.md)), which static analysis computes.
+- `free` runs only when a lookup or a store needs it: the entries below a running call do not change while it runs.
+  A call with no stack entry asks `above` instead.
 `choose` in [LEFTREC](./ARCH_LEFTREC.md):
 
 ```

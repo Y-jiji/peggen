@@ -1,5 +1,5 @@
 use crate::ix::{Tag, VIx};
-use crate::rpn::{RPNList, RPNReader};
+use crate::rpn::RPNReader;
 use alloc::vec::Vec;
 
 /// Phase 2 of a peggen type.
@@ -21,13 +21,14 @@ pub struct Assembler<'a> {
 }
 
 impl<'a> Assembler<'a> {
-    /// Starts at the last tag of `stack`.
-    pub(crate) fn new(stack: RPNList<Tag<'a>>) -> Self {
-        Assembler { stack: stack.finalize(), place: 0 }
+    /// Hands out the tags `stack` reads.
+    pub(crate) fn new(stack: RPNReader<Tag<'a>>) -> Self {
+        Assembler { stack, place: 0 }
     }
 
     /// Takes a `Case` tag and returns its `VIx`. Panics on another tag or past the end.
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
+    #[inline]
     pub fn variant(&mut self) -> VIx {
         match self.stack.next() {
             Some(Tag::Case(vix)) => {
@@ -40,6 +41,7 @@ impl<'a> Assembler<'a> {
 
     /// Takes a `Text` tag and returns its text. Panics on another tag or past the end.
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
+    #[inline]
     pub fn text(&mut self) -> &'a str {
         match self.stack.next() {
             Some(Tag::Text(text)) => {
@@ -52,6 +54,7 @@ impl<'a> Assembler<'a> {
 
     /// Takes a `Many` tag and returns its item count. Panics on another tag or past the end.
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
+    #[inline]
     pub fn many(&mut self) -> usize {
         match self.stack.next() {
             Some(Tag::Many(count)) => {
@@ -64,6 +67,7 @@ impl<'a> Assembler<'a> {
 
     /// Takes an `Open` tag. Panics on another tag or past the end.
     /// Caller obligation: generated `assemble` takes tags in reading order, the order phase 1 matched them.
+    #[inline]
     pub fn open(&mut self) {
         match self.stack.next() {
             Some(Tag::Open) => self.place += 1,

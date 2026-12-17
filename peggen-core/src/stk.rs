@@ -10,6 +10,8 @@ use alloc::vec::Vec;
 /// * `end`, `err`, `rpn` its seed's end, message count and checkpoint; before the first `seed`, those it was made with.
 /// * `hit` how many `trypush`es found it.
 /// * `cnt` its `varcnt`: what `count` and `pop` added.
+/// * `rec` the start of the latest entry, it or below, whose type has a marked variant; `usize::MAX` if none. Only
+///   such entries are found by `trypush` or count for `reach`, so neither looks at a start other than `rec`.
 #[derive(Clone, Copy)]
 struct Frame {
     typ: TIx,
@@ -21,6 +23,7 @@ struct Frame {
     rpn: Checkpoint,
     hit: usize,
     cnt: usize,
+    rec: usize,
 }
 
 /// **CallStack** the call stack of docs/ARCH_STACK.md; `default` has no entries.
@@ -31,14 +34,19 @@ pub(crate) struct CallStack {
 }
 
 impl CallStack {
-    /// With `E` the latest entry of `typ` at `pos`: `E.end` if `E`'s variant is in `set` (the caller reads `E`'s seed
+    /// With `E` the latest entry of `Ty` at `pos`: `E.end` if `E`'s variant is in `set` (the caller reads `E`'s seed
     /// in place); `Err(())` if `set = E.set`; else pushes an entry and returns `Ok(None)`. Requires `set ⊆ E.set`,
-    /// which `choose` meets by `analyzemonotone` at compile time. Panics if `pos` is before the top's start.
-    pub(crate) fn trypush(&mut self, typ: TIx, set: u128, pos: usize, err: usize, rpn: Checkpoint)
+    /// which `choose` meets by `analyzemonotone` at compile time; `E` needs a marked variant. Panics if `pos` is
+    /// before the top's start.
+    #[inline]
+    pub(crate) fn trypush<Ty: Match>(&mut self, set: u128, pos: usize, err: usize, rpn: Checkpoint)
         -> Result<Option<usize>, ()> {
-        let base = self.run.last().map_or(0, |top| top.pos);
+        let (typ, look) = const { (Ty::TIX, Ty::MARKS != 0) };
+        let (base, near) = self.run.last().map_or((0, usize::MAX), |top| (top.pos, top.rec));
         assert!(pos >= base, "peggen: `CallStack::trypush` got a start before the top's");
-        let found = self.run.iter_mut().rev().take_while(|frame| frame.pos == pos).find(|frame| frame.typ == typ);
+        let look = look && near == pos;
+        let mut here = self.run.iter_mut().rev().take_while(|frame| look && frame.pos == pos);
+        let found = here.find(|frame| frame.typ == typ);
         if let Some(entry) = found {
             entry.hit += 1;
             if entry.var.is_some_and(|var| set & var.bit() != 0) {
@@ -48,12 +56,14 @@ impl CallStack {
                 return Err(());
             }
         }
-        self.run.push(Frame { typ, set, pos, var: None, end: pos, err, rpn, hit: 0, cnt: 0 });
+        let rec = if const { Ty::MARKS != 0 } { pos } else { near };
+        self.run.push(Frame { typ, set, pos, var: None, end: pos, err, rpn, hit: 0, cnt: 0, rec });
         Ok(None)
     }
 
     /// Removes the top, adds `1` if `memo`, else its `varcnt`, to the new top's; returns its `(end, err, rpn)`.
     /// Panics if empty.
+    #[inline]
     pub(crate) fn pop(&mut self, memo: bool) -> (usize, usize, Checkpoint) {
         let top = self.run.pop().expect("peggen: `CallStack::pop` on an empty stack");
         if let Some(next) = self.run.last_mut() {
@@ -64,6 +74,7 @@ impl CallStack {
 
     /// Sets the top's variant to `var` and its `(end, err, rpn)` to these. Panics if empty, if `var` is outside its
     /// group, or if it has a seed and `end` is not past it.
+    #[inline]
     pub(crate) fn seed(&mut self, var: VIx, end: usize, err: usize, rpn: Checkpoint) {
         let top = self.run.last_mut().expect("peggen: `CallStack::seed` on an empty stack");
         let inside = top.set & var.bit() != 0;
@@ -73,13 +84,32 @@ impl CallStack {
     }
 
     /// Adds `varcnt` to the top's; does nothing if empty.
+    #[inline]
     pub(crate) fn count(&mut self, varcnt: usize) {
         if let Some(top) = self.run.last_mut() {
             top.cnt += varcnt;
         }
     }
 
+    /// Takes `varcnt` back from the top's `varcnt`, for a call with no entry that `count` charged it for and that
+    /// the memo stores; does nothing if empty. Panics if the top has counted less.
+    #[inline]
+    pub(crate) fn uncount(&mut self, varcnt: usize) {
+        if let Some(top) = self.run.last_mut() {
+            top.cnt = top.cnt.checked_sub(varcnt).expect("peggen: `CallStack::uncount` past the top's count");
+        }
+    }
+
+    /// Counts one `trypush` finding the top, as a skipped call would; does nothing if empty.
+    #[inline]
+    pub(crate) fn poke(&mut self) {
+        if let Some(top) = self.run.last_mut() {
+            top.hit += 1;
+        }
+    }
+
     /// The top's `(pos, end, err, rpn, hitcnt, varcnt)`; none if empty.
+    #[inline]
     pub(crate) fn top(&self) -> Option<(usize, usize, usize, Checkpoint, usize, usize)> {
         self.run.last().map(|top| (top.pos, top.end, top.err, top.rpn, top.hit, top.cnt))
     }
@@ -87,11 +117,24 @@ impl CallStack {
     /// Whether an entry below the top, at the top's start, is a type that `Type`'s variants in `mask` reach
     /// (`Match::TABLE`), not counting entries of `Type`; false if empty.
     pub(crate) fn reach<Type: Match>(&self, mask: u128) -> bool {
-        let (table, own): (&Reach, TIx) = const { (&Type::TABLE, Type::TIX) };
         let Some((top, below)) = self.run.split_last() else {
             return false;
         };
-        let mut here = below.iter().rev().take_while(|frame| frame.pos == top.pos);
+        Self::scan::<Type>(below, mask, top.pos)
+    }
+
+    /// `reach` for a call of `Type` in group `mask` at `pos` that has no entry, so every entry is below it.
+    pub(crate) fn above<Type: Match>(&self, mask: u128, pos: usize) -> bool {
+        Self::scan::<Type>(&self.run, mask, pos)
+    }
+
+    /// Whether an entry of `below` at `pos` is a type other than `Type` that `Type` reaches in group `mask`.
+    fn scan<Type: Match>(below: &[Frame], mask: u128, pos: usize) -> bool {
+        let (table, own): (&Reach, TIx) = const { (&Type::TABLE, Type::TIX) };
+        if below.last().is_none_or(|next| next.rec != pos) {
+            return false;
+        }
+        let mut here = below.iter().rev().take_while(|frame| frame.pos == pos);
         here.any(|frame| frame.typ != own && table.via(frame.typ) & mask != 0)
     }
 }
@@ -128,7 +171,7 @@ mod correct {
             ckpt
         }).collect();
         let nodes: [&'static Node; 3] = [&HOP, &HIP, &TOP];
-        let types = [Hop::TIX, Hip::TIX, Top::TIX];
+        let marks = [Hop::MARKS, Hip::MARKS, Top::MARKS];
         let sizes = [Hop::VNAME.len(), Hip::VNAME.len(), Top::VNAME.len()];
         let names = [Hop::TITLE, Hip::TITLE, Top::TITLE];
         for _ in 0..3000 {
@@ -143,7 +186,8 @@ mod correct {
                     0 | 1 => {
                         let (typ, pos) = (roll(3), base + roll(3) / 2);
                         let (mut set, err, rpn) = (1 + roll((1 << sizes[typ]) - 1) as u128, roll(9), roll(64));
-                        let want = match model.iter().rposition(|entry| entry.0 == typ && entry.2 == pos) {
+                        let shown = |entry: &Naive| marks[entry.0] != 0 && entry.0 == typ && entry.2 == pos;
+                        let want = match model.iter().rposition(shown) {
                             Some(at) if model[at..].iter().all(|entry| entry.2 == pos) => {
                                 let entry = model[at];
                                 finds.push((entry.7, at));
@@ -161,7 +205,12 @@ mod correct {
                         if want == Ok(None) {
                             model.push((typ, set, pos, None, pos, err, rpn, clock, 0));
                         }
-                        assert!(stack.trypush(types[typ], set, pos, err, ckpts[rpn]) == want, "trypush");
+                        let got = match typ {
+                            0 => stack.trypush::<Hop>(set, pos, err, ckpts[rpn]),
+                            1 => stack.trypush::<Hip>(set, pos, err, ckpts[rpn]),
+                            _ => stack.trypush::<Top>(set, pos, err, ckpts[rpn]),
+                        };
+                        assert!(got == want, "trypush");
                     }
                     2 if !model.is_empty() => {
                         let top = model.len() - 1;
@@ -198,7 +247,7 @@ mod correct {
                 let reached = naive(nodes[typ], mask);
                 let want = model.split_last().is_some_and(|(top, below)| {
                     let mut here = below.iter().rev().take_while(|entry| entry.2 == top.2);
-                    here.any(|entry| entry.0 != typ && reached.contains(&names[entry.0]))
+                    here.any(|entry| entry.0 != typ && marks[entry.0] != 0 && reached.contains(&names[entry.0]))
                 });
                 let got = match typ {
                     0 => stack.reach::<Hop>(mask),

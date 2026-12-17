@@ -233,6 +233,20 @@ pub enum Gate {
     Flat,
 }
 
+/// `Bang` grows `Tail` with an optional `.` and then `!`, so a seed may go on with either; `Add` grows it with `+ n`
+/// after `%`, so a seed followed by anything but `+` fails there, before `Ask`, which takes `?`, is tried.
+#[peggen]
+pub enum Tail {
+    #[parse(_0 = (Tail ; Box::new) _1 = (r"\." ; |found: Option<&str>| found.is_some())? "!")]
+    Bang(Box<Tail>, bool),
+    #[parse(_0 = (Tail ; Box::new) % "+" "n")]
+    Add(Box<Tail>),
+    #[parse(_0 = (Tail ; Box::new) "?")]
+    Ask(Box<Tail>),
+    #[parse("n")]
+    One,
+}
+
 #[cfg(test)]
 mod correct {
     use super::*;
@@ -605,6 +619,37 @@ mod correct {
                 Gate::Flat => Var(0, 2, vec![]),
             }
         }
+    }
+
+    impl Tree for Tail {
+        fn tree(&self) -> Node {
+            match self {
+                Tail::Bang(inner, dot) => {
+                    let found = if *dot { vec![vec![Text(".".into())]] } else { vec![] };
+                    Var(0, 0, vec![inner.tree(), Many(found)])
+                }
+                Tail::Add(inner) => Var(0, 1, vec![inner.tree()]),
+                Tail::Ask(inner) => Var(0, 2, vec![inner.tree()]),
+                Tail::One => Var(0, 3, vec![]),
+            }
+        }
+    }
+
+    /// `Tail`.
+    fn tails() -> Vec<Vec<Rule>> {
+        vec![vec![
+            Rule::parse(vec![Call(0, 0), Opt(vec![Word(".")]), Lit("!")], None),
+            Rule::parse(vec![Call(0, 0)], Some(vec![Lit("+"), Lit("n")])),
+            Rule::parse(vec![Call(0, 0), Lit("?")], None),
+            Rule::parse(vec![Lit("n")], None),
+        ]]
+    }
+
+    /// `Tail` against the reference on every word over `n+.!?` up to 7 letters and 3000 derived words: a seeded
+    /// round skips a variant only where it would miss.
+    #[test]
+    fn tail() {
+        sweep::<Tail>(&tails(), 0, "n+.!?", 7, 3000, 0x5EED_0014);
     }
 
     /// `Gate`.

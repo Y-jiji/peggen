@@ -33,28 +33,29 @@ pub fn compile(text: &LitStr) -> syn::Result<TokenStream> {
         .map_err(|error| fail(format!("peggen cannot build this regex's DFA: {error}")))?;
     let first = dfa.start_state(&start::Config::new().anchored(Anchored::Yes))
         .map_err(|error| fail(format!("peggen cannot start this regex's DFA: {error}")))?;
-    let order = states(&dfa, first);
+    let mut order = states(&dfa, first);
+    order.sort_by_key(|&id| dfa.is_match_state(id));
     if order.iter().any(|&id| dfa.is_quit_state(id)) {
         return Err(fail(String::from("peggen cannot build this regex's DFA: it gives up on some input")));
     }
-    let number: HashMap<StateID, u32> = order.iter().enumerate().map(|(place, &id)| (id, place as u32 + 1)).collect();
-    let index = |id: StateID| if dfa.is_dead_state(id) { 0 } else { number[&id] };
     let classes = dfa.byte_classes();
     let width = classes.alphabet_len();
+    let rows = |place: usize| (place as u32 + 1) * width as u32;
+    let number: HashMap<StateID, u32> = order.iter().enumerate().map(|(place, &id)| (id, rows(place))).collect();
+    let index = |id: StateID| if dfa.is_dead_state(id) { 0 } else { number[&id] };
+    let mark = rows(order.iter().take_while(|&&id| !dfa.is_match_state(id)).count());
     let class: Vec<u8> = (0..=255u8).map(|byte| classes.get(byte)).collect();
     let samples: Vec<u8> = (0..width - 1)
         .map(|wanted| (0..=255u8).find(|&byte| usize::from(classes.get(byte)) == wanted))
         .map(|byte| byte.expect("peggen: every byte class has a byte"))
         .collect();
     let mut table: Vec<u32> = vec![0; width];
-    let mut marks = vec![false];
     for &id in &order {
         table.extend(samples.iter().map(|&byte| index(dfa.next_state(id, byte))));
         table.push(index(dfa.next_eoi_state(id)));
-        marks.push(dfa.is_match_state(id));
     }
     let (width, start) = (Literal::usize_unsuffixed(width), index(first));
-    Ok(quote!(::peggen::Regex::new(&[#(#class),*], &[#(#table),*], #width, #start, &[#(#marks),*])))
+    Ok(quote!(::peggen::Regex::new(&[#(#class),*], &[#(#table),*], #width, #start, #mark)))
 }
 
 /// The bytes a match of the regex `text` can start with, bit `b % 64` of word `b / 64`: those on which its DFA's
@@ -79,7 +80,7 @@ pub fn first(text: &LitStr) -> [u64; 4] {
 }
 
 /// The states reachable from `start` in `dfa` other than the dead state, by breadth-first search, `start` first;
-/// `compile` numbers them from 1, after the dead state 0.
+/// `compile` moves the match states last and numbers them by row after the dead row 0.
 fn states(dfa: &dense::DFA<Vec<u32>>, start: StateID) -> Vec<StateID> {
     let mut order = Vec::new();
     let mut seen = HashSet::new();

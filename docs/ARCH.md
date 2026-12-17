@@ -19,6 +19,9 @@ Matcher contains private fields:
 - `stk`: call stack representing `(pos, err, rpn)` snapshots
 - `mem`: memorization
 - `hit`: whether a memo hit left a tag for `Matcher::end` to replay
+- `spc`: the last `skip`, its regex, start and end: a `skip` of that regex from that start ends there again
+- `org`: the start of the innermost running call with no stack entry ([STK](./ARCH_STACK.md))
+- `rpl`: what each `Tail` and `Grow` tag replays; the tag holds its place here ([RPN](./ARCH_RPN_LIST.md))
 
 Matcher `m` public methods (for **operators**): 
 - **Terminal** `TERM` -> Regex `m.regex(&regex)?` / Literal `m.literal(&str)?` / Space `m.skip(&regex)?`

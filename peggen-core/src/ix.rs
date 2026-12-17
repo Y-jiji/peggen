@@ -6,10 +6,10 @@ use crate::Matcher;
 /// * `Many` how many items a repetition or a `?` matched.
 /// * `Open` before a `*` or `+`'s items, which follow it last to first.
 /// * `Hole` a memoized call's match, in place of its tags: the call and its start; `Matcher::end` runs it again.
-/// * `Tail` a memoized repetition tail, in place of its items' tags: separator, item, start and item count;
-///   `Matcher::end` runs them again.
-/// * `Grow` a stored growth tail, in place of its rounds' tags: the growth, its start, the seed's variant and end,
-///   and the round count; `Matcher::end` runs them again.
+/// * `Tail` a memoized repetition tail, in place of its items' tags: its place in `Matcher::rpl`; `Matcher::end`
+///   runs it again.
+/// * `Grow` a stored growth tail, in place of its rounds' tags: its place in `Matcher::rpl`; `Matcher::end` runs it
+///   again.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Tag<'a> {
     Text(&'a str),
@@ -17,8 +17,8 @@ pub(crate) enum Tag<'a> {
     Many(usize),
     Open,
     Hole(fn(&mut Matcher<'a>) -> Failable, usize),
-    Tail(fn(&mut Matcher<'a>) -> Failable, fn(&mut Matcher<'a>) -> Failable, usize, usize),
-    Grow(fn(&mut Matcher<'a>, usize, VIx, usize, usize) -> Failable, usize, VIx, usize, usize),
+    Tail(usize),
+    Grow(usize),
 }
 
 /// A variant's declaration index within its type.
@@ -27,22 +27,26 @@ pub struct VIx(u16);
 
 impl VIx {
     /// Its place in `Match::VNAME`, which generated `variant` dispatches on.
+    #[inline]
     pub const fn get(self) -> u16 {
         self.0
     }
 
     /// Its bit in a group.
+    #[inline]
     pub(crate) const fn bit(self) -> u128 {
         1 << self.0
     }
 
     /// The variant of the lowest bit of `set`. Panics if `set` is `0`.
+    #[inline]
     pub(crate) const fn low(set: u128) -> VIx {
         assert!(set != 0, "peggen: `VIx::low` got an empty group");
         VIx(set.trailing_zeros() as u16)
     }
 
     /// The `#[error]` variants of `errs` right after it, up to the next variant not in `errs`, as bits.
+    #[inline]
     pub(crate) const fn after(self, errs: u128) -> u128 {
         let from = self.0 as u32 + 1;
         if from >= 128 {
@@ -73,6 +77,7 @@ impl TIx {
     }
 
     /// Whether both name one type; `==` in const evaluation.
+    #[inline]
     pub(crate) const fn same(self, other: TIx) -> bool {
         self.0 == other.0
     }

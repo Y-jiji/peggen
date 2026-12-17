@@ -1,55 +1,61 @@
 /// **Regex** a DFA compiled by `#[peggen]`; it matches at the front of a text, leftmost-first, like `^(?:…)`.
 /// * `class` the byte class of each byte value.
-/// * `table` row `s`, column `c`: the state after `s` reads class `c` (last column: the text's end); state 0 is dead.
+/// * `table` row `s` (from entry `s`), column `c`: the row after `s` reads class `c` (last column: the text's end);
+///   row 0 is dead.
 /// * `width` columns per row: the byte classes, then the end of the text.
-/// * `start` the state before the first byte.
-/// * `marks` whether each state is a match state; it is entered one byte after its match ends.
+/// * `start` the row before the first byte.
+/// * `mark` the first row of a match state, entered one byte after its match ends; the rows from it on all are.
 pub struct Regex {
     class: &'static [u8; 256],
     table: &'static [u32],
     width: usize,
     start: u32,
-    marks: &'static [bool],
+    mark: u32,
 }
 
 impl Regex {
-    /// A DFA from the tables `#[peggen]` emits. Panics, failing to compile in a `static`, unless `table` has `width`
-    /// columns per state of `marks`, every class is below `width - 1`, and every state named is below `marks.len()`.
-    pub const fn new(
-        class: &'static [u8; 256], table: &'static [u32], width: usize, start: u32, marks: &'static [bool],
-    ) -> Regex {
-        assert!(width > 1 && table.len() == width * marks.len(), "peggen: a regex table needs `width` columns a state");
-        assert!((start as usize) < marks.len(), "peggen: a regex starts in a state it does not have");
+    /// A DFA from the tables `#[peggen]` emits. Panics, failing to compile in a `static`, unless `table` has whole
+    /// rows of `width` columns, every class is below `width - 1`, row 0 is dead, and `start`, `mark` and every entry
+    /// start a row.
+    pub const fn new(class: &'static [u8; 256], table: &'static [u32], width: usize, start: u32, mark: u32) -> Regex {
+        assert!(width > 1 && table.len() % width == 0, "peggen: a regex table needs `width` columns a row");
+        let size = table.len();
+        assert!(start as usize % width == 0 && (start as usize) < size, "peggen: a regex starts in a row it lacks");
+        assert!(mark as usize % width == 0 && mark > 0 && mark as usize <= size, "peggen: a regex marks no row");
         let mut place = 0;
         while place < class.len() {
             assert!((class[place] as usize) < width - 1, "peggen: a regex byte class has no column");
             place += 1;
         }
         let mut place = 0;
-        while place < table.len() {
-            assert!((table[place] as usize) < marks.len(), "peggen: a regex moves to a state it does not have");
+        while place < size {
+            let row = table[place] as usize;
+            assert!(row % width == 0 && row < size, "peggen: a regex moves to a row it lacks");
+            assert!(place >= width || row == 0, "peggen: a regex leaves its dead row");
             place += 1;
         }
-        Regex { class, table, width, start, marks }
+        Regex { class, table, width, start, mark }
+    }
+
+    /// `find`, never inlined: for `Matcher::skip`, which many places inline.
+    #[inline(never)]
+    pub(crate) fn seek(&self, text: &[u8]) -> Option<usize> {
+        self.find(text)
     }
 
     /// The length of the match at the front of `text`, if any.
-    pub(crate) fn find(&self, text: &str) -> Option<usize> {
-        let mut state = self.start as usize;
-        let mut found = None;
-        for (place, &byte) in text.as_bytes().iter().enumerate() {
-            state = self.table[state * self.width + usize::from(self.class[usize::from(byte)])] as usize;
-            if state == 0 {
-                return found;
+    #[inline]
+    pub(crate) fn find(&self, text: &[u8]) -> Option<usize> {
+        let (class, table, mark) = (self.class, self.table, self.mark as usize);
+        let (mut row, mut found) = (self.start as usize, usize::MAX);
+        for (place, &byte) in text.iter().enumerate() {
+            row = table[row + usize::from(class[usize::from(byte)])] as usize;
+            if row == 0 {
+                return (found != usize::MAX).then_some(found);
             }
-            if self.marks[state] {
-                found = Some(place);
-            }
+            found = if row >= mark { place } else { found };
         }
-        state = self.table[state * self.width + self.width - 1] as usize;
-        if self.marks[state] {
-            found = Some(text.len());
-        }
-        found
+        found = if table[row + self.width - 1] as usize >= mark { text.len() } else { found };
+        (found != usize::MAX).then_some(found)
     }
 }

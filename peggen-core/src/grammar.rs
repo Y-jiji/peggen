@@ -1,5 +1,7 @@
 use crate::ix::TIx;
-use crate::analysis::{Reach, analyzefirstnont, analyzefirstterm};
+use crate::analysis::{
+    Reach, analyzeafter, analyzefirstnont, analyzefirstterm, analyzeglued, analyzeheads, analyzereads,
+};
 use crate::{Failable, Matcher, NodeRef, Regex, VIx};
 
 /// Phase 1 of a peggen type: the rules collected on it, which `Matcher` calls, and every per-type static analysis
@@ -35,6 +37,14 @@ pub trait Match {
     const MARKS: u128 = Self::TABLE.via(Self::TIX);
     /// Per byte, the variants whose FIRST set holds it (docs/ARCH_FIRST.md): `choose` tries only those.
     const FIRST: [u128; 256] = analyzefirstterm(Self::NODE.get());
+    /// Per variant, the group of its first item if it calls this type, else `0`.
+    const HEADS: [u128; 128] = analyzeheads(Self::NODE.get());
+    /// Per variant `w`, the variants that read a seed of `w` in place.
+    const READS: [u128; 128] = analyzereads(Self::NODE.get());
+    /// Per byte, the variants whose items after the first can start with it, past the skips right after the first.
+    const AFTER: [u128; 256] = analyzeafter(Self::NODE.get());
+    /// The variants with `_` right after their first item.
+    const GLUED: u128 = analyzeglued(Self::NODE.get());
     /// Applies variant `vix` at the front of the input; does not rewind. An `#[error]` variant returns only `Success`
     /// or `Mismatch`. Panics for a `vix` past the last variant. Calls `MatchVariant<VIX>::variant` for `vix`.
     fn variant(m: &mut Matcher<'_>, vix: VIx) -> Failable;

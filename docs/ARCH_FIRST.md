@@ -14,10 +14,22 @@ Static analysis ([STATIC](./ARCH_STATIC_ANALYSIS.md)) unions over a variant's le
 - between two items, unless `_`: the bytes `space` skips
 - an item after `%` in a `#[parse]` rule: every byte
 
+## After a Seed
+
+In a seeded growth round, a variant whose first item reads the seed goes on where the seed ends. At a byte outside
+the FIRST set of its items after that call (`AFTER`), it returns `Mismatch`, so it need not run.
+
+- The byte is read past the trailing trim of the seed's type and, unless `_` follows the call (`GLUED`), one more
+  skip of `space`; at the end of the input, nothing is skipped.
+- The set holds every byte if those items can match nothing, start with a call, or fail before `%` in a `#[parse]`
+  rule.
+- It applies only where the type's head trim eats nothing at the call's start, so the first item reads the seed.
+
 ## With Other Features
 
 - Left Recursion: a seed starts with a byte of its variant's FIRST set, which a call that reads it holds.
 - Error Recovery: `#[error]` variants run after a `Failure`, at a byte the failed variant's FIRST set holds.
-- `hitcnt` ([LEFTREC](./ARCH_LEFTREC.md)): a skipped variant returns `Mismatch` in every round, whatever the seed,
-  so the `trypush`es it skips cannot change a round.
+- `hitcnt` ([LEFTREC](./ARCH_LEFTREC.md)): a variant skipped at the call's byte returns `Mismatch` in every round,
+  whatever the seed, so the `trypush`es it skips cannot change a round. A variant skipped after a seed would have
+  found the running entry, so `poke` counts that `trypush` ([STK](./ARCH_STACK.md)).
 - Memorization: counts fall, results do not change.

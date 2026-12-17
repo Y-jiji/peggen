@@ -42,6 +42,20 @@ pub(crate) struct RPNReader<V> {
     next: NodeId,
 }
 
+/// **RPNSplicer** a list's values from last to first, any of which it can replace by another list's values.
+/// * `list` the list read.
+/// * `next` the next node to read, or none.
+/// * `link` the node whose `prv` is `next`, or none if `next` is the list's last.
+/// * `read` the node read last; none before the first read and after `splice`.
+/// * `came` the node whose `prv` is `read`, or none if `read` is the list's last.
+pub(crate) struct RPNSplicer<V> {
+    list: RPNList<V>,
+    next: NodeId,
+    link: NodeId,
+    read: NodeId,
+    came: NodeId,
+}
+
 impl Default for Checkpoint {
     /// The front of the empty list.
     fn default() -> Self {
@@ -55,10 +69,17 @@ impl<V: Copy> RPNList<V> {
         RPNList { node: Vec::new(), last: NodeId(NO_NODE) }
     }
 
+
     /// Its values from last to first.
     pub(crate) fn finalize(self) -> RPNReader<V> {
         let next = self.last;
         RPNReader { list: self, next }
+    }
+
+    /// Its values from last to first, each replaceable.
+    pub(crate) fn splicer(self) -> RPNSplicer<V> {
+        let (next, none) = (self.last, NodeId(NO_NODE));
+        RPNSplicer { list: self, next, link: none, read: none, came: none }
     }
 
     /// Puts `v` after `at.cur`, in front of `at.nxt`; `at` then points after `v` and holds the current count.
@@ -105,10 +126,43 @@ impl<V: Copy> RPNList<V> {
     }
 }
 
+impl<V: Copy> RPNSplicer<V> {
+    /// The value at `next`, then the node before it.
+    pub(crate) fn next(&mut self) -> Option<V> {
+        let node = self.list.node.get(self.next.0)?;
+        (self.came, self.read, self.link, self.next) = (self.link, self.next, self.next, node.prv);
+        Some(node.val)
+    }
+
+    /// Puts `other`'s values in place of the value read last, so they are read next, from last to first. Panics if
+    /// none was read since the start or the last `splice`.
+    pub(crate) fn splice(&mut self, other: RPNList<V>) {
+        let read = self.list.node.get(self.read.0).expect("peggen: `RPNSplicer::splice` without a read");
+        let (front, base) = (read.prv, self.list.node.len());
+        let moved = other.node.into_iter().map(|node| {
+            let prv = if node.prv.0 == NO_NODE { front } else { NodeId(node.prv.0 + base) };
+            RPNNode { prv, val: node.val }
+        });
+        self.list.node.extend(moved);
+        let back = if other.last.0 == NO_NODE { front } else { NodeId(other.last.0 + base) };
+        match self.came {
+            NodeId(NO_NODE) => self.list.last = back,
+            NodeId(came) => self.list.node[came].prv = back,
+        }
+        (self.next, self.link, self.read) = (back, self.came, NodeId(NO_NODE));
+    }
+
+    /// The list with the values put in, read from its last value.
+    pub(crate) fn finalize(self) -> RPNReader<V> {
+        self.list.finalize()
+    }
+}
+
 impl<V: Copy> Iterator for RPNReader<V> {
     type Item = V;
 
     /// The value at `next`, then the node before it.
+    #[inline]
     fn next(&mut self) -> Option<V> {
         let node = self.list.node.get(self.next.0)?;
         self.next = node.prv;

@@ -33,17 +33,23 @@ impl Node {
 /// * `lead` the FIRST set of its leading items other than calls, as `Node::head` holds bytes; every byte if it can
 ///   fail before eating input.
 /// * `call` each call with its group; group `0` is every `#[parse]` variant.
+/// * `rest` if its first item is `call[0]`, outside `?`, `*`, `+` and, in a `#[parse]` rule, before `%`: the FIRST
+///   set of the items after it, at the place past the skips right after it (the trailing trim of its type, then,
+///   unless `_` stands there, the skip between items), every byte if unknown; and whether `_` stands there.
 pub struct Rule {
     head: bool,
     lead: [u64; 4],
     call: &'static [(&'static Node, u128)],
+    rest: Option<([u64; 4], bool)>,
 }
 
 impl Rule {
-    /// A rule whose calls before eating input are `call`, `head` telling whether `call[0]` is its first item, and
-    /// whose other leading items start with `lead`.
-    pub const fn new(head: bool, lead: [u64; 4], call: &'static [(&'static Node, u128)]) -> Rule {
-        Rule { head, lead, call }
+    /// A rule whose calls before eating input are `call`, `head` telling whether `call[0]` is its first item, whose
+    /// other leading items start with `lead`, and whose items after a first call start with `rest`.
+    pub const fn new(
+        head: bool, lead: [u64; 4], call: &'static [(&'static Node, u128)], rest: Option<([u64; 4], bool)>,
+    ) -> Rule {
+        Rule { head, lead, call, rest }
     }
 }
 
@@ -319,6 +325,84 @@ pub const fn analyzelateopen(calls: &[(&'static Node, u128)]) -> bool {
     false
 }
 
+/// Per variant of `node`, the group of its first item if that item calls `node`'s own type, else `0`.
+pub(crate) const fn analyzeheads(node: &'static Node) -> [u128; 128] {
+    let (own, count) = (TIx::of(node.name), node.rule.len());
+    let every = if count == 0 { 0 } else { u128::MAX >> (128 - count) };
+    let (mut out, mut var) = ([0u128; 128], 0);
+    while var < count {
+        let rule = &node.rule[var];
+        if rule.head && !rule.call.is_empty() && TIx::of(rule.call[0].0.name).same(own) {
+            out[var] = if rule.call[0].1 == 0 { every & !node.errs } else { rule.call[0].1 & every };
+        }
+        var += 1;
+    }
+    out
+}
+
+/// Per variant `w` of `node`, the variants whose first item calls `node`'s type with a group holding `w`: those
+/// that read a seed of `w` in place.
+pub(crate) const fn analyzereads(node: &'static Node) -> [u128; 128] {
+    let (heads, count) = (analyzeheads(node), node.rule.len());
+    let (mut out, mut seed) = ([0u128; 128], 0);
+    while seed < count {
+        let mut var = 0;
+        while var < count {
+            out[seed] |= if heads[var] >> seed & 1 == 1 { 1 << var } else { 0 };
+            var += 1;
+        }
+        seed += 1;
+    }
+    out
+}
+
+/// Per byte, the variants of `node` whose items after a first call can start with it, past the skips right after
+/// that call (`Rule::rest`), and every variant without such a call: a variant whose first call ended where the
+/// byte there is outside misses.
+pub(crate) const fn analyzeafter(node: &'static Node) -> [u128; 256] {
+    let (mut out, mut var) = ([0u128; 256], 0);
+    while var < node.rule.len() {
+        let rest = match node.rule[var].rest {
+            Some((rest, _)) => rest,
+            None => [u64::MAX; 4],
+        };
+        let mut byte = 0;
+        while byte < 256 {
+            out[byte] |= if rest[byte / 64] >> (byte % 64) & 1 == 1 { 1 << var } else { 0 };
+            byte += 1;
+        }
+        var += 1;
+    }
+    out
+}
+
+/// The variants of `node` with `_` right after a first call (`Rule::rest`).
+pub(crate) const fn analyzeglued(node: &'static Node) -> u128 {
+    let (mut out, mut var) = (0u128, 0);
+    while var < node.rule.len() {
+        out |= if let Some((_, true)) = node.rule[var].rest { 1 << var } else { 0 };
+        var += 1;
+    }
+    out
+}
+
+/// The marked variants of `set` (`marks`) whose first item calls `node`'s type with a group other than `set`, if
+/// `node` has no `#[error]` variant and every marked variant of `set` starts with such a call; else `0`.
+pub(crate) const fn analyzelower(node: &'static Node, set: u128, marks: u128) -> u128 {
+    let (heads, count) = (analyzeheads(node), node.rule.len());
+    let (mut lower, mut var) = (0u128, 0);
+    while var < count {
+        if (set & marks) >> var & 1 == 1 {
+            if node.errs != 0 || heads[var] == 0 {
+                return 0;
+            }
+            lower |= if heads[var] != set { 1 << var } else { 0 };
+        }
+        var += 1;
+    }
+    lower
+}
+
 /// Whether a growth of `node` in group `set`, whose marked variants are `keep`, is `direct`
 /// (docs/ARCH_STATIC_ANALYSIS.md), so stored growth tails hold at every start.
 pub(crate) const fn analyzedirect(node: &'static Node, set: u128, keep: u128) -> bool {
@@ -430,25 +514,25 @@ pub(crate) mod fixture {
 
     /// `Hop`: 0 calls `Hop@{0, 1}` first; 1 calls `Hip` first; 2, `#[error]`, calls `Top@{0}` then `Hop@{3}`; 3 eats.
     pub(crate) static HOP: Node = Node { name: "hop", errs: 0b0100, head: [0; 4], rule: &[
-        Rule { head: true, lead: [0; 4], call: &[(&HOP, 0b0011)] },
-        Rule { head: true, lead: [0; 4], call: &[(&HIP, 0)] },
-        Rule { head: false, lead: [0; 4], call: &[(&TOP, 0b01), (&HOP, 0b1000)] },
-        Rule { head: false, lead: [0; 4], call: &[] },
+        Rule { head: true, lead: [0; 4], call: &[(&HOP, 0b0011)], rest: None },
+        Rule { head: true, lead: [0; 4], call: &[(&HIP, 0)], rest: None },
+        Rule { head: false, lead: [0; 4], call: &[(&TOP, 0b01), (&HOP, 0b1000)], rest: None },
+        Rule { head: false, lead: [0; 4], call: &[], rest: None },
     ] };
     /// `Hip`: 0 calls `Hop@{0}` first; 1 eats.
     pub(crate) static HIP: Node = Node { name: "hip", errs: 0, head: [0; 4], rule: &[
-        Rule { head: true, lead: [0; 4], call: &[(&HOP, 0b0001)] },
-        Rule { head: false, lead: [0; 4], call: &[] },
+        Rule { head: true, lead: [0; 4], call: &[(&HOP, 0b0001)], rest: None },
+        Rule { head: false, lead: [0; 4], call: &[], rest: None },
     ] };
     /// `Top`: 0 calls `Top` first; 1, `#[error]`, calls `Top@{0}` first; 2 eats.
     pub(crate) static TOP: Node = Node { name: "top", errs: 0b010, head: [0; 4], rule: &[
-        Rule { head: true, lead: [0; 4], call: &[(&TOP, 0)] },
-        Rule { head: true, lead: [0; 4], call: &[(&TOP, 0b001)] },
-        Rule { head: false, lead: [0; 4], call: &[] },
+        Rule { head: true, lead: [0; 4], call: &[(&TOP, 0)], rest: None },
+        Rule { head: true, lead: [0; 4], call: &[(&TOP, 0b001)], rest: None },
+        Rule { head: false, lead: [0; 4], call: &[], rest: None },
     ] };
     /// `Lone`: 0 calls `Hip@{1}` after an optional item.
     pub(crate) static LONE: Node = Node { name: "lone", errs: 0, head: [0; 4], rule: &[
-        Rule { head: false, lead: [0; 4], call: &[(&HIP, 0b10)] },
+        Rule { head: false, lead: [0; 4], call: &[(&HIP, 0b10)], rest: None },
     ] };
 
     /// Fixture types whose `NODE` is the static of the same name; `variant` panics.

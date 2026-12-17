@@ -213,8 +213,8 @@ fn calling(ty: &TokenStream, set: TokenStream) -> TokenStream {
 
 /// `impl Match`: `TITLE`, `VNAME`, `ERROR` (a `u128` literal), `SPACE`, `TRIMHEAD`, `TRIMTAIL`, `NESTED` (not
 /// `nullable`), `NODE` over a `static` `Node::new` of `TITLE`, `ERROR`, the bytes a trim skips
-/// (`automaton::first`) and each case's `lead::calls` and `lead::first` as a `Rule::new`, and `variant`: a `match`
-/// over `vix.get()` calling `MatchVariant<N>::variant`, panicking past the last.
+/// (`automaton::first`) and each case's `lead::calls`, `lead::first` and `lead::rest` as a `Rule::new`, and
+/// `variant`: a `match` over `vix.get()` calling `MatchVariant<N>::variant`, panicking past the last.
 /// SADDLER: SHAME(TALLFUNC)
 fn implement(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
@@ -247,7 +247,14 @@ fn implement(grammar: &Grammar) -> TokenStream {
         };
         let (calls, head) = crate::lead::calls(grammar, &body.items);
         let lead = words(crate::lead::first(grammar, &body.items, fails));
-        quote!(::peggen::Rule::new(#head, #lead, &[#(#calls),*]))
+        let rest = match crate::lead::rest(grammar, &body.items, fails) {
+            Some((bytes, glue)) => {
+                let bytes = words(bytes);
+                quote!(::core::option::Option::Some((#bytes, #glue)))
+            }
+            None => quote!(::core::option::Option::None),
+        };
+        quote!(::peggen::Rule::new(#head, #lead, &[#(#calls),*], #rest))
     });
     let calls = (0..grammar.cases.len()).map(|case| {
         let case = number(case);
