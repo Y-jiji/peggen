@@ -1,4 +1,3 @@
-<!-- codeguide begin -->
 # Change Production Code
 
 Confirmation is needed before a critical action:
@@ -99,8 +98,7 @@ To fix an error that happens in a critical action, the fix needs a separate sanc
 
 # Git
 
-Commit message like: `feat(scope!): me, a message talking to you`
+Commit message like: `feat(scope!): a message talking to you`
 + Type: `feat/fix/build/chore/docs/style/refactor/perf/test`
 + Scope (optional): all touched top-level modules
 + Exclaim: breaking API of that module; when breaking almost everything, then `type!: ...`
-<!-- codeguide end -->
