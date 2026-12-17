@@ -1,6 +1,6 @@
 use crate::Match;
 use crate::ix::{TIx, VIx};
-use crate::reach::Reach;
+use crate::analysis::Reach;
 use crate::rpn::Checkpoint;
 use alloc::vec::Vec;
 
@@ -31,9 +31,9 @@ pub(crate) struct CallStack {
 }
 
 impl CallStack {
-    /// With `E` the latest entry of `typ` at `pos`: `Err(())` if `set ⊄ E.set`; `E.end` if `E`'s variant is in `set`
-    /// (the caller reads `E`'s seed in place); `Err(())` if `set = E.set`; else pushes an entry and returns
-    /// `Ok(None)`. Panics if `pos` is before the top's start.
+    /// With `E` the latest entry of `typ` at `pos`: `E.end` if `E`'s variant is in `set` (the caller reads `E`'s seed
+    /// in place); `Err(())` if `set = E.set`; else pushes an entry and returns `Ok(None)`. Requires `set ⊆ E.set`,
+    /// which `choose` meets by `analyzemonotone` at compile time. Panics if `pos` is before the top's start.
     pub(crate) fn trypush(&mut self, typ: TIx, set: u128, pos: usize, err: usize, rpn: Checkpoint)
         -> Result<Option<usize>, ()> {
         let base = self.run.last().map_or(0, |top| top.pos);
@@ -41,9 +41,6 @@ impl CallStack {
         let found = self.run.iter_mut().rev().take_while(|frame| frame.pos == pos).find(|frame| frame.typ == typ);
         if let Some(entry) = found {
             entry.hit += 1;
-            if set & !entry.set != 0 {
-                return Err(());
-            }
             if entry.var.is_some_and(|var| set & var.bit() != 0) {
                 return Ok(Some(entry.end));
             }
@@ -88,17 +85,14 @@ impl CallStack {
     }
 
     /// Whether an entry below the top, at the top's start, is a type that `Type`'s variants in `mask` reach
-    /// (`Match::TABLE`), not counting entries of `Type` with a larger group; false if empty.
+    /// (`Match::TABLE`), not counting entries of `Type`; false if empty.
     pub(crate) fn reach<Type: Match>(&self, mask: u128) -> bool {
         let (table, own): (&Reach, TIx) = const { (&Type::TABLE, Type::TIX) };
         let Some((top, below)) = self.run.split_last() else {
             return false;
         };
         let mut here = below.iter().rev().take_while(|frame| frame.pos == top.pos);
-        here.any(|frame| {
-            let larger = frame.typ == own && frame.set & !mask != 0 && mask & !frame.set == 0;
-            !larger && table.via(frame.typ) & mask != 0
-        })
+        here.any(|frame| frame.typ != own && table.via(frame.typ) & mask != 0)
     }
 }
 
@@ -107,16 +101,17 @@ mod correct {
     use super::CallStack;
     use crate::Match;
     use crate::ix::VIx;
-    use crate::reach::fixture::{HIP, HOP, Hip, Hop, TOP, Top, naive};
-    use crate::reach::Node;
+    use crate::analysis::fixture::{HIP, HOP, Hip, Hop, TOP, Top, naive};
+    use crate::analysis::Node;
     use crate::rpn::{Checkpoint, RPNList};
     use alloc::vec::Vec;
 
     /// One entry of the naive model: type, group, start, seed variant, end, messages, checkpoint, making, varcnt.
     type Naive = (usize, u128, usize, Option<u16>, usize, usize, usize, usize, usize);
 
-    /// Fuzzes `trypush`, `seed`, `count`, `pop`, `top` and `reach` over the fixture's 3 types, groups and few
-    /// starts; after each operation, the results equal a naive rebuild, `reach` the fixture's naive closure.
+    /// Fuzzes `trypush`, `seed`, `count`, `pop`, `top` and `reach` over the fixture's 3 types, groups inside the
+    /// latest entry's of their type at their start, and few starts; after each operation, the results equal a naive
+    /// rebuild, `reach` the fixture's naive closure.
     #[test]
     fn stream() {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
@@ -146,16 +141,14 @@ mod correct {
                 let base = model.last().map_or(0, |top| top.2);
                 match roll(6) {
                     0 | 1 => {
-                        let typ = roll(3);
-                        let (set, pos) = (1 + roll((1 << sizes[typ]) - 1) as u128, base + roll(3) / 2);
-                        let (err, rpn) = (roll(9), roll(64));
+                        let (typ, pos) = (roll(3), base + roll(3) / 2);
+                        let (mut set, err, rpn) = (1 + roll((1 << sizes[typ]) - 1) as u128, roll(9), roll(64));
                         let want = match model.iter().rposition(|entry| entry.0 == typ && entry.2 == pos) {
                             Some(at) if model[at..].iter().all(|entry| entry.2 == pos) => {
                                 let entry = model[at];
                                 finds.push((entry.7, at));
-                                if set & !entry.1 != 0 {
-                                    Err(())
-                                } else if entry.3.is_some_and(|var| set >> var & 1 == 1) {
+                                set = if set & entry.1 == 0 { entry.1 } else { set & entry.1 };
+                                if entry.3.is_some_and(|var| set >> var & 1 == 1) {
                                     Ok(Some(entry.4))
                                 } else if set == entry.1 {
                                     Err(())
@@ -205,10 +198,7 @@ mod correct {
                 let reached = naive(nodes[typ], mask);
                 let want = model.split_last().is_some_and(|(top, below)| {
                     let mut here = below.iter().rev().take_while(|entry| entry.2 == top.2);
-                    here.any(|entry| {
-                        let larger = entry.0 == typ && entry.1 & !mask != 0 && mask & !entry.1 == 0;
-                        !larger && reached.contains(&names[entry.0])
-                    })
+                    here.any(|entry| entry.0 != typ && reached.contains(&names[entry.0]))
                 });
                 let got = match typ {
                     0 => stack.reach::<Hop>(mask),

@@ -1,3 +1,4 @@
+use crate::automaton;
 use crate::syntax::{Apply, Elem, Grammar, Group, Seq};
 use proc_macro2::{Ident, TokenStream, TokenTree};
 use quote::quote;
@@ -100,6 +101,63 @@ fn walk(grammar: &Grammar, seq: &Seq, out: &mut Vec<TokenStream>, head: &mut Opt
     true
 }
 
+/// The FIRST set of `seq`'s leading items other than calls, whose bytes `analyzefirstterm` adds: the words of
+/// `Rule::new`'s `lead`; every byte if `fails` (a `#[parse]` rule) and a leading item follows `%`.
+pub fn first(grammar: &Grammar, seq: &Seq, fails: bool) -> [u64; 4] {
+    let space = grammar.setup.space.as_ref().map_or([0; 4], automaton::first);
+    let mut out = [0; 4];
+    if bytes(grammar, seq, fails, space, &mut out) {
+        out = [u64::MAX; 4];
+    }
+    out
+}
+
+/// `first` over `seq`, adding to `out` each leading literal's first byte, regex's `automaton::first`, and `space`
+/// before an item that a skip precedes. Returns whether every item of `seq` can match nothing.
+fn bytes(grammar: &Grammar, seq: &Seq, fails: bool, space: [u64; 4], out: &mut [u64; 4]) -> bool {
+    let mut glued = true;
+    let items = seq.front.iter().map(|elem| (elem, false)).chain(seq.after.iter().flatten().map(|elem| (elem, true)));
+    for (elem, after) in items {
+        if let Elem::Glued = elem {
+            glued = true;
+            continue;
+        }
+        if after && fails {
+            *out = [u64::MAX; 4];
+            return false;
+        }
+        if !glued {
+            (0..4).for_each(|word| out[word] |= space[word]);
+        }
+        glued = false;
+        let group = match elem {
+            Elem::Glued => continue,
+            Elem::Typed(..) | Elem::Field(..) => return false,
+            Elem::Plain(text) => {
+                let byte = text.value().as_bytes().first().copied().unwrap_or(0);
+                out[usize::from(byte / 64)] |= 1 << (byte % 64);
+                return false;
+            }
+            Elem::Regex(text, _) => {
+                let found = automaton::first(text);
+                (0..4).for_each(|word| out[word] |= found[word]);
+                return false;
+            }
+            Elem::Bound(_, group) | Elem::Group(group) => group,
+        };
+        let empty = bytes(grammar, &group.inner, fails, space, out);
+        let empty = match &group.apply {
+            Apply::Plain | Apply::Close(_) => empty,
+            Apply::Maybe(_) => true,
+            Apply::Folds(fold) => fold.least == 0,
+        };
+        if !empty {
+            return false;
+        }
+    }
+    true
+}
+
 /// `tokens` with every lifetime, nested ones too, turned `'static`, so a type is valid in a `static`.
 fn statical(tokens: TokenStream) -> TokenStream {
     let mut tick = false;
@@ -120,9 +178,9 @@ fn statical(tokens: TokenStream) -> TokenStream {
     out
 }
 
-/// `const { ::peggen::lateopen(&[…]) }` over the calls of `group`'s item: whether a leading `group` puts `Open`
-/// after its first item.
+/// `const { ::peggen::analyzelateopen(&[…]) }` over the calls of `group`'s item: whether a leading `group` puts
+/// `Open` after its first item.
 pub fn late(grammar: &Grammar, group: &Group) -> TokenStream {
     let (calls, _) = calls(grammar, &group.inner);
-    quote!(const { ::peggen::lateopen(&[#(#calls),*]) })
+    quote!(const { ::peggen::analyzelateopen(&[#(#calls),*]) })
 }

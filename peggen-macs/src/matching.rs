@@ -211,10 +211,10 @@ fn calling(ty: &TokenStream, set: TokenStream) -> TokenStream {
     })
 }
 
-/// `impl Match`: `TITLE`, `VNAME`, `ERROR` as one `u128` literal, `SPACE`, `TRIMHEAD`, `TRIMTAIL`, `NODE` as
-/// `NodeRef::new(&PEGGEN_NODE)`, a `static` built by `Node::new`, holding `TITLE`, `ERROR` and each case's
-/// `lead::calls` as a `Rule::new`, `NESTED` as not `nullable`, and `variant`: one `match` over `vix.get()` that calls
-/// `MatchVariant<N>::variant` for each case, and panics past the last.
+/// `impl Match`: `TITLE`, `VNAME`, `ERROR` (a `u128` literal), `SPACE`, `TRIMHEAD`, `TRIMTAIL`, `NESTED` (not
+/// `nullable`), `NODE` over a `static` `Node::new` of `TITLE`, `ERROR`, the bytes a trim skips
+/// (`automaton::first`) and each case's `lead::calls` and `lead::first` as a `Rule::new`, and `variant`: a `match`
+/// over `vix.get()` calling `MatchVariant<N>::variant`, panicking past the last.
 /// SADDLER: SHAME(TALLFUNC)
 fn implement(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
@@ -232,10 +232,22 @@ fn implement(grammar: &Grammar) -> TokenStream {
     };
     let (start, trail) = (grammar.setup.start, grammar.setup.trail);
     let nested = !grammar.setup.empty;
+    let words = |bits: [u64; 4]| {
+        let bits = bits.map(Literal::u64_unsuffixed);
+        quote!([#(#bits),*])
+    };
+    let trim = match (&grammar.setup.space, start) {
+        (Some(space), true) => words(automaton::first(space)),
+        _ => words([0; 4]),
+    };
     let rules = grammar.cases.iter().map(|case| {
-        let (Attr::Parse(body) | Attr::Error(_, body)) = &case.attrs;
+        let (fails, body) = match &case.attrs {
+            Attr::Parse(body) => (true, body),
+            Attr::Error(_, body) => (false, body),
+        };
         let (calls, head) = crate::lead::calls(grammar, &body.items);
-        quote!(::peggen::Rule::new(#head, &[#(#calls),*]))
+        let lead = words(crate::lead::first(grammar, &body.items, fails));
+        quote!(::peggen::Rule::new(#head, #lead, &[#(#calls),*]))
     });
     let calls = (0..grammar.cases.len()).map(|case| {
         let case = number(case);
@@ -245,6 +257,7 @@ fn implement(grammar: &Grammar) -> TokenStream {
         static PEGGEN_NODE: ::peggen::Node = ::peggen::Node::new(
             ::core::concat!(::core::module_path!(), "::", #name),
             #error,
+            #trim,
             &[#(#rules),*],
         );
         impl #ig ::peggen::Match for #title #tg #wc {

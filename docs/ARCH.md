@@ -48,6 +48,7 @@ Matcher `m` private methods:
 ### Optimizations
 
 - **Memorization** [MEMO](./ARCH_MEMO.md)
+- **FIRST Set** [FIRST](./ARCH_FIRST.md)
 
 ## Assemble
 

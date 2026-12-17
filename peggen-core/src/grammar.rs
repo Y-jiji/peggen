@@ -1,5 +1,5 @@
 use crate::ix::TIx;
-use crate::reach::Reach;
+use crate::analysis::{Reach, analyzefirstnont, analyzefirstterm};
 use crate::{Failable, Matcher, NodeRef, Regex, VIx};
 
 /// Phase 1 of a peggen type: the rules collected on it, which `Matcher` calls, and every per-type static analysis
@@ -20,7 +20,7 @@ pub trait Match {
     /// Whether a caller skips `SPACE` after a call of this type matched, under `trim = true` or `end`.
     const TRIMTAIL: bool;
     /// The type's static analysis input: `NodeRef::new(&PEGGEN_NODE)`, a `static` that `#[peggen]` emits, so
-    /// `TABLE` and `MARKS` are computed from it at compile time.
+    /// `TABLE`, `MARKS` and `FIRST` are computed from it at compile time.
     const NODE: NodeRef;
     /// Whether another peggen type may call it: `#[peggen]` sets it unless `nullable`, so each of its rules eats
     /// input. Generated calls assert it in const evaluation.
@@ -30,9 +30,11 @@ pub trait Match {
     /// Bit `n` for each `#[parse]` variant `VIx(n)`: the group of a bare call.
     const PARSE: u128 = (if Self::VNAME.is_empty() { 0 } else { u128::MAX >> (128 - Self::VNAME.len()) }) & !Self::ERROR;
     /// The types its variants reach before eating input, and through which variants (docs/ARCH_STATIC_ANALYSIS.md).
-    const TABLE: Reach = Reach::of(Self::NODE.get());
+    const TABLE: Reach = analyzefirstnont(Self::NODE.get());
     /// The marked variants: those whose reach holds the type itself.
     const MARKS: u128 = Self::TABLE.via(Self::TIX);
+    /// Per byte, the variants whose FIRST set holds it (docs/ARCH_FIRST.md): `choose` tries only those.
+    const FIRST: [u128; 256] = analyzefirstterm(Self::NODE.get());
     /// Applies variant `vix` at the front of the input; does not rewind. An `#[error]` variant returns only `Success`
     /// or `Mismatch`. Panics for a `vix` past the last variant. Calls `MatchVariant<VIX>::variant` for `vix`.
     fn variant(m: &mut Matcher<'_>, vix: VIx) -> Failable;

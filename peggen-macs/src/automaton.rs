@@ -57,6 +57,27 @@ pub fn compile(text: &LitStr) -> syn::Result<TokenStream> {
     Ok(quote!(::peggen::Regex::new(&[#(#class),*], &[#(#table),*], #width, #start, &[#(#marks),*])))
 }
 
+/// The bytes a match of the regex `text` can start with, bit `b % 64` of word `b / 64`: those on which its DFA's
+/// start state moves to a live state. Every byte if the DFA does not build, which `compile` reports.
+pub fn first(text: &LitStr) -> [u64; 4] {
+    let config = dense::Config::new()
+        .start_kind(StartKind::Anchored)
+        .match_kind(MatchKind::LeftmostFirst)
+        .dfa_size_limit(Some(DFA_LIMIT))
+        .determinize_size_limit(Some(DFA_LIMIT));
+    let Ok(dfa) = dense::Builder::new().configure(config).build(&text.value()) else {
+        return [u64::MAX; 4];
+    };
+    let Ok(start) = dfa.start_state(&start::Config::new().anchored(Anchored::Yes)) else {
+        return [u64::MAX; 4];
+    };
+    let mut out = [0u64; 4];
+    for byte in (0..=255u8).filter(|&byte| !dfa.is_dead_state(dfa.next_state(start, byte))) {
+        out[usize::from(byte / 64)] |= 1 << (byte % 64);
+    }
+    out
+}
+
 /// The states reachable from `start` in `dfa` other than the dead state, by breadth-first search, `start` first;
 /// `compile` numbers them from 1, after the dead state 0.
 fn states(dfa: &dense::DFA<Vec<u32>>, start: StateID) -> Vec<StateID> {

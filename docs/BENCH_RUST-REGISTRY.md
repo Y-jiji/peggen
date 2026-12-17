@@ -65,7 +65,8 @@ peggen reads 1.93x as fast as pest and 0.30x as fast as syn.
 - `#!` alone on its line is no shebang, as `SHEBANG` looks for the `[` of an inner attribute past spaces and tabs only.
 - `T:::U` in generic arguments reads as the bound `T: ::U`, as peggen has no token for a lone `:`.
 - `GenericArgsBounds` needs a bound, so `I<Item: >` fails, and `S::Ok` stays a type.
-- `1.` takes no range or postfix after it, so `1. ..2` and `1. .foo()` fail; this keeps `1...2` failing.
+- `1.` takes no postfix after it, so `1. .foo()` fails; a range takes it, so `1. ..2` parses, and so does `1...2`,
+  which rustc rejects: groups only shrink ([VFILTER](./ARCH_VFILTER.md)).
 
 ### pest only
 

@@ -27,11 +27,6 @@ pub enum Bang {
     Leaf,
 }
 
-/// `Bang@{Wrap}`: `Wrap` calls the bare `Bang`, a bigger group, so it rejects every input.
-#[peggen]
-#[parse(_0 = (Bang@{Wrap}))]
-pub struct Shout(pub Bang);
-
 /// `Bang@{Ask, Leaf}` then `.`: `Ask`'s `Bang@{Leaf}` is a smaller group than this call's.
 #[peggen]
 #[parse(_0 = (Bang@{Ask, Leaf}) ".")]
@@ -226,6 +221,18 @@ pub enum Comma {
     List(usize, bool),
 }
 
+/// `Fall` takes an optional `q`, then `%` and `x`: it fails before eating input where `x` is missing, so its FIRST
+/// set holds every byte, and `Rise`, its `#[error]` variant, matches `z` there.
+#[peggen]
+pub enum Gate {
+    #[parse(_0 = (r"q" ; |found: Option<&str>| found.is_some())? % "x")]
+    Fall(bool),
+    #[error("risen" : "z")]
+    Rise,
+    #[parse("y")]
+    Flat,
+}
+
 #[cfg(test)]
 mod correct {
     use super::*;
@@ -257,15 +264,9 @@ mod correct {
         }
     }
 
-    impl Tree for Shout {
-        fn tree(&self) -> Node {
-            Var(1, 0, vec![self.0.tree()])
-        }
-    }
-
     impl Tree for Hail {
         fn tree(&self) -> Node {
-            Var(2, 0, vec![self.0.tree()])
+            Var(1, 0, vec![self.0.tree()])
         }
     }
 
@@ -479,7 +480,7 @@ mod correct {
         ]
     }
 
-    /// `Bang`, `Shout`, `Hail`.
+    /// `Bang`, `Hail`.
     fn bangs() -> Vec<Vec<Rule>> {
         vec![
             vec![
@@ -487,7 +488,6 @@ mod correct {
                 Rule::parse(vec![Call(0, 0b100), Lit("?")], None),
                 Rule::parse(vec![Lit("a")], None),
             ],
-            vec![Rule::parse(vec![Call(0, 0b001)], None)],
             vec![Rule::parse(vec![Call(0, 0b110), Lit(".")], None)],
         ]
     }
@@ -594,6 +594,28 @@ mod correct {
         vec![vec![Rule::parse(vec![Rep(vec![Word("x")], Some(","), 1), Opt(vec![Word(";")]), Lit(".")], None)]]
     }
 
+    impl Tree for Gate {
+        fn tree(&self) -> Node {
+            match self {
+                Gate::Fall(found) => {
+                    let found = if *found { vec![vec![Text("q".into())]] } else { vec![] };
+                    Var(0, 0, vec![Many(found)])
+                }
+                Gate::Rise => Var(0, 1, vec![]),
+                Gate::Flat => Var(0, 2, vec![]),
+            }
+        }
+    }
+
+    /// `Gate`.
+    fn gates() -> Vec<Vec<Rule>> {
+        vec![vec![
+            Rule::parse(vec![Opt(vec![Word("q")])], Some(vec![Lit("x")])),
+            Rule::error("risen", vec![Lit("z")]),
+            Rule::parse(vec![Lit("y")], None),
+        ]]
+    }
+
     /// `Bark`, `Tally`.
     fn barks() -> Vec<Vec<Rule>> {
         vec![
@@ -624,6 +646,12 @@ mod correct {
         sweep::<Comma>(&commas(), 0, "x,;.", 7, 3000, 0x5EED_0012);
     }
 
+    /// `Gate` against the reference on every word over `qxyz` up to 5 letters and 3000 derived words.
+    #[test]
+    fn gate() {
+        sweep::<Gate>(&gates(), 0, "qxyz", 5, 3000, 0x5EED_0013);
+    }
+
     /// `Seed` against the reference on every word over `xacz` up to 7 letters and 3000 derived words.
     #[test]
     fn seed() {
@@ -642,16 +670,10 @@ mod correct {
         sweep::<Bang>(&bangs(), 0, "a!?", 8, 3000, 0x5EED_0003);
     }
 
-    /// `Shout` against the reference, as `bang`.
-    #[test]
-    fn shout() {
-        sweep::<Shout>(&bangs(), 1, "a!?", 8, 3000, 0x5EED_0004);
-    }
-
     /// `Hail` against the reference, as `bang`, with `.`.
     #[test]
     fn hail() {
-        sweep::<Hail>(&bangs(), 2, "a!?.", 7, 3000, 0x5EED_0005);
+        sweep::<Hail>(&bangs(), 1, "a!?.", 7, 3000, 0x5EED_0005);
     }
 
     /// `Prec` against the reference on every word over `n+*()` up to 6 letters and 3000 derived words.
@@ -799,9 +821,7 @@ mod fixture {
             let pos = self.pos;
             if let Some(at) = self.stack.iter().rposition(|frame| frame.nt == nt && frame.pos == pos) {
                 let frame = &self.stack[at];
-                if group & !frame.group != 0 {
-                    return Err(Bad::Miss);
-                }
+                assert!(group & !frame.group == 0, "a group grew at its own start");
                 if let Some((node, end, var, _)) = &frame.seed {
                     if group >> var & 1 == 1 {
                         self.pos = *end;

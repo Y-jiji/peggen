@@ -1028,7 +1028,8 @@ spaced! {
         /// `RangeExpr` and `RangeInclusiveExpr`.
         #[parse(
             StatementExpression@{
-                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Binary, Atomic, Chains, Tagged, Prefix
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Chains,
+                Tagdot, Tagged, Predot, Prefix
             } RangeOperator
             Expression@{
                 Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
@@ -1039,13 +1040,17 @@ spaced! {
         /// `RangeFromExpr`.
         #[parse(
             StatementExpression@{
-                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Binary, Atomic, Chains, Tagged, Prefix
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Chains,
+                Tagdot, Tagged, Predot, Prefix
             } RangeOperator
         )]
         Onward,
         /// `RangeExpr` and `RangeInclusiveExpr` after a `DotLiteral`, whose `.` starts the operator.
         #[parse(
-            StatementExpression@{Bindot, Dotted, Tagdot, Predot} _ RangeHalf
+            StatementExpression@{
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Chains,
+                Tagdot, Tagged, Predot, Prefix
+            } _ RangeHalf
             Expression@{
                 Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
                 Tagdot, Tagged, Predot, Prefix
@@ -1053,7 +1058,12 @@ spaced! {
         )]
         Halved,
         /// `RangeFromExpr` after a `DotLiteral`, whose `.` starts the operator.
-        #[parse(StatementExpression@{Bindot, Dotted, Tagdot, Predot} _ RangeHalf)]
+        #[parse(
+            StatementExpression@{
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Chains,
+                Tagdot, Tagged, Predot, Prefix
+            } _ RangeHalf
+        )]
         Halfon,
         /// `FLOAT_LITERAL` as `1.`, by `DotLiteral`.
         #[parse(DotLiteral)]
@@ -1100,8 +1110,8 @@ spaced! {
 
     /// `Expression`, its operator and postfix forms as variants, as peggen grows a left-recursive call within one
     /// type. A left operand is a group of the variants that bind tighter, so ranges and assignments nest as in pest.
-    /// `Halved` and `Halfon` read `1..` as `1.` and a glued `.`; no range starts with `1.`, so `1...2` fails as in
-    /// rustc. Every variant that starts with its own type comes before the first that does not, as a growth round
+    /// `Halved` and `Halfon` read `1..` as `1.` and a glued `.`; any range may start with `1.`, so `1...2` parses.
+    /// Every variant that starts with its own type comes before the first that does not, as a growth round
     /// ends at its first match (docs/ARCH_LEFTREC.md).
     pub enum Expression {
         /// `TryPropagationExpression`.
@@ -1175,7 +1185,8 @@ spaced! {
         /// `RangeExpr` and `RangeInclusiveExpr`.
         #[parse(
             Expression@{
-                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Binary, Atomic, Braced, Tagged, Prefix
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
+                Tagdot, Tagged, Predot, Prefix
             } RangeOperator
             Expression@{
                 Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
@@ -1186,13 +1197,17 @@ spaced! {
         /// `RangeFromExpr`.
         #[parse(
             Expression@{
-                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Binary, Atomic, Braced, Tagged, Prefix
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
+                Tagdot, Tagged, Predot, Prefix
             } RangeOperator
         )]
         Onward,
         /// `RangeExpr` and `RangeInclusiveExpr` after a `DotLiteral`, whose `.` starts the operator.
         #[parse(
-            Expression@{Bindot, Dotted, Tagdot, Predot} _ RangeHalf
+            Expression@{
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
+                Tagdot, Tagged, Predot, Prefix
+            } _ RangeHalf
             Expression@{
                 Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
                 Tagdot, Tagged, Predot, Prefix
@@ -1200,7 +1215,12 @@ spaced! {
         )]
         Halved,
         /// `RangeFromExpr` after a `DotLiteral`, whose `.` starts the operator.
-        #[parse(Expression@{Bindot, Dotted, Tagdot, Predot} _ RangeHalf)]
+        #[parse(
+            Expression@{
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
+                Tagdot, Tagged, Predot, Prefix
+            } _ RangeHalf
+        )]
         Halfon,
         /// `FLOAT_LITERAL` as `1.`, by `DotLiteral`.
         #[parse(DotLiteral)]
@@ -1327,22 +1347,34 @@ spaced! {
         /// `RangeExpr` and `RangeInclusiveExpr`.
         #[parse(
             ExpressionExceptStruct@{
-                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Binary, Atomic, Braced, Tagged, Prefix
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
+                Tagdot, Tagged, Predot, Prefix
             } RangeOperator RangeEndExceptStruct
         )]
         Ranged,
         /// `RangeFromExpr`.
         #[parse(
             ExpressionExceptStruct@{
-                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Binary, Atomic, Braced, Tagged, Prefix
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
+                Tagdot, Tagged, Predot, Prefix
             } RangeOperator
         )]
         Onward,
         /// `RangeExpr` and `RangeInclusiveExpr` after a `DotLiteral`, whose `.` starts the operator.
-        #[parse(ExpressionExceptStruct@{Bindot, Dotted, Tagdot, Predot} _ RangeHalf RangeEndExceptStruct)]
+        #[parse(
+            ExpressionExceptStruct@{
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
+                Tagdot, Tagged, Predot, Prefix
+            } _ RangeHalf RangeEndExceptStruct
+        )]
         Halved,
         /// `RangeFromExpr` after a `DotLiteral`, whose `.` starts the operator.
-        #[parse(ExpressionExceptStruct@{Bindot, Dotted, Tagdot, Predot} _ RangeHalf)]
+        #[parse(
+            ExpressionExceptStruct@{
+                Bubble, Awaits, Method, Member, Select, Invoke, Lookup, Coerce, Bindot, Binary, Dotted, Atomic, Braced,
+                Tagdot, Tagged, Predot, Prefix
+            } _ RangeHalf
+        )]
         Halfon,
         /// `FLOAT_LITERAL` as `1.`, by `DotLiteral`.
         #[parse(DotLiteral)]

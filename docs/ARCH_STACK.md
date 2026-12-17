@@ -19,12 +19,12 @@ Semantics (over the operation stream):
 - An entry made by `trypush(nont, mask, pos, err, rpn)` keeps its `nont`, `mask` and `pos`. Its
   `(var, end, err, rpn)` is that of the last `seed` taken with it on top, else `(none, pos, err, rpn)`.
   Its `varcnt` starts at 0.
-- `trypush(nont, mask, pos, err, rpn)`: requires `pos ≥ T.pos` for the top `T`, if any. Let `E` be the latest
-  entry on the stack with this `nont` and `pos`. The first rule that holds:
-  1. `mask ⊄ E.mask`: returns `Err(())`.
-  2. `E.var ∈ mask`: returns `Ok(Some(E.end))`.
-  3. `mask = E.mask`: returns `Err(())`.
-  4. No such `E`, or otherwise: makes an entry and returns `Ok(None)`.
+- `trypush(nont, mask, pos, err, rpn)`: let `E` be the latest entry on the stack with this `nont` and `pos`;
+  requires `pos ≥ T.pos` for the top `T`, if any, and `mask ⊆ E.mask`, if any ([VFILTER](./ARCH_VFILTER.md)).
+  The first rule that holds:
+  1. `E.var ∈ mask`: returns `Ok(Some(E.end))`.
+  2. `mask = E.mask`: returns `Err(())`.
+  3. No such `E`, or otherwise: makes an entry and returns `Ok(None)`.
 - `seed(var, end, err, rpn)`: requires `var ∈ T.mask` and `end > T.end` for the top `T`.
 - `count(varcnt)`: adds `varcnt` to the top's `varcnt`; does nothing if the stack is empty.
 - `pop(memo)`: removes the top `T` and adds to the new top's `varcnt`, if any, `1` if `memo`, else `T.varcnt`;
@@ -32,6 +32,6 @@ Semantics (over the operation stream):
 - `top()`: returns `(T.pos, T.end, T.err, T.rpn, hitcnt, T.varcnt)` for the top `T`, where `hitcnt` is how many
   `trypush`es had `E = T`; none if the stack is empty.
 - `reach::<Type>(mask)`: whether `reach(Type, mask)` ([STATIC](./ARCH_STATIC_ANALYSIS.md)) holds the `nont` of an
-  entry below the top at the top's `pos`, except entries of `Type` with a larger `mask`; false if the stack is empty.
+  entry below the top at the top's `pos`, except entries of `Type`; false if the stack is empty.
 
 Testing: fuzz op stream => check `trypush`, `pop`, `top` and `reach` against a naive rebuild on op stream

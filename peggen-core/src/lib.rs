@@ -7,7 +7,7 @@ mod memo;
 mod apply;      pub use apply::*;
 mod dfa;        pub use dfa::Regex;
 mod rpn;
-mod reach;      pub use reach::{Node, NodeRef, Rule, lateopen};
+mod analysis;   pub use analysis::{Node, NodeRef, Rule, analyzelateopen};
 mod stk;
 mod matcher;    pub use matcher::{Matcher, Layout};
 mod grammar;    pub use grammar::{Match, MatchVariant, mask};

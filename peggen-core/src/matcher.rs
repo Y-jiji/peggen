@@ -1,6 +1,6 @@
 use crate::ix::{ErrorKind, ErrorMsg, Failable, Tag, VIx};
 use crate::memo::Memo;
-use crate::reach::direct;
+use crate::analysis::{analyzedirect, analyzemonotone};
 use crate::rpn::{Checkpoint, RPNList};
 use crate::stk::CallStack;
 use crate::{Assembler, Match, Regex};
@@ -261,20 +261,25 @@ impl<'a> Matcher<'a> {
         self.rpn.push(Tag::Many(count), &mut self.ckp);
     }
 
-    /// Calls `Ty`'s variants in `SET`; `0`: all but `Ty::ERROR`. `CallStack::trypush` gives `Mismatch`, a running
-    /// seed read in place, or a new call. Called by another call and with no running call below it that it reaches
-    /// (`CallStack::reach`), it may be in the memo. Else it grows in rounds (`round`): a round's first match, or a
-    /// `Failure`'s first matching `#[error]` variant, replaces a shorter seed; unmarked variants run once. A `direct`
-    /// growth with no running call it reaches stops at a stored growth tail, pushing `Grow`, and stores its tails
-    /// every `THRESHOLD` (`Memo::growths`). Unrecovered `Failure` escalates from where it failed.
+    /// Calls `Ty`'s variants in `SET` (`0`: the `#[parse]` ones), as docs/ARCH.md's chapters say: `Mismatch` at a
+    /// byte outside their FIRST set; else a running seed read in place, a memo hit, or growth rounds (`round`) over
+    /// the variants whose FIRST set holds the byte. Unrecovered `Failure` escalates. Fails to compile unless
+    /// `analyzemonotone` holds, as `trypush` requires.
     /// SADDLER: SHAME(TALLFUNC)
     pub fn choose<Ty: Match, const SET: u128>(&mut self) -> Failable {
         let (typ, set, keep, line) = const {
             let set = if SET == 0 { Ty::PARSE } else { SET };
             let keep = Ty::MARKS & set;
-            (Ty::TIX, set, keep, direct(Ty::NODE.get(), set, keep))
+            let shrinks = analyzemonotone(Ty::NODE.get(), set);
+            assert!(shrinks, "peggen: a call reaches its own type with a group not inside its own before eating input");
+            (Ty::TIX, set, keep, analyzedirect(Ty::NODE.get(), set, keep))
         };
         let (pos, mark, start) = self.snapshot();
+        let first: &[u128; 256] = const { &Ty::FIRST };
+        let live = self.inp.as_bytes().get(pos).map_or(set, |&byte| first[usize::from(byte)] & set);
+        if live == 0 {
+            return Failable::Mismatch;
+        }
         let root = self.stk.top().is_none();
         let entered = self.stk.trypush(typ, set, pos, mark, start);
         self.stk.count(1);
@@ -301,7 +306,7 @@ impl<'a> Matcher<'a> {
         let (mut marks, mut since) = (Vec::new(), self.stk.top().map_or(0, |top| top.5));
         let fail = loop {
             let (_, end, _, _, hits, _) = self.stk.top().expect("peggen: `choose` lost its call");
-            match self.round::<Ty>(set, keep, &mut reuse) {
+            match self.round::<Ty>(live, keep, &mut reuse) {
                 Round::Grows(vix, tag) if self.pos > end || !seeded => {
                     self.rpn.push(Tag::Case(tag), &mut self.ckp);
                     self.stk.seed(vix, self.pos, self.err.len(), self.ckp);
