@@ -6,7 +6,8 @@ use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitBool, 
 /// * `extra` `extra = T`: closures get `&mut T` as their last argument.
 /// * `start` whether a call skips `space` before its match: `trim = true` or `trim = start`.
 /// * `trail` whether a call skips `space` after its match: `trim = true` or `trim = end`.
-/// * `empty` `nullable`: its rules may match the empty input; no `MatchNested`, so no peggen type may call it.
+/// * `empty` `nullable`: its rules may match the empty input; `Match::NESTED` is false, so no peggen type may call
+///   it.
 pub struct Setup {
     pub space: Option<LitStr>,
     pub extra: Option<Type>,

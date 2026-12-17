@@ -1,6 +1,7 @@
 # Static Analysis
 
-All static analysis is done at compile time, on the calls each variant makes before consuming input.
+All static analysis is done at compile time, on the calls each variant makes before consuming input; each per-type
+result is a `Match` const (`TIX`, `PARSE`, `TABLE`, `MARKS`, `NESTED`).
 
 A unit is a variant or one item of a `*` or `+`; an item is leading if every item before it in its unit can match
 nothing, as only `?`, `*` and groups of them can ([PEG](./ARCH_PEG.md)).

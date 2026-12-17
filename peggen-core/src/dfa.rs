@@ -34,7 +34,7 @@ impl Regex {
     }
 
     /// The length of the match at the front of `text`, if any.
-    pub fn find(&self, text: &str) -> Option<usize> {
+    pub(crate) fn find(&self, text: &str) -> Option<usize> {
         let mut state = self.start as usize;
         let mut found = None;
         for (place, &byte) in text.as_bytes().iter().enumerate() {

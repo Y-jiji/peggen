@@ -1,4 +1,3 @@
-use crate::Match;
 use crate::ix::TIx;
 
 /// How many types a `Reach` holds; a type that reaches more fails to compile.
@@ -13,17 +12,31 @@ const REACH_SLOTS: usize = 256;
 /// * `errs` the type's `Match::ERROR`.
 /// * `rule` per variant, in declaration order, its calls before it eats input.
 pub struct Node {
-    pub name: &'static str,
-    pub errs: u128,
-    pub rule: &'static [Rule],
+    name: &'static str,
+    errs: u128,
+    rule: &'static [Rule],
+}
+
+impl Node {
+    /// A node of `name` (`Match::TITLE`), `errs` (`Match::ERROR`) and one `Rule` per variant; `#[peggen]` emits it.
+    pub const fn new(name: &'static str, errs: u128, rule: &'static [Rule]) -> Node {
+        Node { name, errs, rule }
+    }
 }
 
 /// **Rule** the calls one variant makes before it eats input (docs/ARCH_STATIC_ANALYSIS.md).
 /// * `head` whether `call[0]` is the variant's first item, outside `?`, `*` and `+`.
 /// * `call` each call with its group; group `0` is every `#[parse]` variant.
 pub struct Rule {
-    pub head: bool,
-    pub call: &'static [(&'static Node, u128)],
+    head: bool,
+    call: &'static [(&'static Node, u128)],
+}
+
+impl Rule {
+    /// A rule whose calls before eating input are `call`, `head` telling whether `call[0]` is its first item.
+    pub const fn new(head: bool, call: &'static [(&'static Node, u128)]) -> Rule {
+        Rule { head, call }
+    }
 }
 
 /// **NodeRef** a type's `Node` behind a raw pointer. Constant validation follows references into statics, so two
@@ -48,7 +61,7 @@ impl NodeRef {
 /// * `tixs` the reached types, sorted.
 /// * `vias` per reached type, the root's variants that, with the `#[error]` variants right after them, reach it.
 /// * `size` how many types.
-pub(crate) struct Reach {
+pub struct Reach {
     tixs: [TIx; REACH_CAP],
     vias: [u128; REACH_CAP],
     size: usize,
@@ -86,10 +99,10 @@ impl Scratch {
     /// The slot of `node`, taking a free one if it has none. Panics past `REACH_CAP` types.
     const fn slot(&mut self, node: &'static Node) -> usize {
         let tix = TIx::of(node.name);
-        let mut place = (tix.0 % REACH_SLOTS as u64) as usize;
+        let mut place = tix.slot(REACH_SLOTS);
         loop {
             match self.node[place] {
-                Some(held) if TIx::of(held.name).0 == tix.0 => return place,
+                Some(held) if TIx::of(held.name).same(tix) => return place,
                 Some(_) => place = (place + 1) % REACH_SLOTS,
                 None => {
                     assert!(self.seen < REACH_CAP, "peggen: a type reaches more than 128 types before eating input");
@@ -144,10 +157,10 @@ impl Scratch {
 
     /// Whether `tix` was reached.
     const fn holds(&self, tix: TIx) -> bool {
-        let mut place = (tix.0 % REACH_SLOTS as u64) as usize;
+        let mut place = tix.slot(REACH_SLOTS);
         loop {
             match self.node[place] {
-                Some(held) if TIx::of(held.name).0 == tix.0 => return true,
+                Some(held) if TIx::of(held.name).same(tix) => return true,
                 Some(_) => place = (place + 1) % REACH_SLOTS,
                 None => return false,
             }
@@ -200,13 +213,13 @@ impl Reach {
             }
             var += 1;
         }
-        let mut out = Reach { tixs: [TIx(0); REACH_CAP], vias: [0; REACH_CAP], size: 0 };
+        let mut out = Reach { tixs: [TIx::of(""); REACH_CAP], vias: [0; REACH_CAP], size: 0 };
         let mut place = 0;
         while place < REACH_SLOTS {
             if let Some(held) = total.node[place] {
                 let (tix, via) = (TIx::of(held.name), vias[place]);
                 let mut at = out.size;
-                while at > 0 && out.tixs[at - 1].0 > tix.0 {
+                while at > 0 && tix.before(out.tixs[at - 1]) {
                     out.tixs[at] = out.tixs[at - 1];
                     out.vias[at] = out.vias[at - 1];
                     at -= 1;
@@ -225,26 +238,14 @@ impl Reach {
         let (mut low, mut high) = (0, self.size);
         while low < high {
             let mid = (low + high) / 2;
-            if self.tixs[mid].0 < tix.0 {
+            if self.tixs[mid].before(tix) {
                 low = mid + 1;
             } else {
                 high = mid;
             }
         }
-        if low < self.size && self.tixs[low].0 == tix.0 { self.vias[low] } else { 0 }
+        if low < self.size && self.tixs[low].same(tix) { self.vias[low] } else { 0 }
     }
-}
-
-/// Per-type results, each evaluated once per type at compile time: `TABLE` is `Reach::of(Self::NODE.get())`, `MARKS` the
-/// marked variants, those whose reach holds the type itself.
-pub(crate) trait Analyzed: Match {
-    const TABLE: Reach;
-    const MARKS: u128;
-}
-
-impl<Ty: Match> Analyzed for Ty {
-    const TABLE: Reach = Reach::of(Ty::NODE.get());
-    const MARKS: u128 = Self::TABLE.via(TIx::of(Ty::TITLE));
 }
 
 /// Whether a leading `*` or `+` whose item makes `calls` before eating input puts `Open` after its first item: a
@@ -285,7 +286,7 @@ pub(crate) const fn direct(node: &'static Node, set: u128, keep: u128) -> bool {
     while var < node.rule.len() {
         if keep != 0 && tried >> var & 1 == 1 {
             let rule = &node.rule[var];
-            if !rule.head || rule.call.is_empty() || TIx::of(rule.call[0].0.name).0 != own.0 {
+            if !rule.head || rule.call.is_empty() || !TIx::of(rule.call[0].0.name).same(own) {
                 return false;
             }
             let group = resolve(node, rule.call[0].1);
@@ -342,6 +343,7 @@ pub(crate) mod fixture {
                 const TRIMHEAD: bool = false;
                 const TRIMTAIL: bool = false;
                 const NODE: NodeRef = NodeRef::new(&$node);
+                const NESTED: bool = true;
                 fn variant(_: &mut Matcher<'_>, _: VIx) -> Failable {
                     panic!("fixture types match nothing")
                 }

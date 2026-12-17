@@ -1,6 +1,6 @@
 use crate::Match;
 use crate::ix::{TIx, VIx};
-use crate::reach::{Analyzed, Reach};
+use crate::reach::Reach;
 use crate::rpn::Checkpoint;
 use alloc::vec::Vec;
 
@@ -44,7 +44,7 @@ impl CallStack {
             if set & !entry.set != 0 {
                 return Err(());
             }
-            if entry.var.is_some_and(|var| set.checked_shr(var.0 as u32).unwrap_or(0) & 1 == 1) {
+            if entry.var.is_some_and(|var| set & var.bit() != 0) {
                 return Ok(Some(entry.end));
             }
             if set == entry.set {
@@ -69,7 +69,7 @@ impl CallStack {
     /// group, or if it has a seed and `end` is not past it.
     pub(crate) fn seed(&mut self, var: VIx, end: usize, err: usize, rpn: Checkpoint) {
         let top = self.run.last_mut().expect("peggen: `CallStack::seed` on an empty stack");
-        let inside = top.set.checked_shr(var.0 as u32).unwrap_or(0) & 1 == 1;
+        let inside = top.set & var.bit() != 0;
         assert!(inside, "peggen: `CallStack::seed` got a variant outside the top's group");
         assert!(end > top.end || top.var.is_none(), "peggen: `CallStack::seed` got a seed no longer than the last");
         (top.var, top.end, top.err, top.rpn) = (Some(var), end, err, rpn);
@@ -88,9 +88,9 @@ impl CallStack {
     }
 
     /// Whether an entry below the top, at the top's start, is a type that `Type`'s variants in `mask` reach
-    /// (`Analyzed::TABLE`), not counting entries of `Type` with a larger group; false if empty.
+    /// (`Match::TABLE`), not counting entries of `Type` with a larger group; false if empty.
     pub(crate) fn reach<Type: Match>(&self, mask: u128) -> bool {
-        let (table, own): (&Reach, TIx) = const { (&<Type as Analyzed>::TABLE, TIx::of(Type::TITLE)) };
+        let (table, own): (&Reach, TIx) = const { (&Type::TABLE, Type::TIX) };
         let Some((top, below)) = self.run.split_last() else {
             return false;
         };
@@ -105,7 +105,8 @@ impl CallStack {
 #[cfg(test)]
 mod correct {
     use super::CallStack;
-    use crate::ix::{TIx, VIx};
+    use crate::Match;
+    use crate::ix::VIx;
     use crate::reach::fixture::{HIP, HOP, Hip, Hop, TOP, Top, naive};
     use crate::reach::Node;
     use crate::rpn::{Checkpoint, RPNList};
@@ -132,7 +133,9 @@ mod correct {
             ckpt
         }).collect();
         let nodes: [&'static Node; 3] = [&HOP, &HIP, &TOP];
-        let types = nodes.map(|node| TIx::of(node.name));
+        let types = [Hop::TIX, Hip::TIX, Top::TIX];
+        let sizes = [Hop::VNAME.len(), Hip::VNAME.len(), Top::VNAME.len()];
+        let names = [Hop::TITLE, Hip::TITLE, Top::TITLE];
         for _ in 0..3000 {
             let mut stack = CallStack::default();
             let mut model: Vec<Naive> = Vec::new();
@@ -144,7 +147,7 @@ mod correct {
                 match roll(6) {
                     0 | 1 => {
                         let typ = roll(3);
-                        let (set, pos) = (1 + roll((1 << nodes[typ].rule.len()) - 1) as u128, base + roll(3) / 2);
+                        let (set, pos) = (1 + roll((1 << sizes[typ]) - 1) as u128, base + roll(3) / 2);
                         let (err, rpn) = (roll(9), roll(64));
                         let want = match model.iter().rposition(|entry| entry.0 == typ && entry.2 == pos) {
                             Some(at) if model[at..].iter().all(|entry| entry.2 == pos) => {
@@ -173,7 +176,7 @@ mod correct {
                         let var = vars[roll(vars.len())];
                         let (end, err, rpn) = (model[top].4 + 1 + roll(3), roll(9), roll(64));
                         (model[top].3, model[top].4, model[top].5, model[top].6) = (Some(var), end, err, rpn);
-                        stack.seed(VIx(var), end, err, ckpts[rpn]);
+                        stack.seed(VIx::low(1 << var), end, err, ckpts[rpn]);
                     }
                     3 if !model.is_empty() => {
                         let memo = roll(2) == 1;
@@ -198,13 +201,13 @@ mod correct {
                 });
                 assert!(stack.top() == want, "top");
                 let typ = roll(3);
-                let mask = 1 + roll((1 << nodes[typ].rule.len()) - 1) as u128;
+                let mask = 1 + roll((1 << sizes[typ]) - 1) as u128;
                 let reached = naive(nodes[typ], mask);
                 let want = model.split_last().is_some_and(|(top, below)| {
                     let mut here = below.iter().rev().take_while(|entry| entry.2 == top.2);
                     here.any(|entry| {
                         let larger = entry.0 == typ && entry.1 & !mask != 0 && mask & !entry.1 == 0;
-                        !larger && reached.contains(&nodes[entry.0].name)
+                        !larger && reached.contains(&names[entry.0])
                     })
                 });
                 let got = match typ {

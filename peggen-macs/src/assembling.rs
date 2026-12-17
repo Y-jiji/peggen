@@ -5,7 +5,7 @@ use quote::{format_ident, quote};
 use syn::{Expr, Fields, Ident, Lifetime};
 
 /// Phase 2: `impl Assemble`, whose `assemble` takes the `Case` tag's `VIx` through `assembler.variant()` and runs
-/// its `arm` through one `match` over its `.0`.
+/// its `arm` through one `match` over its `get()`.
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let (ig, tg, input, extra) = header(grammar);
     let title = &grammar.title;
@@ -20,7 +20,7 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
             #[allow(unused_variables)]
             fn assemble(assembler: &mut ::peggen::Assembler<#input>, extra: &mut #extra) -> Self {
                 let variant = assembler.variant();
-                match variant.0 {
+                match variant.get() {
                     #(#arms)*
                     _ => ::core::panic!("peggen: {:?} is not a variant of {}", variant, #name),
                 }

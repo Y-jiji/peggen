@@ -2,14 +2,15 @@
 
 extern crate alloc;
 use alloc::vec::Vec;
-mod ix;         pub use ix::{Tag, VIx, Failable, ErrorMsg, ErrorKind};
+mod ix;         pub use ix::{VIx, Failable, ErrorMsg, ErrorKind};
+mod memo;
 mod apply;      pub use apply::*;
 mod dfa;        pub use dfa::Regex;
 mod rpn;
 mod reach;      pub use reach::{Node, NodeRef, Rule, lateopen};
 mod stk;
 mod matcher;    pub use matcher::{Matcher, Layout};
-mod grammar;    pub use grammar::{Match, MatchVariant, MatchNested, mask};
+mod grammar;    pub use grammar::{Match, MatchVariant, mask};
 mod assembler;  pub use assembler::{Assembler, Assemble};
 
 /// Matches all of `input` as `Ty` through `Matcher::choose::<Ty, 0>` on `Matcher::new(input)`, skipping

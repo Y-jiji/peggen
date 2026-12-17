@@ -1,6 +1,9 @@
+use crate::ix::TIx;
+use crate::reach::Reach;
 use crate::{Failable, Matcher, NodeRef, Regex, VIx};
 
-/// Phase 1 of a peggen type: the rules collected on it, which `Matcher` calls.
+/// Phase 1 of a peggen type: the rules collected on it, which `Matcher` calls, and every per-type static analysis
+/// result, which `Matcher` and `CallStack` read; `#[peggen]` keeps the defaults.
 pub trait Match {
     /// `module_path!()` and the type's name: what `Matcher` hashes into the type's number.
     const TITLE: &'static str;
@@ -17,8 +20,19 @@ pub trait Match {
     /// Whether a caller skips `SPACE` after a call of this type matched, under `trim = true` or `end`.
     const TRIMTAIL: bool;
     /// The type's static analysis input: `NodeRef::new(&PEGGEN_NODE)`, a `static` that `#[peggen]` emits, so
-    /// `Matcher` and `CallStack` read compile-time results through `reach::Analyzed`.
+    /// `TABLE` and `MARKS` are computed from it at compile time.
     const NODE: NodeRef;
+    /// Whether another peggen type may call it: `#[peggen]` sets it unless `nullable`, so each of its rules eats
+    /// input. Generated calls assert it in const evaluation.
+    const NESTED: bool;
+    /// The type's number, hashed from `TITLE`.
+    const TIX: TIx = TIx::of(Self::TITLE);
+    /// Bit `n` for each `#[parse]` variant `VIx(n)`: the group of a bare call.
+    const PARSE: u128 = (if Self::VNAME.is_empty() { 0 } else { u128::MAX >> (128 - Self::VNAME.len()) }) & !Self::ERROR;
+    /// The types its variants reach before eating input, and through which variants (docs/ARCH_STATIC_ANALYSIS.md).
+    const TABLE: Reach = Reach::of(Self::NODE.get());
+    /// The marked variants: those whose reach holds the type itself.
+    const MARKS: u128 = Self::TABLE.via(Self::TIX);
     /// Applies variant `vix` at the front of the input; does not rewind. An `#[error]` variant returns only `Success`
     /// or `Mismatch`. Panics for a `vix` past the last variant. Calls `MatchVariant<VIX>::variant` for `vix`.
     fn variant(m: &mut Matcher<'_>, vix: VIx) -> Failable;
@@ -30,11 +44,6 @@ pub trait MatchVariant<const VIX: u16> {
     /// Applies the variant at the front of the input, as `Match::variant` does for `VIx(VIX)`.
     fn variant(m: &mut Matcher<'_>) -> Failable;
 }
-
-/// **MatchNested** a peggen type that another may call: `#[peggen]` implements it unless `nullable`, so each of its
-/// rules eats input. Generated calls take only these.
-#[diagnostic::on_unimplemented(message = "`{Self}` is `nullable` or not `#[peggen]`: no peggen type may call it")]
-pub trait MatchNested: Match {}
 
 /// Bit `n` for each of `names`, `n` being its place in `Ty::VNAME`. Panics in const evaluation, so it fails to
 /// compile, unless each name is a variant of `Ty`, in declaration order, each once, at a place below 128.

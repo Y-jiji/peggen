@@ -192,14 +192,14 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     }
 }
 
-/// A call of `ty`'s variants `set`: compiles only if `ty` is `MatchNested`; skips `ty`'s `SPACE` before under its
-/// `TRIMHEAD`, runs `m.choose::<ty, set>()`, and after `Success` skips it under its `TRIMTAIL`.
+/// A call of `ty`'s variants `set`: compiles only if `<ty as Match>::NESTED`, asserted in const evaluation; skips
+/// `ty`'s `SPACE` before under its `TRIMHEAD`, runs `m.choose::<ty, set>()`, and after `Success` skips it under its
+/// `TRIMTAIL`.
 fn calling(ty: &TokenStream, set: TokenStream) -> TokenStream {
     let here = quote!(<#ty as ::peggen::Match>);
     let some = quote!(::core::option::Option::Some);
     quote!({
-        fn nested<Ty: ::peggen::MatchNested + ?::core::marker::Sized>() {}
-        nested::<#ty>();
+        const { ::core::assert!(#here::NESTED, "peggen: a `nullable` type is called by another peggen type") };
         if let (true, #some(rx)) = (#here::TRIMHEAD, #here::SPACE) {
             m.skip(rx);
         }
@@ -212,9 +212,9 @@ fn calling(ty: &TokenStream, set: TokenStream) -> TokenStream {
 }
 
 /// `impl Match`: `TITLE`, `VNAME`, `ERROR` as one `u128` literal, `SPACE`, `TRIMHEAD`, `TRIMTAIL`, `NODE` as
-/// `NodeRef::new(&PEGGEN_NODE)`, a `static` holding `TITLE`, `ERROR` and each case's `lead::calls` as a `Rule`, and `variant`: one
-/// `match` over `vix.0` that calls `MatchVariant<N>::variant` for each case, and panics past the last. Then
-/// `impl MatchNested` unless `nullable`.
+/// `NodeRef::new(&PEGGEN_NODE)`, a `static` built by `Node::new`, holding `TITLE`, `ERROR` and each case's
+/// `lead::calls` as a `Rule::new`, `NESTED` as not `nullable`, and `variant`: one `match` over `vix.get()` that calls
+/// `MatchVariant<N>::variant` for each case, and panics past the last.
 /// SADDLER: SHAME(TALLFUNC)
 fn implement(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
@@ -231,22 +231,22 @@ fn implement(grammar: &Grammar) -> TokenStream {
         None => quote!(::core::option::Option::None),
     };
     let (start, trail) = (grammar.setup.start, grammar.setup.trail);
-    let nested = (!grammar.setup.empty).then(|| quote!(impl #ig ::peggen::MatchNested for #title #tg #wc {}));
+    let nested = !grammar.setup.empty;
     let rules = grammar.cases.iter().map(|case| {
         let (Attr::Parse(body) | Attr::Error(_, body)) = &case.attrs;
         let (calls, head) = crate::lead::calls(grammar, &body.items);
-        quote!(::peggen::Rule { head: #head, call: &[#(#calls),*] })
+        quote!(::peggen::Rule::new(#head, &[#(#calls),*]))
     });
     let calls = (0..grammar.cases.len()).map(|case| {
         let case = number(case);
         quote!(#case => <Self as ::peggen::MatchVariant<#case>>::variant(m),)
     });
     quote! {
-        static PEGGEN_NODE: ::peggen::Node = ::peggen::Node {
-            name: ::core::concat!(::core::module_path!(), "::", #name),
-            errs: #error,
-            rule: &[#(#rules),*],
-        };
+        static PEGGEN_NODE: ::peggen::Node = ::peggen::Node::new(
+            ::core::concat!(::core::module_path!(), "::", #name),
+            #error,
+            &[#(#rules),*],
+        );
         impl #ig ::peggen::Match for #title #tg #wc {
             const TITLE: &'static str = ::core::concat!(::core::module_path!(), "::", #name);
             const VNAME: &'static [&'static str] = &[#(#names),*];
@@ -255,14 +255,14 @@ fn implement(grammar: &Grammar) -> TokenStream {
             const TRIMHEAD: bool = #start;
             const TRIMTAIL: bool = #trail;
             const NODE: ::peggen::NodeRef = ::peggen::NodeRef::new(&PEGGEN_NODE);
+            const NESTED: bool = #nested;
             fn variant(m: &mut ::peggen::Matcher<'_>, vix: ::peggen::VIx) -> ::peggen::Failable {
-                match vix.0 {
+                match vix.get() {
                     #(#calls)*
                     _ => ::core::panic!("peggen: {:?} is past the last variant of {}", vix, #name),
                 }
             }
         }
-        #nested
     }
 }
 

@@ -1,8 +1,4 @@
 use crate::Matcher;
-use alloc::vec::Vec;
-use core::ops::Range;
-use hashbrown::HashMap;
-use rustc_hash::FxBuildHasher;
 
 /// **Tag** one matched element; a node's tag follows its children's tags (RPN).
 /// * `Text` a regex match: the matched slice.
@@ -15,7 +11,7 @@ use rustc_hash::FxBuildHasher;
 /// * `Grow` a stored growth tail, in place of its rounds' tags: the growth, its start, the seed's variant and end,
 ///   and the round count; `Matcher::end` runs them again.
 #[derive(Debug, Clone, Copy)]
-pub enum Tag<'a> {
+pub(crate) enum Tag<'a> {
     Text(&'a str),
     Case(VIx),
     Many(usize),
@@ -27,11 +23,40 @@ pub enum Tag<'a> {
 
 /// A variant's declaration index within its type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct VIx(pub u16);
+pub struct VIx(u16);
+
+impl VIx {
+    /// Its place in `Match::VNAME`, which generated `variant` dispatches on.
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+
+    /// Its bit in a group.
+    pub(crate) const fn bit(self) -> u128 {
+        1 << self.0
+    }
+
+    /// The variant of the lowest bit of `set`. Panics if `set` is `0`.
+    pub(crate) const fn low(set: u128) -> VIx {
+        assert!(set != 0, "peggen: `VIx::low` got an empty group");
+        VIx(set.trailing_zeros() as u16)
+    }
+
+    /// The `#[error]` variants of `errs` right after it, up to the next variant not in `errs`, as bits.
+    pub(crate) const fn after(self, errs: u128) -> u128 {
+        let from = self.0 as u32 + 1;
+        if from >= 128 {
+            return 0;
+        }
+        let width = (!(errs >> from)).trailing_zeros();
+        let run = if width >= 128 { u128::MAX } else { (1u128 << width) - 1 };
+        run << from
+    }
+}
 
 /// A type's number: one FNV-1a hash of its name, worked out in const evaluation; types differ unless the hash collides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct TIx(pub(crate) u64);
+pub struct TIx(u64);
 
 impl TIx {
     /// The type named `title`: FNV-1a over the bytes of `title`.
@@ -45,6 +70,21 @@ impl TIx {
             place += 1;
         }
         TIx(hash)
+    }
+
+    /// Whether both name one type; `==` in const evaluation.
+    pub(crate) const fn same(self, other: TIx) -> bool {
+        self.0 == other.0
+    }
+
+    /// Whether it sorts before `other`; `<` in const evaluation.
+    pub(crate) const fn before(self, other: TIx) -> bool {
+        self.0 < other.0
+    }
+
+    /// Its slot in an open-addressing table of `size` slots.
+    pub(crate) const fn slot(self, size: usize) -> usize {
+        (self.0 % size as u64) as usize
     }
 }
 
@@ -91,41 +131,4 @@ impl<'a> ErrorMsg<'a> {
         let column = head.rsplit('\n').next().unwrap_or("").chars().count() + 1;
         (line, column)
     }
-}
-
-/// **Memo** what `Matcher` keeps for docs/ARCH_MEMO.md; `default` keeps nothing.
-/// * `tab` per (type, group, start): how the call ended, where, and its messages in `msg`.
-/// * `rep` per (item, separator, position) a repetition's item ended at: the rest of the run.
-/// * `grw` per (type, group, seed end) of a direct growth: the rest of the growth.
-/// * `msg` the stored messages, each run's or growth's copied once.
-/// * `hit` whether a `Hole`, `Tail` or `Grow` tag was ever pushed.
-#[derive(Default)]
-pub(crate) struct Memo<'a> {
-    pub(crate) tab: HashMap<(TIx, u128, usize), (Failable, usize, Range<usize>), FxBuildHasher>,
-    pub(crate) rep: HashMap<(usize, usize, usize), RepeatTail, FxBuildHasher>,
-    pub(crate) grw: HashMap<(TIx, u128, usize), GrowthTail, FxBuildHasher>,
-    pub(crate) msg: Vec<ErrorMsg<'a>>,
-    pub(crate) hit: bool,
-}
-
-/// **RepeatTail** the rest of a repetition from one of its item ends.
-/// * `end` where its last item ends.
-/// * `cnt` how many items.
-/// * `msg` their messages in `Memo::msg`.
-pub(crate) struct RepeatTail {
-    pub(crate) end: usize,
-    pub(crate) cnt: usize,
-    pub(crate) msg: Range<usize>,
-}
-
-/// **GrowthTail** the rest of a direct growth from one of its seed ends.
-/// * `var` its last seed's variant.
-/// * `end` its last seed's end.
-/// * `cnt` how many rounds.
-/// * `msg` their messages in `Memo::msg`.
-pub(crate) struct GrowthTail {
-    pub(crate) var: VIx,
-    pub(crate) end: usize,
-    pub(crate) cnt: usize,
-    pub(crate) msg: Range<usize>,
 }

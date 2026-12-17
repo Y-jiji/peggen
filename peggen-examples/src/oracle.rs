@@ -217,6 +217,15 @@ pub enum Bark {
     One,
 }
 
+/// `List` repeats `x` with `,` between, first in its unit, then an optional `;` and `.`: on `x,x.` the `?` rolls
+/// back to the point after the first `x`, behind the second, which is stored later.
+#[peggen]
+pub enum Comma {
+    #[parse(_0 = (r"x" ; 0 ; |count: &mut usize, _: &str| *count += 1) "," +
+        _1 = (r";" ; |found: Option<&str>| found.is_some())? ".")]
+    List(usize, bool),
+}
+
 #[cfg(test)]
 mod correct {
     use super::*;
@@ -572,6 +581,19 @@ mod correct {
         ]]
     }
 
+    impl Tree for Comma {
+        fn tree(&self) -> Node {
+            let Comma::List(count, found) = self;
+            let found = if *found { vec![vec![Text(";".into())]] } else { vec![] };
+            Var(0, 0, vec![Many(vec![vec![Text("x".into())]; *count]), Many(found)])
+        }
+    }
+
+    /// `Comma`.
+    fn commas() -> Vec<Vec<Rule>> {
+        vec![vec![Rule::parse(vec![Rep(vec![Word("x")], Some(","), 1), Opt(vec![Word(";")]), Lit(".")], None)]]
+    }
+
     /// `Bark`, `Tally`.
     fn barks() -> Vec<Vec<Rule>> {
         vec![
@@ -594,6 +616,12 @@ mod correct {
     #[test]
     fn bark() {
         sweep::<Bark>(&barks(), 0, "1+!", 11, 3000, 0x5EED_0011);
+    }
+
+    /// `Comma` against the reference on every word over `x,;.` up to 7 letters and 3000 derived words.
+    #[test]
+    fn comma() {
+        sweep::<Comma>(&commas(), 0, "x,;.", 7, 3000, 0x5EED_0012);
     }
 
     /// `Seed` against the reference on every word over `xacz` up to 7 letters and 3000 derived words.

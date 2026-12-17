@@ -1,5 +1,6 @@
-use crate::ix::{ErrorKind, ErrorMsg, Failable, GrowthTail, Memo, RepeatTail, TIx, Tag, VIx};
-use crate::reach::{Analyzed, direct};
+use crate::ix::{ErrorKind, ErrorMsg, Failable, Tag, VIx};
+use crate::memo::Memo;
+use crate::reach::direct;
 use crate::rpn::{Checkpoint, RPNList};
 use crate::stk::CallStack;
 use crate::{Assembler, Match, Regex};
@@ -45,6 +46,7 @@ enum Round {
 /// * `ckp` where the next tag goes.
 /// * `stk` the running group calls.
 /// * `mem` the memo.
+/// * `hit` whether a `Hole`, `Tail` or `Grow` tag was pushed, so `end` replays.
 pub struct Matcher<'a> {
     inp: &'a str,
     pos: usize,
@@ -53,26 +55,27 @@ pub struct Matcher<'a> {
     ckp: Checkpoint,
     stk: CallStack,
     mem: Memo<'a>,
+    hit: bool,
 }
 
 impl<'a> Matcher<'a> {
     /// Starts at the front of `input` with no tags, no messages, no running call and an empty memo.
-    pub fn new(input: &'a str) -> Self {
+    pub(crate) fn new(input: &'a str) -> Self {
         let (err, rpn, stk, mem) = (Vec::new(), RPNList::new(), CallStack::default(), Memo::default());
-        Matcher { inp: input, pos: 0, err, rpn, ckp: Checkpoint::default(), stk, mem }
+        Matcher { inp: input, pos: 0, err, rpn, ckp: Checkpoint::default(), stk, mem, hit: false }
     }
 
     /// Ends phase 1. `Success` with no input left: replays each `Hole`, `Tail` and `Grow` into a fresh list read in
     /// its place (a `Tail`'s steps each in front of the last), dropping their messages, then `Ok` with an
     /// `Assembler` over the tags, and messages. Else `Err` with messages, plus a `Fatal` "parsing stops here" over
     /// the input left. Panics if a replay fails. Caller obligation: `done` is what the last element returned.
-    pub fn end(mut self, done: Failable) -> Result<(Assembler<'a>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
+    pub(crate) fn end(mut self, done: Failable) -> Result<(Assembler<'a>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
         if done != Failable::Success || self.pos != self.inp.len() {
             let span = &self.inp[self.pos..];
             self.err.push(ErrorMsg { span, kind: ErrorKind::Fatal, text: "parsing stops here" });
             return Err(self.err);
         }
-        if !self.mem.hit {
+        if !self.hit {
             return Ok((Assembler::new(self.rpn), self.err));
         }
         let (mut out, mut front) = (RPNList::new(), Checkpoint::default());
@@ -169,21 +172,20 @@ impl<'a> Matcher<'a> {
         }
         let key = (item as usize, sep as usize);
         let (mut front, mut end, mut cut, mut count) = (self.ckp, None, false, 0);
-        let (mut ends, mut marks, mut since) = (Vec::new(), Vec::new(), self.stk.top().map_or(0, |top| top.5));
+        let (mut marks, mut since) = (Vec::new(), self.stk.top().map_or(0, |top| top.5));
         loop {
             if count == max {
                 cut = true;
                 break;
             }
-            let found = (count > 0).then(|| self.mem.rep.get(&(key.0, key.1, self.pos))).flatten();
-            if let Some(tail) = found.filter(|tail| tail.cnt <= max - count) {
-                let (cnt, last, msg) = (tail.cnt, tail.end, tail.msg.clone());
-                self.err.extend_from_slice(&self.mem.msg[msg]);
+            let found = if count > 0 { self.mem.tail((key.0, key.1, self.pos)) } else { None };
+            if let Some((last, cnt, msgs)) = found.filter(|found| found.1 <= max - count) {
+                self.err.extend_from_slice(msgs);
                 if cnt > 0 {
                     let mut at = front;
                     self.rpn.push(Tag::Tail(sep, item, self.pos, cnt), &mut at);
                     end = end.or(Some(at));
-                    self.mem.hit = true;
+                    self.hit = true;
                 }
                 (self.pos, count) = (last, count + cnt);
                 break;
@@ -200,7 +202,6 @@ impl<'a> Matcher<'a> {
             match step {
                 Failable::Success if self.pos > at => {
                     count += 1;
-                    ends.push(self.pos);
                     if layout == Layout::Behind && count == 1 {
                         self.rpn.push(Tag::Open, &mut self.ckp);
                         front = self.ckp;
@@ -211,7 +212,7 @@ impl<'a> Matcher<'a> {
                     }
                     let cost = self.stk.top().map_or(0, |top| top.5);
                     if cost - since > THRESHOLD {
-                        marks.push((count, self.err.len()));
+                        marks.push((self.pos, count, self.err.len()));
                         since = cost;
                     }
                 }
@@ -222,19 +223,14 @@ impl<'a> Matcher<'a> {
                 Failable::Failure => return (Failable::Failure, count),
             }
         }
-        if let (false, Some(&(_, first))) = (cut, marks.first()) {
-            let base = self.mem.msg.len();
-            self.mem.msg.extend_from_slice(&self.err[first..]);
-            for &(at, msg) in &marks {
-                let tail = RepeatTail { end: self.pos, cnt: count - at, msg: base + msg - first..self.mem.msg.len() };
-                self.mem.rep.insert((key.0, key.1, ends[at - 1]), tail);
-            }
+        if !cut {
+            self.mem.tails(key, self.pos, count, &marks, &self.err);
         }
         if count < min || (count == 0 && layout != Layout::Within) {
             self.rollback(pos, err, start);
             return (if count < min { Failable::Mismatch } else { Failable::Success }, 0);
         }
-        self.ckp = end.unwrap_or(front);
+        self.ckp = end.map_or(front, |end| self.rpn.renew(end));
         if layout == Layout::Within {
             self.rpn.push(Tag::Many(count), &mut self.ckp);
         }
@@ -270,14 +266,13 @@ impl<'a> Matcher<'a> {
     /// (`CallStack::reach`), it may be in the memo. Else it grows in rounds (`round`): a round's first match, or a
     /// `Failure`'s first matching `#[error]` variant, replaces a shorter seed; unmarked variants run once. A `direct`
     /// growth with no running call it reaches stops at a stored growth tail, pushing `Grow`, and stores its tails
-    /// every `THRESHOLD` (`stash`). Unrecovered `Failure` escalates from where it failed.
+    /// every `THRESHOLD` (`Memo::growths`). Unrecovered `Failure` escalates from where it failed.
     /// SADDLER: SHAME(TALLFUNC)
     pub fn choose<Ty: Match, const SET: u128>(&mut self) -> Failable {
         let (typ, set, keep, line) = const {
-            let every = if Ty::VNAME.is_empty() { 0 } else { u128::MAX >> (128 - Ty::VNAME.len()) };
-            let set = if SET == 0 { every & !Ty::ERROR } else { SET };
-            let keep = <Ty as Analyzed>::MARKS & set;
-            (TIx::of(Ty::TITLE), set, keep, direct(Ty::NODE.get(), set, keep))
+            let set = if SET == 0 { Ty::PARSE } else { SET };
+            let keep = Ty::MARKS & set;
+            (Ty::TIX, set, keep, direct(Ty::NODE.get(), set, keep))
         };
         let (pos, mark, start) = self.snapshot();
         let root = self.stk.top().is_none();
@@ -292,17 +287,17 @@ impl<'a> Matcher<'a> {
             Ok(None) => {}
         }
         let free = THRESHOLD != usize::MAX && !root && !self.stk.reach::<Ty>(set);
-        if let Some((out, end, msg)) = free.then(|| self.mem.tab.get(&(typ, set, pos))).flatten().cloned() {
-            self.err.extend_from_slice(&self.mem.msg[msg]);
+        if let Some((out, end, msgs)) = if free { self.mem.call((typ, set, pos)) } else { None } {
+            self.err.extend_from_slice(msgs);
             self.stk.pop(true);
             if out == Failable::Success {
                 self.rpn.push(Tag::Hole(Self::choose::<Ty, SET>, pos), &mut self.ckp);
-                self.mem.hit = true;
+                self.hit = true;
             }
             self.pos = end;
             return out;
         }
-        let (mut reuse, mut seeded, mut last, mut rounds) = ([0u128; 2], false, VIx(0), 0);
+        let (mut reuse, mut seeded, mut last, mut rounds) = ([0u128; 2], false, VIx::low(1), 0);
         let (mut marks, mut since) = (Vec::new(), self.stk.top().map_or(0, |top| top.5));
         let fail = loop {
             let (_, end, _, _, hits, _) = self.stk.top().expect("peggen: `choose` lost its call");
@@ -318,14 +313,13 @@ impl<'a> Matcher<'a> {
                     if !(free && line) {
                         continue;
                     }
-                    if let Some(tail) = self.mem.grw.get(&(typ, set, self.pos)) {
-                        let (var, close, size, msg) = (tail.var, tail.end, tail.cnt, tail.msg.clone());
-                        self.err.extend_from_slice(&self.mem.msg[msg]);
+                    if let Some((var, close, size, msgs)) = self.mem.growth((typ, set, self.pos)) {
+                        self.err.extend_from_slice(msgs);
                         if size > 0 {
                             let grow = Tag::Grow(Self::grow::<Ty, SET>, pos, vix, self.pos, size);
                             self.rpn.push(grow, &mut self.ckp);
                             self.stk.seed(var, close, self.err.len(), self.ckp);
-                            (self.mem.hit, last, rounds) = (true, var, rounds + size);
+                            (self.hit, last, rounds) = (true, var, rounds + size);
                         }
                         break false;
                     }
@@ -348,13 +342,11 @@ impl<'a> Matcher<'a> {
         if !fail {
             self.rollback(end, err, rpn);
         }
-        if free && line && !fail && !marks.is_empty() {
-            self.stash((typ, set), &marks, last, self.pos, rounds);
+        if free && line && !fail {
+            self.mem.growths((typ, set), (last, self.pos), rounds, &marks, &self.err);
         }
         if store {
-            let base = self.mem.msg.len();
-            self.mem.msg.extend_from_slice(&self.err[mark..]);
-            self.mem.tab.insert((typ, set, pos), (out, self.pos, base..self.mem.msg.len()));
+            self.mem.keep((typ, set, pos), out, self.pos, &self.err[mark..]);
         }
         out
     }
@@ -364,9 +356,8 @@ impl<'a> Matcher<'a> {
     /// empty. Caller obligation: `Matcher::end` calls it through a `Grow` tag, with a fresh list.
     fn grow<Ty: Match, const SET: u128>(&mut self, start: usize, var: VIx, end: usize, size: usize) -> Failable {
         let (typ, set, keep) = const {
-            let every = if Ty::VNAME.is_empty() { 0 } else { u128::MAX >> (128 - Ty::VNAME.len()) };
-            let set = if SET == 0 { every & !Ty::ERROR } else { SET };
-            (TIx::of(Ty::TITLE), set, <Ty as Analyzed>::MARKS & set)
+            let set = if SET == 0 { Ty::PARSE } else { SET };
+            (Ty::TIX, set, Ty::MARKS & set)
         };
         assert!(self.stk.top().is_none(), "peggen: a stored growth replays only with no running call");
         let (mark, at) = (self.err.len(), self.ckp);
@@ -400,14 +391,18 @@ impl<'a> Matcher<'a> {
             if reuse[1] & bit != 0 {
                 return Round::Stops;
             }
-            let vix = VIx(bit.trailing_zeros() as u16);
+            let vix = VIx::low(bit);
             self.rollback(pos, err, at);
             let found = match Ty::variant(self, vix) {
                 Failable::Success => Some(vix),
                 Failable::Mismatch => None,
                 Failable::Failure => {
-                    let after = Ty::ERROR.checked_shr(vix.0 as u32 + 1).unwrap_or(0);
-                    let mut fixes = (vix.0 + 1..vix.0 + 1 + (!after).trailing_zeros() as u16).map(VIx);
+                    let fixes = vix.after(Ty::ERROR);
+                    let mut fixes = (0..fixes.count_ones()).scan(fixes, |rest, _| {
+                        let fix = VIx::low(*rest);
+                        *rest &= !fix.bit();
+                        Some(fix)
+                    });
                     let (fail, kept) = (self.pos, self.err.split_off(err));
                     let fix = fixes.find(|&fix| {
                         self.rollback(pos, err, at);
@@ -430,17 +425,6 @@ impl<'a> Matcher<'a> {
             }
         }
         Round::Stops
-    }
-
-    /// Stores a direct growth's tails: per mark `(end, rounds, messages)` taken during the growth, the rest up to its
-    /// last seed `var` ending at `last`, after `total` rounds; copies the messages after the first mark once.
-    fn stash(&mut self, key: (TIx, u128), marks: &[(usize, usize, usize)], var: VIx, last: usize, total: usize) {
-        let (first, base) = (marks.first().map_or(self.err.len(), |mark| mark.2), self.mem.msg.len());
-        self.mem.msg.extend_from_slice(&self.err[first..]);
-        for &(end, rounds, msg) in marks {
-            let tail = GrowthTail { var, end: last, cnt: total - rounds, msg: base + msg - first..self.mem.msg.len() };
-            self.mem.grw.insert((key.0, key.1, end), tail);
-        }
     }
 
     /// The position, message count and current checkpoint.

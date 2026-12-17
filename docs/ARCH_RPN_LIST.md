@@ -16,12 +16,15 @@ Functionality: push, checkpoint and undo
 `RPNList::<V>::push(&mut self, v: V, at: &mut Checkpoint)`
 `RPNList::<V>::ckpt(&self, at: Checkpoint) -> Checkpoint`
 `RPNList::<V>::undo(&mut self, at: Checkpoint)`
+`RPNList::<V>::renew(&self, at: Checkpoint) -> Checkpoint`
 
 Semantics (over the operation stream):
 - `push(v, C)`: puts `v` after `C.cur`, in front of `C.nxt`; `C` then points after `v`.
 - `ckpt(C)`: `C`'s point, in front of the first value pushed since `C`, else in front of `C.nxt`.
   Checkpoints made after `C` stay valid for `push` only.
 - `undo(C)`: removes the values pushed since `C`. Invalidates checkpoints made after `C`.
+- `renew(C)`: `C`'s point at the current count, valid for `undo` again; `*` and `+` hand on their first item's
+  end this way.
 
 Tags:
 - `Text(str)` a regex's match; `Case(VIx)` after a variant's items; `Hole`, `Tail`, `Grow` memo hits ([MEMO](./ARCH_MEMO.md)).

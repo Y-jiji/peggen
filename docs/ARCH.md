@@ -18,6 +18,7 @@ Matcher contains private fields:
 - `ckp`: where the next tag goes in `rpn`
 - `stk`: call stack representing `(pos, err, rpn)` snapshots
 - `mem`: memorization
+- `hit`: whether a memo hit left a tag for `Matcher::end` to replay
 
 Matcher `m` public methods (for **operators**): 
 - **Terminal** `TERM` -> Regex `m.regex(&regex)?` / Literal `m.literal(&str)?` / Space `m.skip(&regex)?`

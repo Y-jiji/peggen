@@ -92,6 +92,17 @@ impl<V: Copy> RPNList<V> {
             NodeId(nxt) => self.node[nxt].prv = at.cur,
         }
     }
+
+    /// `at`'s point with the current count, so `undo` to it keeps every value stored so far: a push-only checkpoint
+    /// made valid for `undo` again. Panics if a value was pushed at `at`'s point since its last change.
+    pub(crate) fn renew(&self, at: Checkpoint) -> Checkpoint {
+        let held = match at.nxt {
+            NodeId(NO_NODE) => self.last,
+            NodeId(nxt) => self.node[nxt].prv,
+        };
+        assert!(at.len <= self.node.len() && held == at.cur, "peggen: `RPNList::renew` got a point pushed at since");
+        Checkpoint { len: self.node.len(), ..at }
+    }
 }
 
 impl<V: Copy> Iterator for RPNReader<V> {
