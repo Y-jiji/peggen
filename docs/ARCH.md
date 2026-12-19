@@ -45,6 +45,7 @@ Matcher `m` private methods:
 ### Semantics
 
 - **Original PEG** [PEG](./ARCH_PEG.md)
+- **Elaboration** [ELABORATE](./ARCH_ELABORATE.md)
 - **Static Analysis** [STATIC](./ARCH_STATIC_ANALYSIS.md)
 - **Left Recursion** [LEFTREC](./ARCH_LEFTREC.md)
 - **Variant Filter** [VFILTER](./ARCH_VFILTER.md)

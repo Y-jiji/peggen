@@ -21,7 +21,7 @@ pub(crate) enum Tag<'a> {
     Grow(usize),
 }
 
-/// A variant's declaration index within its type.
+/// A variant's place among its type's pieces (docs/ARCH_ELABORATE.md), in declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VIx(u16);
 
@@ -45,10 +45,15 @@ impl VIx {
         VIx(set.trailing_zeros() as u16)
     }
 
-    /// The `#[error]` variants of `errs` right after it, up to the next variant not in `errs`, as bits.
+    /// The `#[error]` variants of `errs` right after the last piece of its variant, `ties` holding each piece but the
+    /// first, up to the next variant not in `errs`, as bits.
     #[inline]
-    pub(crate) const fn after(self, errs: u128) -> u128 {
+    pub(crate) const fn after(self, errs: u128, ties: u128) -> u128 {
         let from = self.0 as u32 + 1;
+        if from >= 128 {
+            return 0;
+        }
+        let from = from + (!((ties & !errs) >> from)).trailing_zeros();
         if from >= 128 {
             return 0;
         }

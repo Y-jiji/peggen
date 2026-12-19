@@ -273,6 +273,26 @@ pub enum Hop {
     Bx(usize),
 }
 
+/// Leading `?` and `*` split into pieces: `Sign`'s second piece reads a seed past a guard on `-`; `Lead`'s first reads
+/// one inside its taken `?`, which its second's guard reads again; `Pair` splits a `?` inside a `?`; `List`'s pieces
+/// fail past `%` into `Junk`'s pieces, after `List`'s last; `Sign` calls a group of split variants.
+#[peggen]
+pub enum Split {
+    #[parse(_0 = (r"-" ; |found: Option<&str>| found.is_some())? _1 = (Split@{Sign, Pair, Leaf} ; Box::new) "+" "n")]
+    Sign(bool, Box<Split>),
+    #[parse(_0 = (Split "," ; |found: Option<Split>| found.map(Box::new))? "m")]
+    Lead(Option<Box<Split>>),
+    #[parse(_0 = ((r"a" ; |found: Option<&str>| found.is_some())? r"b" ;
+        |found: Option<(bool, &str)>| found.map(|(a, _)| a))? "c")]
+    Pair(Option<bool>),
+    #[parse(_0 = (r"x" ; 0 ; |count: &mut usize, _: &str| *count += 1) "," * % "z")]
+    List(usize),
+    #[error("bad" : _0 = (r"x" ; |found: Option<&str>| found.is_some())? "q")]
+    Junk(bool),
+    #[parse("n")]
+    Leaf,
+}
+
 #[cfg(test)]
 mod correct {
     use super::*;
@@ -699,6 +719,24 @@ mod correct {
         }
     }
 
+    impl Tree for Split {
+        /// `Split` as the reference reads it: a `?` as a `Many` of zero or one item, `List`'s `x`s as a `Many`.
+        fn tree(&self) -> Node {
+            let once = |found: bool, items: Vec<Node>| Many(if found { vec![items] } else { vec![] });
+            match self {
+                Split::Sign(minus, inner) => Var(0, 0, vec![once(*minus, vec![Text("-".into())]), inner.tree()]),
+                Split::Lead(inner) => Var(0, 1, vec![Many(inner.iter().map(|inner| vec![inner.tree()]).collect())]),
+                Split::Pair(pair) => {
+                    let pair = pair.map(|a| vec![once(a, vec![Text("a".into())]), Text("b".into())]);
+                    Var(0, 2, vec![Many(pair.into_iter().collect())])
+                }
+                Split::List(count) => Var(0, 3, vec![Many(vec![vec![Text("x".into())]; *count])]),
+                Split::Junk(found) => Var(0, 4, vec![once(*found, vec![Text("x".into())])]),
+                Split::Leaf => Var(0, 5, vec![]),
+            }
+        }
+    }
+
     /// `Peek`, `Hop`.
     fn peeks() -> Vec<Vec<Rule>> {
         vec![
@@ -720,6 +758,24 @@ mod correct {
     #[test]
     fn peek() {
         sweep::<Peek>(&peeks(), 0, "abcx>=", 6, 3000, 0x5EED_0015);
+    }
+
+    /// `Split`: `Sign` 0, `Lead` 1, `Pair` 2, `List` 3, `Junk` 4, `Leaf` 5.
+    fn splits() -> Vec<Vec<Rule>> {
+        vec![vec![
+            Rule::parse(vec![Opt(vec![Word("-")]), Call(0, 0b100101), Lit("+"), Lit("n")], None),
+            Rule::parse(vec![Opt(vec![Call(0, 0), Lit(",")]), Lit("m")], None),
+            Rule::parse(vec![Opt(vec![Opt(vec![Word("a")]), Word("b")]), Lit("c")], None),
+            Rule::parse(vec![Rep(vec![Word("x")], Some(","), 0)], Some(vec![Lit("z")])),
+            Rule::error("bad", vec![Opt(vec![Word("x")]), Lit("q")]),
+            Rule::parse(vec![Lit("n")], None),
+        ]]
+    }
+
+    /// `Split` against the reference on every word over `-+nm,abcxzq` up to 5 letters and 3000 derived words.
+    #[test]
+    fn split() {
+        sweep::<Split>(&splits(), 0, "-+nm,abcxzq", 5, 3000, 0x5EED_0016);
     }
 
     /// `Gate`.

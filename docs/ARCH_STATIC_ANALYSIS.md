@@ -12,6 +12,9 @@ nothing, as only `?`, `*`, `&`, `!` and groups of them can ([PEG](./ARCH_PEG.md)
 runs at the unit's start, so it is a leading call; a variant whose first item is a predicate does not start with a
 call.
 
+Every fact is per piece ([ELABORATE](./ARCH_ELABORATE.md)); the `#[error]` variants right after a variant are those
+after its last piece.
+
 It computes:
 - `reach(Type, mask)` (`analyzefirstnont`, `TypeAnalysis::reach`): the types, each with its group, that the leading
   items of `Type`'s variants in `mask`, and of the `#[error]` variants right after each, call, directly or through other

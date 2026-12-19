@@ -28,6 +28,7 @@ pub struct Grammar {
 }
 
 /// One variant.
+#[derive(Clone)]
 pub struct Case {
     pub title: Ident,
     pub shape: Fields,
@@ -37,6 +38,7 @@ pub struct Case {
 /// **Attr** a variant's peggen attribute.
 /// * `Parse` `#[parse(…)]`.
 /// * `Error` `#[error("message" : …)]`.
+#[derive(Clone)]
 pub enum Attr {
     Parse(Body),
     Error(LitStr, Body),
@@ -44,6 +46,7 @@ pub enum Attr {
 
 /// A variant's pattern and its optional end-of-rule closure.
 /// * `leads` how many leading `?`, `*` and `+` groups its unit has, from `lead::order`.
+#[derive(Clone)]
 pub struct Body {
     pub items: Seq,
     pub close: Option<ExprClosure>,
@@ -93,6 +96,10 @@ pub struct Group {
 /// * `Folds` `(exp ; init ; fold) sep *` or `+`.
 /// * `Ahead` `(exp)&`: eats nothing, where `exp` matches; drops them.
 /// * `Avoid` `(exp)!`: eats nothing, where `exp` does not match; drops them.
+/// * `Given` a `(exp ; closure)?` that a piece takes (`elaborate`): matches as a plain group; calls `closure` on
+///   `Some(values)`.
+/// * `Lacks` a `(exp ; closure)?` that a piece lacks: matches as `(exp)!`; calls `closure` on `None`.
+/// * `Zeros` a `(exp ; init ; fold) sep *` that a piece lacks: matches as `(exp)!`; gives `init`.
 #[derive(Clone)]
 pub enum Apply {
     Plain,
@@ -101,6 +108,9 @@ pub enum Apply {
     Folds(Fold),
     Ahead,
     Avoid,
+    Given(Expr),
+    Lacks(Expr),
+    Zeros(Fold),
 }
 
 /// `(exp ; init ; fold) sep *` or `+`.

@@ -99,6 +99,7 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
                 quote!(#name = count;)
             })),
             Apply::Plain | Apply::Close(_) | Apply::Ahead | Apply::Avoid => None,
+            Apply::Given(_) | Apply::Lacks(_) | Apply::Zeros(_) => None,
         },
         _ => None,
     };
@@ -132,6 +133,7 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
 /// `{ PEGGEN_CALLS[n] }`, `n` from `lead::calls`; a closure call for plain groups; `m.maybe` for `?`; `m.look` for
 /// `&` and `!`; `m.repeat` for `*` and `+`, with `Layout::Within`, or if leading `Behind` when `lead::late` holds,
 /// else `Before`. Inner sequences keep `mode` only if `Mode::Error`.
+/// SADDLER: SHAME(TALLFUNC), SHAME(WIDEFUNC)
 fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     let out = quote!(::peggen::Failable);
     let error = matches!(mode, Mode::Error);
@@ -162,13 +164,13 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
             let inner = sequence(grammar, &group.inner, error);
             let item = quote!(|m: &mut ::peggen::Matcher<'peggen>| -> #out { #inner ::peggen::Failable::Success });
             match &group.apply {
-                Apply::Plain | Apply::Close(_) => quote!((#item)(&mut *m)),
+                Apply::Plain | Apply::Close(_) | Apply::Given(_) => quote!((#item)(&mut *m)),
                 Apply::Maybe(_) => {
                     let leading = group.order.is_some();
                     quote!(m.maybe(#item, #leading))
                 }
                 Apply::Ahead => quote!(m.look(#item, true)),
-                Apply::Avoid => quote!(m.look(#item, false)),
+                Apply::Avoid | Apply::Lacks(_) | Apply::Zeros(_) => quote!(m.look(#item, false)),
                 Apply::Folds(fold) => {
                     let skip = grammar.setup.space.as_ref().map(|_| quote!(m.skip(&PEGGEN_SPACE);));
                     let inner = if error { Mode::Error } else { Mode::Front };

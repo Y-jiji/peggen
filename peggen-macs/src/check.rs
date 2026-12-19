@@ -2,21 +2,15 @@ use crate::syntax::{Apply, Attr, Elem, Grammar, Seq};
 use quote::format_ident;
 use syn::Ident;
 
-/// Turns a bare name that names a field into `Elem::Field`, numbers the regexes, and rejects with a spanned error:
-/// a regex that `automaton::compile` rejects; an `@{…}` name that is not a `#[parse]` variant of this enum in a
-/// `#[parse]` rule, or not a `#[parse]` or `#[error]` variant in an `#[error]` rule; a field bound twice or never;
-/// `var =` next to an end-of-rule closure; `_` at a rule's start or end, where `trim` decides; an empty literal; a
-/// regex that can match the empty string; a rule that can match the empty string, unless `nullable`; more than 128
-/// variants. Then numbers each case's leading groups through `lead::order`, and its calls through `lead::calls`.
+/// Rejects with a spanned error a type or const parameter, or a `space` regex that `automaton::compile` rejects;
+/// runs `resolve`, then `verify`, on each case; splits each case into its `elaborate::pieces`, each a case of its
+/// own, rejecting more than 128 in all; then runs `lead::order` and `lead::calls` on each piece.
 pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.type_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
     }
     if let Some(param) = grammar.param.const_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
-    }
-    if grammar.cases.len() > 128 {
-        return Err(syn::Error::new(grammar.title.span(), "a peggen enum takes at most 128 variants"));
     }
     if let Some(space) = &grammar.setup.space {
         crate::automaton::compile(space)?;
@@ -29,47 +23,70 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
         let (Attr::Parse(body) | Attr::Error(_, body)) = &mut grammar.cases[case].attrs;
         body.items = items;
         done?;
-        let (Attr::Parse(body) | Attr::Error(_, body)) = &mut grammar.cases[case].attrs;
+        verify(grammar, case)?;
+    }
+    for case in std::mem::take(&mut grammar.cases) {
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &case.attrs;
+        for items in crate::elaborate::pieces(&body.items) {
+            let mut piece = case.clone();
+            let (Attr::Parse(body) | Attr::Error(_, body)) = &mut piece.attrs;
+            body.items = items;
+            grammar.cases.push(piece);
+        }
+    }
+    if grammar.cases.len() > 128 {
+        let text = "a peggen enum takes at most 128 variants, counting each piece of a split variant";
+        return Err(syn::Error::new(grammar.title.span(), text));
+    }
+    for case in &mut grammar.cases {
+        let (Attr::Parse(body) | Attr::Error(_, body)) = &mut case.attrs;
         let mut next = 0;
         crate::lead::order(&mut body.items, true, &mut next);
         body.leads = next;
         crate::lead::calls(&body.items);
-        let entry = &grammar.cases[case];
-        let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs;
-        let mut elems = body.items.front.iter().chain(body.items.after.iter().flatten());
-        if matches!(elems.next(), Some(Elem::Glued)) || matches!(elems.last(), Some(Elem::Glued)) {
-            return Err(syn::Error::new(entry.title.span(), "`_` at a rule's edge: use `#[peggen(trim = …)]`"));
+    }
+    Ok(())
+}
+
+/// Rejects case `case` with a spanned error: a field bound twice or never, or not a field; `var =` next to an
+/// end-of-rule closure; `_` at the rule's start or end, where `trim` decides; a rule that can match the empty
+/// string, unless `nullable`.
+fn verify(grammar: &Grammar, case: usize) -> syn::Result<()> {
+    let entry = &grammar.cases[case];
+    let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs;
+    let mut elems = body.items.front.iter().chain(body.items.after.iter().flatten());
+    if matches!(elems.next(), Some(Elem::Glued)) || matches!(elems.last(), Some(Elem::Glued)) {
+        return Err(syn::Error::new(entry.title.span(), "`_` at a rule's edge: use `#[peggen(trim = …)]`"));
+    }
+    if !grammar.setup.empty && empty(&body.items) {
+        return Err(syn::Error::new(entry.title.span(), "a peggen rule must eat input; this one can match nothing"));
+    }
+    let bound: Vec<&Ident> = body.items.front.iter().chain(body.items.after.iter().flatten())
+        .filter_map(|elem| match elem {
+            Elem::Field(name, _) | Elem::Bound(name, _) => Some(name),
+            _ => None,
+        })
+        .collect();
+    if body.close.is_some() {
+        if let Some(name) = bound.first() {
+            return Err(syn::Error::new(name.span(), "a rule with an end-of-rule closure takes no `var` bindings"));
         }
-        if !grammar.setup.empty && empty(&body.items) {
-            return Err(syn::Error::new(entry.title.span(), "a peggen rule must eat input; this one can match nothing"));
+        return Ok(());
+    }
+    let fields: Vec<Ident> = entry.shape.iter().enumerate()
+        .map(|(place, field)| field.ident.clone().unwrap_or_else(|| format_ident!("_{}", place)))
+        .collect();
+    for name in &bound {
+        if !fields.contains(*name) {
+            return Err(syn::Error::new(name.span(), format!("`{name}` is not a field of `{}`", entry.title)));
         }
-        let bound: Vec<&Ident> = body.items.front.iter().chain(body.items.after.iter().flatten())
-            .filter_map(|elem| match elem {
-                Elem::Field(name, _) | Elem::Bound(name, _) => Some(name),
-                _ => None,
-            })
-            .collect();
-        if body.close.is_some() {
-            if let Some(name) = bound.first() {
-                return Err(syn::Error::new(name.span(), "a rule with an end-of-rule closure takes no `var` bindings"));
-            }
-            continue;
-        }
-        let fields: Vec<Ident> = entry.shape.iter().enumerate()
-            .map(|(place, field)| field.ident.clone().unwrap_or_else(|| format_ident!("_{}", place)))
-            .collect();
-        for name in &bound {
-            if !fields.contains(*name) {
-                return Err(syn::Error::new(name.span(), format!("`{name}` is not a field of `{}`", entry.title)));
-            }
-        }
-        for field in &fields {
-            let hits: Vec<&&Ident> = bound.iter().filter(|name| ***name == *field).collect();
-            match hits.as_slice() {
-                [] => return Err(syn::Error::new(entry.title.span(), format!("field `{field}` is never bound"))),
-                [_] => {}
-                [_, again, ..] => return Err(syn::Error::new(again.span(), format!("field `{field}` is bound twice"))),
-            }
+    }
+    for field in &fields {
+        let hits: Vec<&&Ident> = bound.iter().filter(|name| ***name == *field).collect();
+        match hits.as_slice() {
+            [] => return Err(syn::Error::new(entry.title.span(), format!("field `{field}` is never bound"))),
+            [_] => {}
+            [_, again, ..] => return Err(syn::Error::new(again.span(), format!("field `{field}` is bound twice"))),
         }
     }
     Ok(())
@@ -152,8 +169,8 @@ pub(crate) fn empty(seq: &Seq) -> bool {
         Elem::Glued => true,
         Elem::Plain(_) | Elem::Regex(..) | Elem::Typed(..) | Elem::Field(..) => false,
         Elem::Bound(_, group) | Elem::Group(group) => match &group.apply {
-            Apply::Plain | Apply::Close(_) => empty(&group.inner),
-            Apply::Maybe(_) | Apply::Ahead | Apply::Avoid => true,
+            Apply::Plain | Apply::Close(_) | Apply::Given(_) => empty(&group.inner),
+            Apply::Maybe(_) | Apply::Ahead | Apply::Avoid | Apply::Lacks(_) | Apply::Zeros(_) => true,
             Apply::Folds(fold) => fold.least == 0,
         },
     })

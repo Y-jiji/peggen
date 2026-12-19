@@ -131,16 +131,19 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
         Elem::Bound(_, inner) | Elem::Group(inner) => {
             let mut local = Vec::new();
             let leads = match &inner.apply {
-                Apply::Folds(fold) => fold.leads,
+                Apply::Folds(fold) | Apply::Zeros(fold) => fold.leads,
                 Apply::Plain | Apply::Close(_) | Apply::Maybe(_) | Apply::Ahead | Apply::Avoid => 0,
+                Apply::Given(_) | Apply::Lacks(_) => 0,
             };
             let reads = backward(grammar, &inner.inner, leads, true, &mut local);
-            let count = match inner.order {
-                Some(place) => {
+            let count = match (&inner.apply, inner.order) {
+                (Apply::Given(_), _) => quote!(1usize),
+                (Apply::Lacks(_) | Apply::Zeros(_), _) => quote!(0usize),
+                (_, Some(place)) => {
                     let place = lead(place);
                     quote!(#place)
                 }
-                None => quote!(assembler.many()),
+                (_, None) => quote!(assembler.many()),
             };
             let values: Vec<TokenStream> = local.iter().map(|name| quote!(#name)).collect();
             let tuple = match values.as_slice() {
@@ -154,7 +157,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
                     let call = apply(grammar, close, &values);
                     quote!({ #reads #call })
                 }
-                Apply::Maybe(close) => {
+                Apply::Maybe(close) | Apply::Given(close) | Apply::Lacks(close) => {
                     let call = apply(grammar, close, &[quote!(found)]);
                     quote!({
                         let found = if #count == 1 {
@@ -166,7 +169,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
                         #call
                     })
                 }
-                Apply::Folds(fold) => {
+                Apply::Folds(fold) | Apply::Zeros(fold) => {
                     let mut dropped = Vec::new();
                     let delim = fold.delim.as_deref().map(|delim| element(grammar, delim, true, &mut dropped));
                     let (start, merge) = (&fold.start, &fold.merge);
@@ -185,9 +188,10 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
                             if index > 0 { #delim }
                         }
                     };
-                    let read = match inner.order {
-                        None => quote! { #within assembler.open(); },
-                        Some(_) => {
+                    let read = match (&inner.apply, inner.order) {
+                        (Apply::Zeros(_), _) => within,
+                        (_, None) => quote! { #within assembler.open(); },
+                        (_, Some(_)) => {
                             let late = crate::lead::late(inner);
                             quote! {
                                 if #late {

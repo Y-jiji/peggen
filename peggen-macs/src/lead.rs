@@ -20,7 +20,7 @@ pub fn order(seq: &mut Seq, lead: bool, next: &mut usize) -> bool {
             Elem::Bound(_, group) | Elem::Group(group) => group,
         };
         match &mut group.apply {
-            Apply::Plain | Apply::Close(_) => lead = order(&mut group.inner, lead, next),
+            Apply::Plain | Apply::Close(_) | Apply::Given(_) => lead = order(&mut group.inner, lead, next),
             Apply::Maybe(_) => {
                 if lead {
                     group.order = Some(*next);
@@ -28,7 +28,7 @@ pub fn order(seq: &mut Seq, lead: bool, next: &mut usize) -> bool {
                 }
                 order(&mut group.inner, lead, next);
             }
-            Apply::Ahead | Apply::Avoid => {
+            Apply::Ahead | Apply::Avoid | Apply::Lacks(_) | Apply::Zeros(_) => {
                 order(&mut group.inner, false, next);
             }
             Apply::Folds(fold) => {
@@ -93,8 +93,8 @@ fn walk<'a>(seq: &'a Seq, out: &mut Vec<&'a Elem>, head: &mut Option<bool>) -> b
             Elem::Typed(..) | Elem::Field(..) => {}
             Elem::Bound(_, group) | Elem::Group(group) => {
                 let empty = match &group.apply {
-                    Apply::Plain | Apply::Close(_) => walk(&group.inner, out, head),
-                    Apply::Maybe(_) | Apply::Ahead | Apply::Avoid => {
+                    Apply::Plain | Apply::Close(_) | Apply::Given(_) => walk(&group.inner, out, head),
+                    Apply::Maybe(_) | Apply::Ahead | Apply::Avoid | Apply::Lacks(_) | Apply::Zeros(_) => {
                         head.get_or_insert(false);
                         walk(&group.inner, out, head);
                         true
@@ -184,8 +184,8 @@ fn bytes(grammar: &Grammar, seq: &Seq, fails: bool, space: [u64; 4], out: &mut [
         };
         let empty = bytes(grammar, &group.inner, fails, space, out);
         let empty = match &group.apply {
-            Apply::Plain | Apply::Close(_) => empty,
-            Apply::Maybe(_) | Apply::Ahead | Apply::Avoid => true,
+            Apply::Plain | Apply::Close(_) | Apply::Given(_) => empty,
+            Apply::Maybe(_) | Apply::Ahead | Apply::Avoid | Apply::Lacks(_) | Apply::Zeros(_) => true,
             Apply::Folds(fold) => fold.least == 0,
         };
         if !empty {
@@ -247,7 +247,9 @@ fn descend<'a>(seq: &'a Seq, after: bool, levels: &mut Vec<Vec<(&'a Elem, bool)>
     levels.push(items[at + 1..].to_vec());
     match items[at].0 {
         Elem::Typed(..) | Elem::Field(..) => Some(items[at].1),
-        Elem::Bound(_, group) | Elem::Group(group) if matches!(group.apply, Apply::Plain | Apply::Close(_)) => {
+        Elem::Bound(_, group) | Elem::Group(group)
+            if matches!(group.apply, Apply::Plain | Apply::Close(_) | Apply::Given(_)) =>
+        {
             descend(&group.inner, items[at].1, levels)
         }
         _ => None,
@@ -301,8 +303,8 @@ fn follow(grammar: &Grammar, elem: &Elem, fails: bool, space: [u64; 4], out: &mu
         }
     }
     Some(match &group.apply {
-        Apply::Plain | Apply::Close(_) => empty,
-        Apply::Maybe(_) | Apply::Ahead | Apply::Avoid => true,
+        Apply::Plain | Apply::Close(_) | Apply::Given(_) => empty,
+        Apply::Maybe(_) | Apply::Ahead | Apply::Avoid | Apply::Lacks(_) | Apply::Zeros(_) => true,
         Apply::Folds(fold) => fold.least == 0 || empty,
     })
 }

@@ -505,7 +505,8 @@ impl<'a> Matcher<'a> {
                     break;
                 }
                 Failable::Failure => {
-                    let fixes = vix.after(const { <Ty as MatchGroup<0>>::TYPEANALYSIS.error });
+                    let ties = const { <Ty as MatchGroup<0>>::TYPEANALYSIS.piece };
+                    let fixes = vix.after(const { <Ty as MatchGroup<0>>::TYPEANALYSIS.error }, ties);
                     let (fail, kept) = (self.pos, self.err.split_off(mark));
                     let mut fixes = (0..fixes.count_ones()).scan(fixes, |left, _| {
                         let fix = VIx::low(*left);
@@ -545,6 +546,7 @@ impl<'a> Matcher<'a> {
     /// step; skips those that missed before (outside `keep`), in `reuse[0]`, stops at those that matched, in
     /// `reuse[1]`, and skips `skip`'s lower ones not reading `seed` and those whose rest cannot follow it; `Doubt`
     /// if a skipped one may match.
+    /// SADDLER: SHAME(TALLFUNC)
     fn round<Ty: MatchType>(
         &mut self, set: u128, keep: u128, reuse: &mut [u128; 2], skip: (u128, u128, u128), seed: Option<VIx>,
     ) -> Round {
@@ -579,7 +581,8 @@ impl<'a> Matcher<'a> {
                 Failable::Success => Some(vix),
                 Failable::Mismatch => None,
                 Failable::Failure => {
-                    let fixes = vix.after(const { <Ty as MatchGroup<0>>::TYPEANALYSIS.error });
+                    let ties = const { <Ty as MatchGroup<0>>::TYPEANALYSIS.piece };
+                    let fixes = vix.after(const { <Ty as MatchGroup<0>>::TYPEANALYSIS.error }, ties);
                     let mut fixes = (0..fixes.count_ones()).scan(fixes, |rest, _| {
                         let fix = VIx::low(*rest);
                         *rest &= !fix.bit();

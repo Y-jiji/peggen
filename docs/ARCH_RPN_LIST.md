@@ -37,7 +37,8 @@ Semantics (over the operation stream):
 - `finalize()`: an `RPNReader` over the list with the values put in.
 
 Tags:
-- `Text(str)` a regex's match; `Case(VIx)` after a variant's items; `Hole`, `Tail`, `Grow` memo hits
+- `Text(str)` a regex's match; `Case(VIx)` after a variant's items, the `VIx` of the piece that matched
+  ([ELABORATE](./ARCH_ELABORATE.md)); `Hole`, `Tail`, `Grow` memo hits
   ([MEMO](./ARCH_MEMO.md)), which `Matcher::end` replaces by their replay with `splice`. `Tail` and `Grow` hold only
   their place in `Matcher::rpl`, so a tag takes 24 bytes.
 - `?`: its item, then `Many(n)`. `*`, `+`: `Open`, the items, each in front of the one before, then `Many(n)`.

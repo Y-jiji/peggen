@@ -77,7 +77,9 @@ impl<Ty: MatchType + ?Sized, const SET: u128> MatchGroup<SET> for Ty {}
 /// **TypeAnalysis** what core derives for one type; the fields marked global read the types its variants reach
 /// before eating input, the others only its own rules.
 /// * `ident` its number, `TIx::of(TYPEPATH)`.
-/// * `error` its `#[error]` variants: after `#[parse]` variant `n` fails past `%`, the ones right after it are tried.
+/// * `error` its `#[error]` variants: after a `#[parse]` variant fails past `%`, the ones right after its last piece
+///   are tried.
+/// * `piece` each piece of its variants but the first (docs/ARCH_ELABORATE.md).
 /// * `heads` per variant, the group of its first item if that item calls the type, else `0`.
 /// * `reads` per variant `w`, the variants that read a seed of `w` in place.
 /// * `after` per byte, the variants whose items after a first call can start with it, past the skips right after
@@ -89,6 +91,7 @@ impl<Ty: MatchType + ?Sized, const SET: u128> MatchGroup<SET> for Ty {}
 pub struct TypeAnalysis {
     pub(crate) ident: TIx,
     pub(crate) error: u128,
+    pub(crate) piece: u128,
     pub(crate) heads: [u128; 128],
     pub(crate) reads: [u128; 128],
     pub(crate) after: [u128; 256],
@@ -101,10 +104,10 @@ pub struct TypeAnalysis {
 impl TypeAnalysis {
     /// The analyses of `node`'s type.
     const fn of(node: &'static TypeNode) -> TypeAnalysis {
-        let (ident, error, reach) = (TIx::of(node.0), errors(node), analyzefirstnont(node));
+        let (ident, error, piece, reach) = (TIx::of(node.0), errors(node), pieces(node), analyzefirstnont(node));
         let (heads, reads, after) = (analyzeselfcall(node), analyzereaders(node), analyzerest(node));
         let (glued, first, loops) = (analyzenoskip(node), analyzefirstterm(node), reach.via(ident) != 0);
-        TypeAnalysis { ident, error, heads, reads, after, glued, first, reach, loops }
+        TypeAnalysis { ident, error, piece, heads, reads, after, glued, first, reach, loops }
     }
 }
 
@@ -176,12 +179,14 @@ impl TypeReach {
 /// group and the `#[error]` variants right after each of its variants, in an open-addressing table by `TIx`.
 /// * `held` per slot, a reached type's node.
 /// * `errs` per slot, that type's `#[error]` variants.
+/// * `ties` per slot, each piece of that type's variants but the first.
 /// * `done` per slot, its variants walked.
 /// * `seen` how many types are held.
 /// * `fail` whether a call of the walk's own type, under a fence, has a group outside the fence.
 struct GroupWalk {
     held: [Option<&'static TypeNode>; REACH_SLOTS],
     errs: [u128; REACH_SLOTS],
+    ties: [u128; REACH_SLOTS],
     done: [u128; REACH_SLOTS],
     seen: usize,
     fail: bool,
@@ -192,8 +197,8 @@ impl GroupWalk {
     /// and `fail` records one whose group leaves the fence. Panics in const evaluation past `REACH_CAP` types.
     const fn from(node: &'static TypeNode, roots: u128, fence: Option<u128>) -> GroupWalk {
         let (own, ownerrs) = (TIx::of(node.0), errors(node));
-        let (held, errs, done) = ([None; REACH_SLOTS], [0; REACH_SLOTS], [0; REACH_SLOTS]);
-        let mut walk = GroupWalk { held, errs, done, seen: 0, fail: false };
+        let (held, errs, ties, done) = ([None; REACH_SLOTS], [0; REACH_SLOTS], [0; REACH_SLOTS], [0; REACH_SLOTS]);
+        let mut walk = GroupWalk { held, errs, ties, done, seen: 0, fail: false };
         let (mut todo, mut wait) = ([0u128; REACH_SLOTS], [0usize; REACH_SLOTS]);
         let (mut size, mut first) = (0, true);
         while first || size > 0 {
@@ -223,7 +228,8 @@ impl GroupWalk {
                     }
                     let place = walk.hold(callee, tix);
                     let base = groupof(callee, names, walk.errs[place]);
-                    let more = widen(base, walk.errs[place], callee.2.len()) & !walk.done[place] & !todo[place];
+                    let wide = widen(base, walk.errs[place], walk.ties[place], callee.2.len());
+                    let more = wide & !walk.done[place] & !todo[place];
                     if more != 0 && todo[place] == 0 {
                         (wait[size], size) = (place, size + 1);
                     }
@@ -245,7 +251,8 @@ impl GroupWalk {
             place = (place + 1) % REACH_SLOTS;
         }
         assert!(self.seen < REACH_CAP, "peggen: a type reaches more than 128 types before eating input");
-        (self.held[place], self.errs[place], self.seen) = (Some(node), errors(node), self.seen + 1);
+        (self.held[place], self.errs[place], self.ties[place]) = (Some(node), errors(node), pieces(node));
+        self.seen += 1;
         place
     }
 
@@ -289,12 +296,38 @@ const fn errors(node: &'static TypeNode) -> u128 {
     out
 }
 
-/// The variants `base` of a type with `count` variants, whose `#[error]` ones are `errs`, with the `#[error]`
-/// variants right after each.
-const fn widen(base: u128, errs: u128, count: usize) -> u128 {
+/// Each piece of `node`'s variants but the first: a variant named as the one before it.
+const fn pieces(node: &'static TypeNode) -> u128 {
+    let (mut out, mut var) = (0u128, 1);
+    while var < node.2.len() {
+        out |= (same(node.2[var].0, node.2[var - 1].0) as u128) << var;
+        var += 1;
+    }
+    out
+}
+
+/// Byte equality usable in const evaluation.
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut place = 0;
+    while place < a.len() {
+        if a[place] != b[place] {
+            return false;
+        }
+        place += 1;
+    }
+    true
+}
+
+/// The variants `base` of a type with `count` variants, whose `#[error]` ones are `errs` and later pieces `ties`, with
+/// the `#[error]` variants right after each one's last piece.
+const fn widen(base: u128, errs: u128, ties: u128, count: usize) -> u128 {
     let (mut wide, mut low) = (base, 0);
     while low < count {
-        wide |= if base >> low & 1 == 1 { VIx::low(1 << low).after(errs) } else { 0 };
+        wide |= if base >> low & 1 == 1 { VIx::low(1 << low).after(errs, ties) } else { 0 };
         low += 1;
     }
     wide & every(count)
@@ -306,24 +339,10 @@ const fn groupof(node: &'static TypeNode, names: &[&str], errs: u128) -> u128 {
     if names.is_empty() { every & !errs } else { analyzenames(node, names) & every }
 }
 
-/// Bit `n` for each of `names`, `n` being its place among `node`'s variants. Panics in const evaluation, so fails to
-/// compile, unless each name is a variant of `node`, in declaration order, each once, at a place below 128.
+/// Bit `n` for each piece of each of `names`, `n` being its place among `node`'s variants. Panics in const
+/// evaluation, so fails to compile, unless each name is a variant of `node`, in declaration order, each once, its
+/// pieces at places below 128.
 const fn analyzenames(node: &'static TypeNode, names: &[&str]) -> u128 {
-    /// Byte equality usable in const evaluation.
-    const fn same(a: &str, b: &str) -> bool {
-        let (a, b) = (a.as_bytes(), b.as_bytes());
-        if a.len() != b.len() {
-            return false;
-        }
-        let mut place = 0;
-        while place < a.len() {
-            if a[place] != b[place] {
-                return false;
-            }
-            place += 1;
-        }
-        true
-    }
     let (rules, mut set, mut next, mut item) = (node.2, 0u128, 0, 0);
     while item < names.len() {
         let mut place = next;
@@ -332,9 +351,13 @@ const fn analyzenames(node: &'static TypeNode, names: &[&str]) -> u128 {
         }
         let named = place < rules.len();
         assert!(named, "peggen: a variant group names variants of its type in order, each once");
-        assert!(place < 128, "peggen: a variant group holds variants at places below 128 only");
-        set |= 1 << place;
-        next = place + 1;
+        let mut last = place;
+        while last + 1 < rules.len() && same(rules[last + 1].0, names[item]) {
+            last += 1;
+        }
+        assert!(last < 128, "peggen: a variant group holds variants at places below 128 only");
+        set |= every(last + 1) & !every(place);
+        next = last + 1;
         item += 1;
     }
     set
@@ -365,9 +388,9 @@ const fn analyzegroup(node: &'static TypeNode, set: u128) -> u128 {
 /// `#[error]` variants right after it, a `GroupWalk`. Panics in const evaluation past `REACH_CAP` types.
 const fn analyzefirstnont(node: &'static TypeNode) -> TypeReach {
     let mut out = TypeReach { tixs: [TIx::of(""); REACH_CAP], vias: [0; REACH_CAP], size: 0 };
-    let (errs, count, mut root) = (errors(node), node.2.len(), 0);
+    let (errs, ties, count, mut root) = (errors(node), pieces(node), node.2.len(), 0);
     while root < count {
-        let walk = GroupWalk::from(node, widen(1 << root, errs, count), None);
+        let walk = GroupWalk::from(node, widen(1 << root, errs, ties, count), None);
         let mut place = 0;
         while place < REACH_SLOTS {
             if let Some(other) = walk.held[place] {
@@ -383,10 +406,11 @@ const fn analyzefirstnont(node: &'static TypeNode) -> TypeReach {
 /// The variants of `set` that, with the `#[error]` variants right after each, reach a call of `node`'s type before
 /// eating input (`GroupGrowth::keep`): one `GroupWalk` per variant. Panics in const evaluation past `REACH_CAP` types.
 const fn analyzeleftrec(node: &'static TypeNode, set: u128) -> u128 {
-    let (own, errs, count) = (TIx::of(node.0), errors(node), node.2.len());
+    let (own, errs, ties, count) = (TIx::of(node.0), errors(node), pieces(node), node.2.len());
     let (mut out, mut root) = (0u128, 0);
     while root < count {
-        let reached = set >> root & 1 == 1 && GroupWalk::from(node, widen(1 << root, errs, count), None).holds(own);
+        let roots = widen(1 << root, errs, ties, count);
+        let reached = set >> root & 1 == 1 && GroupWalk::from(node, roots, None).holds(own);
         out |= if reached { 1 << root } else { 0 };
         root += 1;
     }
@@ -404,7 +428,7 @@ const fn analyzelateopen(node: &'static TypeNode, set: u128) -> bool {
     if analyzeloops(node) {
         return true;
     }
-    let walk = GroupWalk::from(node, widen(set, errors(node), node.2.len()), None);
+    let walk = GroupWalk::from(node, widen(set, errors(node), pieces(node), node.2.len()), None);
     let mut place = 0;
     while place < REACH_SLOTS {
         if let Some(other) = walk.held[place] {
@@ -421,7 +445,7 @@ const fn analyzelateopen(node: &'static TypeNode, set: u128) -> bool {
 /// make before eating input, directly or through calls of other types, has a group inside `set`: a type's groups at
 /// one start only shrink (docs/ARCH_VFILTER.md). Panics in const evaluation past `REACH_CAP` types.
 const fn analyzemonotone(node: &'static TypeNode, set: u128) -> bool {
-    !GroupWalk::from(node, widen(set, errors(node), node.2.len()), Some(set)).fail
+    !GroupWalk::from(node, widen(set, errors(node), pieces(node), node.2.len()), Some(set)).fail
 }
 
 /// The bytes a caller's skip of `node`'s `space` regex may eat before a call: `Regex::first`, if it skips before.
@@ -591,7 +615,7 @@ const fn analyzedirect(node: &'static TypeNode, set: u128, keep: u128) -> bool {
         return false;
     }
     let (own, errs, count) = (TIx::of(node.0), errors(node), node.2.len());
-    let (tried, mut var) = (widen(keep, errs, count), 0);
+    let (tried, mut var) = (widen(keep, errs, pieces(node), count), 0);
     while keep != 0 && var < count {
         let calls = leading(&node.2[var]);
         if tried >> var & 1 == 1 {
@@ -626,9 +650,10 @@ pub(crate) mod fixture {
         ("a", false, true, [0; 4], &[(&HOP.3, &["a"])], 1, None),
         ("b", false, false, [0; 4], &[], 0, None),
     ], ());
-    /// `Top`: a calls `Top` first; b, `#[error]`, calls `Top@{a}` first; c eats.
+    /// `Top`: a, in two pieces, calls `Top` first, then eats; b, `#[error]`, calls `Top@{a}` first; c eats.
     pub(crate) static TOP: TypeNode = ("top", None, &[
         ("a", false, true, [0; 4], &[(&TOP.3, &[])], 1, None),
+        ("a", false, false, [0; 4], &[], 0, None),
         ("b", true, true, [0; 4], &[(&TOP.3, &["a"])], 1, None),
         ("c", false, false, [0; 4], &[], 0, None),
     ], ());
@@ -668,11 +693,12 @@ pub(crate) mod fixture {
         if names.is_empty() { every & !errors(node) } else { analyzenames(node, names) }
     }
 
-    /// The variants of `node` in `mask`, with the `#[error]` variants right after each.
+    /// The variants of `node` in `mask`, with the `#[error]` variants right after each one's last piece.
     pub(crate) fn widen(node: &'static TypeNode, mask: u128) -> Vec<usize> {
         let errs = errors(node);
-        let between = |at: usize, var: usize| (at + 1..=var).all(|mid| errs >> mid & 1 == 1);
-        let after = |var: usize| (0..var).any(|at| mask >> at & 1 == 1 && between(at, var));
+        let tied = |at: usize, mid: usize| errs >> mid & 1 == 1 || node.2[mid].0 == node.2[at].0;
+        let between = |at: usize, var: usize| (at + 1..=var).all(|mid| tied(at, mid));
+        let after = |var: usize| errs >> var & 1 == 1 && (0..var).any(|at| mask >> at & 1 == 1 && between(at, var));
         (0..node.2.len()).filter(|&var| mask >> var & 1 == 1 || after(var)).collect()
     }
 
@@ -713,6 +739,7 @@ mod correct {
     /// For every node and variant, `analyzefirstnont` and `via` equal the naive search; `analyzelateopen` over calls
     /// of each type equals whether a reached type reaches itself; `analyzedirect` over every group and marking, and
     /// `analyzemonotone` over every group, equal their definitions.
+    /// SADDLER: SHAME(TALLFUNC)
     #[test]
     fn graphs() {
         for node in NODES {
@@ -724,7 +751,7 @@ mod correct {
                 }
             }
         }
-        let calls: [(&'static TypeNode, u128); 4] = [(&HOP, 0b1000), (&HIP, 0b10), (&TOP, 0b100), (&LONE, 0b1)];
+        let calls: [(&'static TypeNode, u128); 4] = [(&HOP, 0b1000), (&HIP, 0b10), (&TOP, 0b1000), (&LONE, 0b1)];
         let looped = |name: &str| {
             let held = NODES.iter().find(|held| held.0 == name).expect("a fixture node");
             naive(held, u128::MAX >> (128 - held.2.len())).contains(&name)
@@ -739,9 +766,7 @@ mod correct {
                 for keep in (0..=set).filter(|keep| keep & !set == 0) {
                     let marked: Vec<usize> = (0..node.2.len()).filter(|var| keep >> var & 1 == 1).collect();
                     let order = marked.iter().all(|&var| (0..var).all(|at| set >> at & 1 == 0 || keep >> at & 1 == 1));
-                    let heads = marked.iter().flat_map(|&var| {
-                        (var..node.2.len()).take_while(move |&at| at == var || errs >> at & 1 == 1)
-                    }).all(|at| {
+                    let heads = widen(node, keep).into_iter().all(|at| {
                         let (rule, calls) = (&node.2[at], leading(&node.2[at]));
                         let group = calls.first().map_or(0, |call| group(typenode(call.0), call.1));
                         rule.2 && calls.first().is_some_and(|call| typenode(call.0).0 == node.0)

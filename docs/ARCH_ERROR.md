@@ -15,7 +15,9 @@ def choice(A, input, pos):
         return {recover: true, ok: false}
 ```
 
-- `A.variants`: the `#[parse]` variants; `var.errors`: the `#[error]` variants declared right after `var`, up to the next `#[parse]`.
+- `A.variants`: the `#[parse]` variants; `var.errors`: the `#[error]` variants declared right after `var`, up to the
+  next `#[parse]`. Split into pieces ([ELABORATE](./ARCH_ELABORATE.md)), they stand after `var`'s last piece, and a
+  failure in any piece of `var` tries them.
 - A variant returns `recover` when an element after a `%` fails, or when a nested call returns `recover`, before or
   after `%`. A `%` inside `( … )` covers only the items after it inside those brackets, and `recover` passes on
   through `?`, `*`, `+`, `&` and `!`.
