@@ -315,7 +315,7 @@ impl<'a> Matcher<'a> {
         if live == 0 {
             return Failable::Mismatch;
         }
-        if const { !<Ty as MatchGroup<0>>::TYPEANALYSIS.loops } && self.stk.top().is_some() {
+        if const { !<Ty as MatchGroup<SET>>::LEFTREC } && self.stk.top().is_some() {
             return self.flat::<Ty, SET>(live, (pos, mark, start));
         }
         let root = self.stk.top().is_none();
@@ -461,16 +461,24 @@ impl<'a> Matcher<'a> {
         Failable::Success
     }
 
-    /// `choose` for `Ty` with no marked variant, at variants `live`, from `back`'s position, message count and
-    /// checkpoint, with no stack entry, as none would be found or reach; `org` holds its start. The
-    /// top's `varcnt` takes its cost, a stored call's but 1. Panics if the stack is empty.
-    /// Caller obligation: `choose` calls it only below an entry.
+    /// `choose` for `Ty@SET` that cannot left-recurse (`MatchGroup::LEFTREC`), at variants `live`, from `back`'s
+    /// place, message count and checkpoint: reads a running seed as `CallStack::seek` says, else runs with no stack
+    /// entry; `org` holds its start. The top's `varcnt` takes its cost, a stored call's but 1. Panics if the stack is
+    /// empty.
     /// SADDLER: SHAME(TALLFUNC)
     fn flat<Ty: MatchType, const SET: u128>(&mut self, live: u128, back: (usize, usize, Checkpoint)) -> Failable {
         let (typ, set) = const { (<Ty as MatchGroup<0>>::TYPEANALYSIS.ident, <Ty as MatchGroup<SET>>::GROUP) };
         let (pos, mark, start) = back;
         let since = self.stk.top().expect("peggen: `flat` with no entry to count on").5;
         self.stk.count(1);
+        match self.stk.seek::<Ty>(set, pos) {
+            Err(()) => return Failable::Mismatch,
+            Ok(Some(end)) => {
+                self.pos = end;
+                return Failable::Success;
+            }
+            Ok(None) => {}
+        }
         let mut free = None;
         let mut loose = |this: &Self| *free.get_or_insert_with(|| {
             THRESHOLD != usize::MAX && !this.stk.above::<Ty>(set, pos)

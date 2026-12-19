@@ -30,7 +30,8 @@ def choose(A, input, pos):
 A call stops after its first round if no `trypush` in that round found its entry (its `hitcnt` in
 [STK](./ARCH_STACK.md) is 0): a second round would reach the same first match, no longer than the seed.
 
-A call whose group has no marked variant runs one round and takes no seed: no `trypush` can find its entry.
+A call whose group has no marked variant runs one round and takes no seed: no `trypush` can find its entry. Below a
+running call it makes no entry at all, and only `seek`s a running seed of its type at its start ([STK](./ARCH_STACK.md)).
 
 A variant that cannot reach `A` at `pos` gives the same result in every round of one `choose(A, input, pos)`:
 it never reads `A`'s seed, and other running calls keep their seeds until `choose` returns.

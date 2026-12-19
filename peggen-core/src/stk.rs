@@ -4,14 +4,14 @@ use crate::{MatchGroup, MatchType};
 use crate::rpn::Checkpoint;
 use alloc::vec::Vec;
 
-/// **Frame** one entry of `CallStack`: what `trypush` made it with, its seed, what `trypush`es found, its cost.
+/// **Frame** one entry of `CallStack`: what `trypush` made it with, its seed, what `seek`s found, its cost.
 /// * `typ`, `set`, `pos` its non-terminal, group and start.
 /// * `var` its seed's variant; none before the first `seed`.
 /// * `end`, `err`, `rpn` its seed's end, message count and checkpoint; before the first `seed`, those it was made with.
-/// * `hit` how many `trypush`es found it.
+/// * `hit` how many `seek`s, alone or in `trypush`, found it.
 /// * `cnt` its `varcnt`: what `count` and `pop` added.
 /// * `rec` the start of the latest entry, it or below, whose type has a marked variant; `usize::MAX` if none. Only
-///   such entries are found by `trypush` or count for `reach`, so neither looks at a start other than `rec`.
+///   such entries are found by `seek` or count for `reach`, so neither looks at a start other than `rec`.
 #[derive(Clone, Copy)]
 struct Frame {
     typ: TIx,
@@ -34,10 +34,8 @@ pub(crate) struct CallStack {
 }
 
 impl CallStack {
-    /// With `E` the latest entry of `Ty` at `pos`: `E.end` if `E`'s variant is in `set` (the caller reads `E`'s seed
-    /// in place); `Err(())` if `set = E.set`; else pushes an entry and returns `Ok(None)`. Requires `set ⊆ E.set`,
-    /// which `choose` meets by `analyzemonotone` at compile time; `E` needs a marked variant. Panics if `pos` is
-    /// before the top's start.
+    /// `seek`, then on `Ok(None)` pushes an entry of `Ty` in group `set` at `pos`, with message count `err` and
+    /// checkpoint `rpn`. Panics if `pos` is before the top's start.
     #[inline]
     pub(crate) fn trypush<Ty: MatchType>(&mut self, set: u128, pos: usize, err: usize, rpn: Checkpoint)
         -> Result<Option<usize>, ()> {
@@ -46,21 +44,33 @@ impl CallStack {
         };
         let (base, near) = self.run.last().map_or((0, usize::MAX), |top| (top.pos, top.rec));
         assert!(pos >= base, "peggen: `CallStack::trypush` got a start before the top's");
-        let look = loops && near == pos;
-        let mut here = self.run.iter_mut().rev().take_while(|frame| look && frame.pos == pos);
-        let found = here.find(|frame| frame.typ == typ);
-        if let Some(entry) = found {
-            entry.hit += 1;
-            if entry.var.is_some_and(|var| set & var.bit() != 0) {
-                return Ok(Some(entry.end));
-            }
-            if set == entry.set {
-                return Err(());
-            }
+        let found = self.seek::<Ty>(set, pos);
+        if found == Ok(None) {
+            let rec = if loops { pos } else { near };
+            self.run.push(Frame { typ, set, pos, var: None, end: pos, err, rpn, hit: 0, cnt: 0, rec });
         }
-        let rec = if loops { pos } else { near };
-        self.run.push(Frame { typ, set, pos, var: None, end: pos, err, rpn, hit: 0, cnt: 0, rec });
-        Ok(None)
+        found
+    }
+
+    /// With `E` the latest entry of `Ty` at `pos`, found only if `Ty` has a marked variant: counts one find of `E`;
+    /// `Ok(Some(E.end))` if `E`'s variant is in `set` (the caller reads `E`'s seed in place); `Err(())` if
+    /// `set = E.set`; else, or with no `E`, `Ok(None)`. Requires `set ⊆ E.set`, which `choose` meets by
+    /// `analyzemonotone` at compile time.
+    #[inline]
+    pub(crate) fn seek<Ty: MatchType>(&mut self, set: u128, pos: usize) -> Result<Option<usize>, ()> {
+        let (typ, loops) = const {
+            (<Ty as MatchGroup<0>>::TYPEANALYSIS.ident, <Ty as MatchGroup<0>>::TYPEANALYSIS.loops)
+        };
+        let look = loops && self.run.last().is_some_and(|top| top.rec == pos);
+        let mut here = self.run.iter_mut().rev().take_while(|frame| look && frame.pos == pos);
+        let Some(entry) = here.find(|frame| frame.typ == typ) else {
+            return Ok(None);
+        };
+        entry.hit += 1;
+        if entry.var.is_some_and(|var| set & var.bit() != 0) {
+            return Ok(Some(entry.end));
+        }
+        if set == entry.set { Err(()) } else { Ok(None) }
     }
 
     /// Removes the top, adds `1` if `memo`, else its `varcnt`, to the new top's; returns its `(end, err, rpn)`.
@@ -156,9 +166,10 @@ mod correct {
     /// One entry of the naive model: type, group, start, seed variant, end, messages, checkpoint, making, varcnt.
     type Naive = (usize, u128, usize, Option<u16>, usize, usize, usize, usize, usize);
 
-    /// Fuzzes `trypush`, `seed`, `count`, `pop`, `top` and `reach` over the fixture's 3 types, groups inside the
-    /// latest entry's of their type at their start, and few starts; after each operation, the results equal a naive
-    /// rebuild, `reach` the fixture's naive closure.
+    /// Fuzzes `trypush`, `seek`, `seed`, `count`, `pop`, `top` and `reach` over the fixture's 3 types, groups inside
+    /// the latest entry's of their type at their start, and few starts; after each operation, the results equal a
+    /// naive rebuild, `reach` the fixture's naive closure.
+    /// SADDLER: SHAME(TALLFUNC)
     #[test]
     fn stream() {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
@@ -189,8 +200,9 @@ mod correct {
             for _ in 0..roll(40) {
                 clock += 1;
                 let base = model.last().map_or(0, |top| top.2);
-                match roll(6) {
-                    0 | 1 => {
+                let op = roll(6);
+                match op {
+                    0 | 1 | 5 => {
                         let (typ, pos) = (roll(3), base + roll(3) / 2);
                         let (mut set, err, rpn) = (1 + roll((1 << sizes[typ]) - 1) as u128, roll(9), roll(64));
                         let shown = |entry: &Naive| marks[entry.0] && entry.0 == typ && entry.2 == pos;
@@ -209,15 +221,18 @@ mod correct {
                             }
                             _ => Ok(None),
                         };
-                        if want == Ok(None) {
+                        if want == Ok(None) && op != 5 {
                             model.push((typ, set, pos, None, pos, err, rpn, clock, 0));
                         }
-                        let got = match typ {
-                            0 => stack.trypush::<Hop>(set, pos, err, ckpts[rpn]),
-                            1 => stack.trypush::<Hip>(set, pos, err, ckpts[rpn]),
+                        let got = match (typ, op) {
+                            (0, 5) => stack.seek::<Hop>(set, pos),
+                            (1, 5) => stack.seek::<Hip>(set, pos),
+                            (_, 5) => stack.seek::<Top>(set, pos),
+                            (0, _) => stack.trypush::<Hop>(set, pos, err, ckpts[rpn]),
+                            (1, _) => stack.trypush::<Hip>(set, pos, err, ckpts[rpn]),
                             _ => stack.trypush::<Top>(set, pos, err, ckpts[rpn]),
                         };
-                        assert!(got == want, "trypush");
+                        assert!(got == want, "trypush or seek");
                     }
                     2 if !model.is_empty() => {
                         let top = model.len() - 1;
