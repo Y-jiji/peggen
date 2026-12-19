@@ -26,7 +26,7 @@ pub(crate) enum Tag<'a> {
 pub struct VIx(u16);
 
 impl VIx {
-    /// Its place in `Match::VNAME`, which generated `variant` dispatches on.
+    /// Its place among its type's variants, the `VIX` of its `MatchVariant`, which generated `variant` dispatches on.
     #[inline]
     pub const fn get(self) -> u16 {
         self.0
@@ -64,7 +64,7 @@ pub struct TIx(u64);
 
 impl TIx {
     /// The type named `title`: FNV-1a over the bytes of `title`.
-    pub(crate) const fn of(title: &str) -> TIx {
+    pub const fn of(title: &str) -> TIx {
         const PRIME: u64 = 0x0000_0100_0000_01B3;
         let mut hash: u64 = 0xCBF2_9CE4_8422_2325;
         let bytes = title.as_bytes();

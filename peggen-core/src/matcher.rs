@@ -1,9 +1,8 @@
 use crate::ix::{ErrorKind, ErrorMsg, Failable, Tag, VIx};
 use crate::memo::Memo;
-use crate::analysis::{analyzedirect, analyzelower, analyzemonotone};
 use crate::rpn::{Checkpoint, RPNList};
 use crate::stk::CallStack;
-use crate::{Assembler, Match, Regex};
+use crate::{Assembler, MatchGroup, MatchType, Regex};
 use alloc::vec::Vec;
 
 /// A call is stored only if running it again would cost more than this, in terminals, repetitions and calls.
@@ -280,6 +279,20 @@ impl<'a> Matcher<'a> {
         (Failable::Success, count)
     }
 
+    /// Matches `item`, then rolls it back unless it returned `Failure`, which passes on: `Success` if it matched and
+    /// `want`, or missed and not `want`, else `Mismatch`. Eats nothing and pushes nothing.
+    pub fn look(&mut self, item: impl FnOnce(&mut Self) -> Failable, want: bool) -> Failable {
+        self.stk.count(1);
+        let (pos, err, start) = self.snapshot();
+        let found = match item(self) {
+            Failable::Success => true,
+            Failable::Mismatch => false,
+            Failable::Failure => return Failable::Failure,
+        };
+        self.rollback(pos, err, start);
+        if found == want { Failable::Success } else { Failable::Mismatch }
+    }
+
     /// Pushes `Many(count)`: a leading `?`, `*` or `+`'s count, at its unit's end.
     pub fn many(&mut self, count: usize) {
         self.rpn.push(Tag::Many(count), &mut self.ckp);
@@ -288,36 +301,21 @@ impl<'a> Matcher<'a> {
     /// Calls `Ty`'s variants in `SET` (`0`: the `#[parse]` ones), as docs/ARCH.md's chapters say: `Mismatch` at a
     /// byte outside their FIRST set; else a running seed read in place, a memo hit, or growth rounds (`round`) over
     /// the variants whose FIRST set holds the byte. Unrecovered `Failure` escalates. Fails to compile unless
-    /// `analyzemonotone` holds, as `trypush` requires.
+    /// `MatchGroup::GROUP` does, as `trypush` requires.
     /// SADDLER: SHAME(TALLFUNC)
-    pub fn choose<Ty: Match, const SET: u128>(&mut self) -> Failable {
+    pub fn choose<Ty: MatchType, const SET: u128>(&mut self) -> Failable {
         let (typ, set, keep, line) = const {
-            let set = if SET == 0 { Ty::PARSE } else { SET };
-            let keep = Ty::MARKS & set;
-            let shrinks = analyzemonotone(Ty::NODE.get(), set);
-            assert!(shrinks, "peggen: a call reaches its own type with a group not inside its own before eating input");
-            (Ty::TIX, set, keep, analyzedirect(Ty::NODE.get(), set, keep))
+            let (set, keep) = (<Ty as MatchGroup<SET>>::GROUP, <Ty as MatchGroup<SET>>::GROWTH.keep);
+            (<Ty as MatchGroup<0>>::TYPEANALYSIS.ident, set, keep, <Ty as MatchGroup<SET>>::GROWTH.line)
         };
-        let lower = const {
-            let set = if SET == 0 { Ty::PARSE } else { SET };
-            let lower = analyzelower(Ty::NODE.get(), set, Ty::MARKS);
-            let (mut outer, mut common, mut var) = (0u128, u128::MAX, 0);
-            while var < 128 {
-                if lower >> var & 1 == 1 {
-                    outer |= if Ty::HEADS[var] >> var & 1 == 0 { 1 << var } else { 0 };
-                    common &= Ty::HEADS[var];
-                }
-                var += 1;
-            }
-            (lower, outer, common)
-        };
+        let lower = const { <Ty as MatchGroup<SET>>::GROWTH.skip };
         let (pos, mark, start) = self.snapshot();
-        let first: &[u128; 256] = const { &Ty::FIRST };
+        let first: &[u128; 256] = const { &{ <Ty as MatchGroup<0>>::TYPEANALYSIS.first } };
         let live = self.inp.as_bytes().get(pos).map_or(set, |&byte| first[usize::from(byte)] & set);
         if live == 0 {
             return Failable::Mismatch;
         }
-        if const { Ty::MARKS == 0 } && self.stk.top().is_some() {
+        if const { !<Ty as MatchGroup<0>>::TYPEANALYSIS.loops } && self.stk.top().is_some() {
             return self.flat::<Ty, SET>(live, (pos, mark, start));
         }
         let root = self.stk.top().is_none();
@@ -440,11 +438,8 @@ impl<'a> Matcher<'a> {
     /// Replays a stored growth tail of `Ty` in group `SET`: seeds `Ty` at `start` with the seed `var` ending at
     /// `end`, then runs `size` rounds of its marked variants. Panics if a round does not grow, or the stack is not
     /// empty. Caller obligation: `Matcher::end` calls it through a `Grow` tag, with a fresh list.
-    fn grow<Ty: Match, const SET: u128>(&mut self, start: usize, var: VIx, end: usize, size: usize) -> Failable {
-        let (set, keep) = const {
-            let set = if SET == 0 { Ty::PARSE } else { SET };
-            (set, Ty::MARKS & set)
-        };
+    fn grow<Ty: MatchType, const SET: u128>(&mut self, start: usize, var: VIx, end: usize, size: usize) -> Failable {
+        let (set, keep) = const { (<Ty as MatchGroup<SET>>::GROUP, <Ty as MatchGroup<SET>>::GROWTH.keep) };
         assert!(self.stk.top().is_none(), "peggen: a stored growth replays only with no running call");
         let (mark, at) = (self.err.len(), self.ckp);
         assert!(self.stk.trypush::<Ty>(set, start, mark, at) == Ok(None), "peggen: a stored growth found its call");
@@ -471,8 +466,8 @@ impl<'a> Matcher<'a> {
     /// top's `varcnt` takes its cost, a stored call's but 1. Panics if the stack is empty.
     /// Caller obligation: `choose` calls it only below an entry.
     /// SADDLER: SHAME(TALLFUNC)
-    fn flat<Ty: Match, const SET: u128>(&mut self, live: u128, back: (usize, usize, Checkpoint)) -> Failable {
-        let (typ, set) = const { (Ty::TIX, if SET == 0 { Ty::PARSE } else { SET }) };
+    fn flat<Ty: MatchType, const SET: u128>(&mut self, live: u128, back: (usize, usize, Checkpoint)) -> Failable {
+        let (typ, set) = const { (<Ty as MatchGroup<0>>::TYPEANALYSIS.ident, <Ty as MatchGroup<SET>>::GROUP) };
         let (pos, mark, start) = back;
         let since = self.stk.top().expect("peggen: `flat` with no entry to count on").5;
         self.stk.count(1);
@@ -491,7 +486,8 @@ impl<'a> Matcher<'a> {
                 return out;
             }
         }
-        let (mut rest, mut out, outer, errs) = (live, Failable::Mismatch, self.org, const { Ty::ERROR != 0 });
+        let errs = const { <Ty as MatchGroup<0>>::TYPEANALYSIS.error != 0 };
+        let (mut rest, mut out, outer) = (live, Failable::Mismatch, self.org);
         if errs {
             self.org = pos;
         }
@@ -509,7 +505,8 @@ impl<'a> Matcher<'a> {
                     break;
                 }
                 Failable::Failure => {
-                    let (fail, kept, fixes) = (self.pos, self.err.split_off(mark), vix.after(Ty::ERROR));
+                    let fixes = vix.after(const { <Ty as MatchGroup<0>>::TYPEANALYSIS.error });
+                    let (fail, kept) = (self.pos, self.err.split_off(mark));
                     let mut fixes = (0..fixes.count_ones()).scan(fixes, |left, _| {
                         let fix = VIx::low(*left);
                         *left &= !fix.bit();
@@ -548,11 +545,13 @@ impl<'a> Matcher<'a> {
     /// step; skips those that missed before (outside `keep`), in `reuse[0]`, stops at those that matched, in
     /// `reuse[1]`, and skips `skip`'s lower ones not reading `seed` and those whose rest cannot follow it; `Doubt`
     /// if a skipped one may match.
-    fn round<Ty: Match>(
+    fn round<Ty: MatchType>(
         &mut self, set: u128, keep: u128, reuse: &mut [u128; 2], skip: (u128, u128, u128), seed: Option<VIx>,
     ) -> Round {
         let (pos, end, err, at, _, _) = self.stk.top().expect("peggen: `round` without a running call");
-        let (heads, reads): (&[u128; 128], &[u128; 128]) = const { (&Ty::HEADS, &Ty::READS) };
+        let (heads, reads): (&[u128; 128], &[u128; 128]) = const {
+            (&{ <Ty as MatchGroup<0>>::TYPEANALYSIS.heads }, &{ <Ty as MatchGroup<0>>::TYPEANALYSIS.reads })
+        };
         let (lower, outer, common) = skip;
         let reach = seed.map_or(0, |seed| reads[seed.get() as usize]);
         let skipped = set & lower & !reach;
@@ -561,7 +560,8 @@ impl<'a> Matcher<'a> {
         }
         let mut rest = set & !reuse[0] & !skipped;
         if rest & reach != 0 {
-            let kept = rest & (self.follow::<Ty>(end, if Ty::TRIMTAIL { Ty::SPACE } else { None }) | !reach);
+            let tail = if let Some((rx, _, true)) = Ty::SPACETRIM { Some(rx) } else { None };
+            let kept = rest & (self.follow::<Ty>(end, tail) | !reach);
             if kept != rest {
                 self.stk.poke();
             }
@@ -579,7 +579,7 @@ impl<'a> Matcher<'a> {
                 Failable::Success => Some(vix),
                 Failable::Mismatch => None,
                 Failable::Failure => {
-                    let fixes = vix.after(Ty::ERROR);
+                    let fixes = vix.after(const { <Ty as MatchGroup<0>>::TYPEANALYSIS.error });
                     let mut fixes = (0..fixes.count_ones()).scan(fixes, |rest, _| {
                         let fix = VIx::low(*rest);
                         *rest &= !fix.bit();
@@ -633,7 +633,7 @@ impl<'a> Matcher<'a> {
 
     /// Runs each variant of `set` in order on the top's seed, its tags in front of the current match's, and whether
     /// each mismatched; then puts the match back as it was.
-    fn probe<Ty: Match>(&mut self, set: u128) -> bool {
+    fn probe<Ty: MatchType>(&mut self, set: u128) -> bool {
         let (pos, _, err, at, _, _) = self.stk.top().expect("peggen: `probe` without a running call");
         let (end, ckp, kept) = (self.pos, self.ckp, self.err.split_off(err));
         let front = self.rpn.ckpt(at);
@@ -656,10 +656,11 @@ impl<'a> Matcher<'a> {
         (self.pos, self.err.len(), self.ckp)
     }
 
-    /// Whether the skip of `Ty`'s `SPACE` that a call of `Ty` makes before itself under `TRIMHEAD` eats nothing at
-    /// `pos`, so a first item calling `Ty` there runs at `pos` and reads the seed of `Ty`'s running call there.
-    fn settled<Ty: Match>(&mut self, pos: usize) -> bool {
-        let (true, Some(rx)) = (Ty::TRIMHEAD, Ty::SPACE) else {
+    /// Whether the skip of `Ty`'s `space` regex that a call of `Ty` makes before itself under `SPACETRIM` eats
+    /// nothing at `pos`, so a first item calling `Ty` there runs at `pos` and reads the seed of `Ty`'s running call
+    /// there.
+    fn settled<Ty: MatchType>(&mut self, pos: usize) -> bool {
+        let Some((rx, true, _)) = Ty::SPACETRIM else {
             return true;
         };
         let back = self.pos;
@@ -670,18 +671,20 @@ impl<'a> Matcher<'a> {
         calm
     }
 
-    /// The variants of `Ty` whose items after a first call may start after that call ends at `end` (`Match::AFTER`):
-    /// at the place past the call's trailing trim `tail` and, outside `Match::GLUED`, one more skip of `Ty`'s
-    /// `SPACE`. Every variant at the end of the input.
-    fn follow<Ty: Match>(&mut self, end: usize, tail: Option<&Regex>) -> u128 {
-        let (after, glued): (&[u128; 256], u128) = const { (&Ty::AFTER, Ty::GLUED) };
+    /// The variants of `Ty` whose items after a first call may start after that call ends at `end`
+    /// (`TypeAnalysis::after`): at the place past the call's trailing trim `tail` and, outside
+    /// `TypeAnalysis::glued`, one more skip of `Ty`'s `space` regex. Every variant at the end of the input.
+    fn follow<Ty: MatchType>(&mut self, end: usize, tail: Option<&Regex>) -> u128 {
+        let (after, glued): (&[u128; 256], u128) = const {
+            (&{ <Ty as MatchGroup<0>>::TYPEANALYSIS.after }, <Ty as MatchGroup<0>>::TYPEANALYSIS.glued)
+        };
         let back = self.pos;
         self.pos = end;
         if let Some(rx) = tail {
             self.skip(rx);
         }
         let near = self.pos;
-        if let Some(rx) = Ty::SPACE {
+        if let Some((rx, _, _)) = Ty::SPACETRIM {
             self.skip(rx);
         }
         let far = self.pos;
@@ -694,7 +697,7 @@ impl<'a> Matcher<'a> {
     /// Whether the top's call, of `Ty` in group `set`, may use or fill the memo (`free` in docs/ARCH_MEMO.md): the
     /// memo is on, the call has a caller (not `root`), and no entry below it at its start is a type it reaches. The
     /// entries below do not change while it runs, so `known` keeps the answer.
-    fn free<Ty: Match>(&self, root: bool, set: u128, known: &mut Option<bool>) -> bool {
+    fn free<Ty: MatchType>(&self, root: bool, set: u128, known: &mut Option<bool>) -> bool {
         *known.get_or_insert_with(|| THRESHOLD != usize::MAX && !root && !self.stk.reach::<Ty>(set))
     }
 

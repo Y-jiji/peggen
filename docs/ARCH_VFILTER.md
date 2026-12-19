@@ -31,7 +31,8 @@ When the running seed's variant is outside `h`, that call starts its own growth 
 groups only shrink, that growth rebuilds the running call's seeds that lie in `h`, so the variant gives what it gave,
 or would give, on the last such seed.
 
-- Round 1 skips every lower variant; a seeded round skips those that do not read the seed (`HEADS`, `READS`).
+- Round 1 skips every lower variant; a seeded round skips those that do not read the seed (`TypeAnalysis::heads`,
+  `TypeAnalysis::reads`).
 - A probe runs the skipped variants whose result no earlier round showed; each must return `Mismatch`.
 - The call restarts without skips (`Doubt`) if a probe matches, a round fails, a match does not grow, or a seeded
   round matches a lower variant outside its own head group.

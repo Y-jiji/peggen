@@ -8,7 +8,7 @@ We implement parsing in two stages:
 
 `Matcher` tracks the current progress of match stage. 
 It implements the semantics of the **operators** a **variant** can use. 
-Each variant is a sequence of combinations of terminal / repetition / choice / commit. 
+Each variant is a sequence of combinations of terminal / repetition / predicate / choice / commit. 
 
 Matcher contains private fields: 
 - `inp`: input str
@@ -28,7 +28,9 @@ Matcher `m` public methods (for **operators**):
 - **Repetition** `REP SEP "+"` -> `m.repeat(min, max, |m| m.regex(SEP), |m| { TRANSLATE(REP) }, layout)?` /
   Option `(REP)?` -> `m.maybe(|m| { TRANSLATE(REP) }, lead)?`; a leading one's count -> `m.many(count)` at its unit's end
 - **Choice** `Type@{V1, V2}` -> `m.choose::<Type, V1 | V2>()?`
-- **Commit** `BEFORE "%" AFTER` -> `TRANSLATE(BEFORE)`, then `TRANSLATE(AFTER)` with `Mismatch` as `Failure`
+- **Predicate** `(REP)&` / `(REP)!` -> `m.look(|m| { TRANSLATE(REP) }, true / false)?`
+- **Commit** `BEFORE "%" AFTER` -> `TRANSLATE(BEFORE)`, then `TRANSLATE(AFTER)` with `Mismatch` as `Failure`; a `%`
+  inside `( … )` splits only the items inside those brackets
 
 Matcher `m` private methods:
 - **Snapshot** `m.snapshot()` (get `(pos, err, rpn)` checkpoints) 
@@ -61,3 +63,4 @@ Matcher `m` private methods:
 - **Repetition** `REP := "(" PAT ";" INIT ";" FOLD ")"` call `INIT` and then `FOLD` assembled `PAT` repeatedly. 
 - **Choice** Assemble `Type` using its sequence recursively. 
 - **Commit** This is a no-op in assemble stage. It only provides a sense of "what is an error".
+- **Predicate** A no-op in assemble stage: it leaves no tag.

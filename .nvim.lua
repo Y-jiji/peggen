@@ -9,7 +9,7 @@ lsp("rust_analyzer", {
     root_markers = { "Cargo.lock", ".git" },
     settings = {
         ["rust-analyzer"] = {
-            -- expand #[peggen] so the generated Match / Choice / Build impls resolve
+            -- expand #[peggen] so the generated MatchType / MatchVariant / Assemble impls resolve
             procMacro = { enable = true },
         },
     },

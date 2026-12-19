@@ -247,6 +247,32 @@ pub enum Tail {
     One,
 }
 
+/// Predicates: `Gt` grows `Peek` by `>` where `>>` is not ahead; `Eq`'s `&` calls `Peek` at its own start, reading
+/// the seed in a round; `Bare` takes `a` where no `Hop` matches, and a `Hop` failing past `%` escalates through `!`
+/// to `Odd`.
+#[peggen]
+pub enum Peek {
+    #[parse(_0 = (Peek ; Box::new) (">" ">")! ">")]
+    Gt(Box<Peek>),
+    #[parse((Peek "=")& _0 = (Peek ; Box::new) "=")]
+    Eq(Box<Peek>),
+    #[parse((Hop)! "a")]
+    Bare,
+    #[error("odd" : ("a" "b")& "a" "b")]
+    Odd,
+    #[parse(_0 = (Hop))]
+    Jump(Hop),
+}
+
+/// `a`, `b`, `%`, `c`; or `b` and any `x`s: a `Hop` inside `(…)!` pushes tags that are rolled back.
+#[peggen]
+pub enum Hop {
+    #[parse("a" "b" % "c")]
+    Abc,
+    #[parse("b" _0 = (r"x" ; 0 ; |count: &mut usize, _: &str| *count += 1) *)]
+    Bx(usize),
+}
+
 #[cfg(test)]
 mod correct {
     use super::*;
@@ -652,6 +678,50 @@ mod correct {
         sweep::<Tail>(&tails(), 0, "n+.!?", 7, 3000, 0x5EED_0014);
     }
 
+    impl Tree for Peek {
+        fn tree(&self) -> Node {
+            match self {
+                Peek::Gt(inner) => Var(0, 0, vec![inner.tree()]),
+                Peek::Eq(inner) => Var(0, 1, vec![inner.tree()]),
+                Peek::Bare => Var(0, 2, vec![]),
+                Peek::Odd => Var(0, 3, vec![]),
+                Peek::Jump(hop) => Var(0, 4, vec![hop.tree()]),
+            }
+        }
+    }
+
+    impl Tree for Hop {
+        fn tree(&self) -> Node {
+            match self {
+                Hop::Abc => Var(1, 0, vec![]),
+                Hop::Bx(count) => Var(1, 1, vec![Many(vec![vec![Text("x".into())]; *count])]),
+            }
+        }
+    }
+
+    /// `Peek`, `Hop`.
+    fn peeks() -> Vec<Vec<Rule>> {
+        vec![
+            vec![
+                Rule::parse(vec![Call(0, 0), Look(vec![Lit(">"), Lit(">")], false), Lit(">")], None),
+                Rule::parse(vec![Look(vec![Call(0, 0), Lit("=")], true), Call(0, 0), Lit("=")], None),
+                Rule::parse(vec![Look(vec![Call(1, 0)], false), Lit("a")], None),
+                Rule::error("odd", vec![Look(vec![Lit("a"), Lit("b")], true), Lit("a"), Lit("b")]),
+                Rule::parse(vec![Call(1, 0)], None),
+            ],
+            vec![
+                Rule::parse(vec![Lit("a"), Lit("b")], Some(vec![Lit("c")])),
+                Rule::parse(vec![Lit("b"), Rep(vec![Word("x")], None, 0)], None),
+            ],
+        ]
+    }
+
+    /// `Peek` against the reference on every word over `abcx>=` up to 6 letters and 3000 derived words.
+    #[test]
+    fn peek() {
+        sweep::<Peek>(&peeks(), 0, "abcx>=", 6, 3000, 0x5EED_0015);
+    }
+
     /// `Gate`.
     fn gates() -> Vec<Vec<Rule>> {
         vec![vec![
@@ -760,7 +830,7 @@ mod correct {
 
 #[cfg(test)]
 mod fixture {
-    use peggen::{Assemble, ErrorKind, Match};
+    use peggen::{Assemble, ErrorKind, MatchType};
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
 
@@ -771,6 +841,7 @@ mod fixture {
     /// * `Call` a call of rule set `.0` with group `.1`; `0` for its every `#[parse]` variant.
     /// * `Opt` `(…)?`.
     /// * `Rep` `(…) sep *` or `+`: items, separator, least count.
+    /// * `Look` `(…)&` if `.1`, else `(…)!`: eats nothing; no node.
     pub enum Ex {
         Lit(&'static str),
         Word(&'static str),
@@ -778,6 +849,7 @@ mod fixture {
         Call(usize, u128),
         Opt(Vec<Ex>),
         Rep(Vec<Ex>, Option<&'static str>, usize),
+        Look(Vec<Ex>, bool),
     }
 
     /// One variant: the elements before `%`, after it, and its message if `#[error]`.
@@ -810,7 +882,8 @@ mod fixture {
         Text(String),
     }
 
-    /// A peggen value read back as a `Node`.
+    /// **Tree** a peggen value read back as a `Node`.
+    /// * `tree` the value as a `Node`.
     pub trait Tree {
         fn tree(&self) -> Node;
     }
@@ -985,6 +1058,21 @@ mod fixture {
                 }
                 Ex::Opt(items) => self.repeat(items, None, 0, 1, error, kids),
                 Ex::Rep(items, sep, least) => self.repeat(items, *sep, *least, usize::MAX, error, kids),
+                Ex::Look(items, want) => {
+                    let snap = (self.pos, self.msgs.len());
+                    let mut step = Ok(());
+                    for ex in items {
+                        step = step.and_then(|_| self.elem(ex, error, &mut Vec::new()));
+                    }
+                    if error {
+                        step = step.map_err(|_| Bad::Miss);
+                    }
+                    if step == Err(Bad::Fail) {
+                        return step;
+                    }
+                    self.back(snap.0, snap.1);
+                    if step.is_ok() == *want { Ok(()) } else { Err(Bad::Miss) }
+                }
             }
         }
 
@@ -1046,7 +1134,7 @@ mod fixture {
     /// `peggen::parse::<Ty>` of `inp`, read back as an `Outcome`.
     fn ours<Ty>(inp: &str) -> Outcome
     where
-        Ty: Match + for<'a> Assemble<'a, ()> + Tree,
+        Ty: MatchType + for<'a> Assemble<'a, ()> + Tree,
     {
         let keep = |list: Vec<peggen::ErrorMsg<'_>>| -> Vec<Msg> {
             list.iter().map(|msg| {
@@ -1097,6 +1185,7 @@ mod fixture {
                 }
             }
             Ex::Call(nt, group) => derive(rules, *nt, *group, depth, letters, rng, out),
+            Ex::Look(..) => {}
             Ex::Opt(items) | Ex::Rep(items, ..) => {
                 let (least, most) = match ex {
                     Ex::Rep(_, _, least) => (*least, *least + if depth == 0 { 0 } else { 3 }),
@@ -1118,7 +1207,7 @@ mod fixture {
     /// then on `count` words derived from `start`, at most `2 * upto + 4` letters, and edited at random 0 to 2 times.
     pub fn sweep<Ty>(rules: &[Vec<Rule>], start: usize, letters: &str, upto: usize, count: usize, seed: u64)
     where
-        Ty: Match + for<'a> Assemble<'a, ()> + Tree,
+        Ty: MatchType + for<'a> Assemble<'a, ()> + Tree,
     {
         let letters: Vec<char> = letters.chars().collect();
         let mut word: Vec<usize> = Vec::new();

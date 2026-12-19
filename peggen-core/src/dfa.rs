@@ -37,6 +37,18 @@ impl Regex {
         Regex { class, table, width, start, mark }
     }
 
+    /// The bytes a match can start with, bit `b % 64` of word `b / 64` for byte `b`: those on which `start` moves to a
+    /// row other than the dead row 0.
+    pub(crate) const fn first(&self) -> [u64; 4] {
+        let (mut out, mut byte) = ([0u64; 4], 0);
+        while byte < 256 {
+            let row = self.table[self.start as usize + self.class[byte] as usize];
+            out[byte / 64] |= if row != 0 { 1 << (byte % 64) } else { 0 };
+            byte += 1;
+        }
+        out
+    }
+
     /// `find`, never inlined: for `Matcher::skip`, which many places inline.
     #[inline(never)]
     pub(crate) fn seek(&self, text: &[u8]) -> Option<usize> {

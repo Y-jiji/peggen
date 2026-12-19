@@ -2,13 +2,13 @@ use crate::ix::{Tag, VIx};
 use crate::rpn::RPNReader;
 use alloc::vec::Vec;
 
-/// Phase 2 of a peggen type.
-/// With `extra = T`, `#[peggen]` implements `Assemble<'a, T>`; without it, `Assemble<'a, Ex>` for every `Ex`.
+/// **Assemble** phase 2 of a peggen type. With `extra = T`, `#[peggen]` implements `Assemble<'a, T>`; without it,
+/// `Assemble<'a, Ex>` for every `Ex`.
+/// * `assemble` takes the next `Case` tag, then reads the variant's tags from its last: its leading `Many` tags,
+///   then its items last to first, so closures run in reverse input order, except that a repetition folds its items
+///   first to last; returns the variant. With `extra` declared, every closure gets `&mut *extra` as its last
+///   argument. Caller obligation: the next tag was pushed for one of this type's variants.
 pub trait Assemble<'a, Ex>: Sized {
-    /// Takes the next `Case` tag, then reads the variant's tags from its last: its leading `Many` tags, then its
-    /// items last to first, so closures run in reverse input order, except that a repetition folds its items first
-    /// to last; returns the variant. With `extra` declared, every closure gets `&mut *extra` as its last argument.
-    /// Caller obligation: the next tag was pushed for one of this type's variants.
     fn assemble(assembler: &mut Assembler<'a>, extra: &mut Ex) -> Self;
 }
 

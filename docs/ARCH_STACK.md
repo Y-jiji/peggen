@@ -6,7 +6,7 @@ Performance requirements:
   that of the latest entry whose type has a marked variant
 
 Functionality: enter and leave
-`CallStack::trypush::<Type: Match>(&mut self, mask: u128, pos: usize, err: usize, rpn: Checkpoint)`
+`CallStack::trypush::<Type: MatchType>(&mut self, mask: u128, pos: usize, err: usize, rpn: Checkpoint)`
 `    -> Result<Option<usize>, ()>`
 `CallStack::pop(&mut self, memo: bool) -> (usize, usize, Checkpoint)`
 
@@ -16,8 +16,8 @@ Functionality: seed, count and read
 `CallStack::uncount(&mut self, varcnt: usize)`
 `CallStack::poke(&mut self)`
 `CallStack::top(&self) -> Option<(usize, usize, usize, Checkpoint, usize, usize)>`
-`CallStack::reach::<Type: Match>(&self, mask: u128) -> bool`
-`CallStack::above::<Type: Match>(&self, mask: u128, pos: usize) -> bool`
+`CallStack::reach::<Type: MatchType>(&self, mask: u128) -> bool`
+`CallStack::above::<Type: MatchType>(&self, mask: u128, pos: usize) -> bool`
 
 Semantics (over the operation stream):
 - An entry made by `trypush::<nont>(mask, pos, err, rpn)` keeps its `nont`, `mask` and `pos`. Its

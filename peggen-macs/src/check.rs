@@ -7,7 +7,7 @@ use syn::Ident;
 /// `#[parse]` rule, or not a `#[parse]` or `#[error]` variant in an `#[error]` rule; a field bound twice or never;
 /// `var =` next to an end-of-rule closure; `_` at a rule's start or end, where `trim` decides; an empty literal; a
 /// regex that can match the empty string; a rule that can match the empty string, unless `nullable`; more than 128
-/// variants. Then numbers each case's leading groups through `lead::order`.
+/// variants. Then numbers each case's leading groups through `lead::order`, and its calls through `lead::calls`.
 pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.type_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen enum takes lifetime parameters only"));
@@ -33,6 +33,7 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
         let mut next = 0;
         crate::lead::order(&mut body.items, true, &mut next);
         body.leads = next;
+        crate::lead::calls(&body.items);
         let entry = &grammar.cases[case];
         let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs;
         let mut elems = body.items.front.iter().chain(body.items.after.iter().flatten());
@@ -85,7 +86,7 @@ fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut
             return Err(syn::Error::new(name.span(), "`var = (…)` belongs at the top of a rule, not inside a group"));
         }
         let field = match &*elem {
-            Elem::Typed(path, names) => path.get_ident().and_then(|name| {
+            Elem::Typed(path, names, _) => path.get_ident().and_then(|name| {
                 grammar.cases[case].shape.iter().enumerate()
                     .find(|(place, field)| field.ident.as_ref().map_or(*name == format!("_{place}"), |id| id == name))
                     .map(|(_, field)| (name.clone(), field.ty.clone(), names.is_empty()))
@@ -112,7 +113,7 @@ fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut
                 *number = *count;
                 *count += 1;
             }
-            Elem::Typed(path, names) if path.is_ident(&grammar.title) => {
+            Elem::Typed(path, names, _) if path.is_ident(&grammar.title) => {
                 let error = matches!(grammar.cases[case].attrs, Attr::Error(..));
                 for name in names.iter() {
                     let known = grammar.cases.iter().any(|entry| {
@@ -144,14 +145,15 @@ fn resolve(grammar: &Grammar, case: usize, seq: &mut Seq, top: bool, count: &mut
     }
     Ok(())
 }
-/// Whether `seq` can match the empty string: `_`, `?` and `*` can; a literal, a regex, a call and `+` cannot.
+/// Whether `seq` can match the empty string: `_`, `?`, `*`, `&` and `!` can; a literal, a regex, a call and `+`
+/// cannot.
 pub(crate) fn empty(seq: &Seq) -> bool {
     seq.front.iter().chain(seq.after.iter().flatten()).all(|elem| match elem {
         Elem::Glued => true,
         Elem::Plain(_) | Elem::Regex(..) | Elem::Typed(..) | Elem::Field(..) => false,
         Elem::Bound(_, group) | Elem::Group(group) => match &group.apply {
             Apply::Plain | Apply::Close(_) => empty(&group.inner),
-            Apply::Maybe(_) => true,
+            Apply::Maybe(_) | Apply::Ahead | Apply::Avoid => true,
             Apply::Folds(fold) => fold.least == 0,
         },
     })

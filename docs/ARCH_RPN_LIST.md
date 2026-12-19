@@ -41,6 +41,7 @@ Tags:
   ([MEMO](./ARCH_MEMO.md)), which `Matcher::end` replaces by their replay with `splice`. `Tail` and `Grow` hold only
   their place in `Matcher::rpl`, so a tag takes 24 bytes.
 - `?`: its item, then `Many(n)`. `*`, `+`: `Open`, the items, each in front of the one before, then `Many(n)`.
+- `&`, `!`: nothing; `look` undoes their item's tags.
 - Nothing is pushed before a seed read ([LEFTREC](./ARCH_LEFTREC.md)): a leading ([STATIC](./ARCH_STATIC_ANALYSIS.md))
   `?`, `*` or `+` pushes nothing if it matches nothing, its `Many(n)` goes to its unit's end in item order, and its
   `Open` goes after its first item if that item can read a seed.

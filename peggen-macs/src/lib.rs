@@ -11,7 +11,8 @@ use proc_macro::TokenStream;
 /// `nullable` lets its rules match nothing and keeps every peggen type from calling it; on an
 /// enum whose variants carry `#[parse(…)]` or `#[error("…" : …)]`,
 /// or on a struct that carries one `#[parse(…)]` after `#[peggen]`.
-/// Emits the item without those attributes, then `Match` and `Assemble`, inside one `const _: () = { … };` block.
+/// Emits the item without those attributes, then `MatchType`, each `MatchVariant` and `Assemble`, inside one
+/// `const _: () = { … };` block.
 #[proc_macro_attribute]
 pub fn peggen(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut item = syn::parse_macro_input!(item as syn::Item);

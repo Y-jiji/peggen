@@ -1,6 +1,6 @@
-use crate::Match;
 use crate::ix::{TIx, VIx};
-use crate::analysis::Reach;
+use crate::grammar::TypeReach;
+use crate::{MatchGroup, MatchType};
 use crate::rpn::Checkpoint;
 use alloc::vec::Vec;
 
@@ -39,12 +39,14 @@ impl CallStack {
     /// which `choose` meets by `analyzemonotone` at compile time; `E` needs a marked variant. Panics if `pos` is
     /// before the top's start.
     #[inline]
-    pub(crate) fn trypush<Ty: Match>(&mut self, set: u128, pos: usize, err: usize, rpn: Checkpoint)
+    pub(crate) fn trypush<Ty: MatchType>(&mut self, set: u128, pos: usize, err: usize, rpn: Checkpoint)
         -> Result<Option<usize>, ()> {
-        let (typ, look) = const { (Ty::TIX, Ty::MARKS != 0) };
+        let (typ, loops) = const {
+            (<Ty as MatchGroup<0>>::TYPEANALYSIS.ident, <Ty as MatchGroup<0>>::TYPEANALYSIS.loops)
+        };
         let (base, near) = self.run.last().map_or((0, usize::MAX), |top| (top.pos, top.rec));
         assert!(pos >= base, "peggen: `CallStack::trypush` got a start before the top's");
-        let look = look && near == pos;
+        let look = loops && near == pos;
         let mut here = self.run.iter_mut().rev().take_while(|frame| look && frame.pos == pos);
         let found = here.find(|frame| frame.typ == typ);
         if let Some(entry) = found {
@@ -56,7 +58,7 @@ impl CallStack {
                 return Err(());
             }
         }
-        let rec = if const { Ty::MARKS != 0 } { pos } else { near };
+        let rec = if loops { pos } else { near };
         self.run.push(Frame { typ, set, pos, var: None, end: pos, err, rpn, hit: 0, cnt: 0, rec });
         Ok(None)
     }
@@ -115,8 +117,8 @@ impl CallStack {
     }
 
     /// Whether an entry below the top, at the top's start, is a type that `Type`'s variants in `mask` reach
-    /// (`Match::TABLE`), not counting entries of `Type`; false if empty.
-    pub(crate) fn reach<Type: Match>(&self, mask: u128) -> bool {
+    /// (`TypeAnalysis::reach`), not counting entries of `Type`; false if empty.
+    pub(crate) fn reach<Type: MatchType>(&self, mask: u128) -> bool {
         let Some((top, below)) = self.run.split_last() else {
             return false;
         };
@@ -124,13 +126,15 @@ impl CallStack {
     }
 
     /// `reach` for a call of `Type` in group `mask` at `pos` that has no entry, so every entry is below it.
-    pub(crate) fn above<Type: Match>(&self, mask: u128, pos: usize) -> bool {
+    pub(crate) fn above<Type: MatchType>(&self, mask: u128, pos: usize) -> bool {
         Self::scan::<Type>(&self.run, mask, pos)
     }
 
     /// Whether an entry of `below` at `pos` is a type other than `Type` that `Type` reaches in group `mask`.
-    fn scan<Type: Match>(below: &[Frame], mask: u128, pos: usize) -> bool {
-        let (table, own): (&Reach, TIx) = const { (&Type::TABLE, Type::TIX) };
+    fn scan<Type: MatchType>(below: &[Frame], mask: u128, pos: usize) -> bool {
+        let (table, own): (&TypeReach, TIx) = const {
+            (&{ <Type as MatchGroup<0>>::TYPEANALYSIS.reach }, <Type as MatchGroup<0>>::TYPEANALYSIS.ident)
+        };
         if below.last().is_none_or(|next| next.rec != pos) {
             return false;
         }
@@ -142,10 +146,10 @@ impl CallStack {
 #[cfg(test)]
 mod correct {
     use super::CallStack;
-    use crate::Match;
     use crate::ix::VIx;
-    use crate::analysis::fixture::{HIP, HOP, Hip, Hop, TOP, Top, naive};
-    use crate::analysis::Node;
+    use crate::grammar::TypeNode;
+    use crate::grammar::fixture::{HIP, HOP, Hip, Hop, TOP, Top, naive};
+    use crate::{MatchGroup, MatchType};
     use crate::rpn::{Checkpoint, RPNList};
     use alloc::vec::Vec;
 
@@ -170,10 +174,13 @@ mod correct {
             list.push(at, &mut ckpt);
             ckpt
         }).collect();
-        let nodes: [&'static Node; 3] = [&HOP, &HIP, &TOP];
-        let marks = [Hop::MARKS, Hip::MARKS, Top::MARKS];
-        let sizes = [Hop::VNAME.len(), Hip::VNAME.len(), Top::VNAME.len()];
-        let names = [Hop::TITLE, Hip::TITLE, Top::TITLE];
+        let nodes: [&'static TypeNode; 3] = [&HOP, &HIP, &TOP];
+        let marks = [
+            <Hop as MatchGroup<0>>::TYPEANALYSIS.loops, <Hip as MatchGroup<0>>::TYPEANALYSIS.loops,
+            <Top as MatchGroup<0>>::TYPEANALYSIS.loops,
+        ];
+        let sizes = [HOP.2.len(), HIP.2.len(), TOP.2.len()];
+        let names = [Hop::TYPEPATH, Hip::TYPEPATH, Top::TYPEPATH];
         for _ in 0..3000 {
             let mut stack = CallStack::default();
             let mut model: Vec<Naive> = Vec::new();
@@ -186,7 +193,7 @@ mod correct {
                     0 | 1 => {
                         let (typ, pos) = (roll(3), base + roll(3) / 2);
                         let (mut set, err, rpn) = (1 + roll((1 << sizes[typ]) - 1) as u128, roll(9), roll(64));
-                        let shown = |entry: &Naive| marks[entry.0] != 0 && entry.0 == typ && entry.2 == pos;
+                        let shown = |entry: &Naive| marks[entry.0] && entry.0 == typ && entry.2 == pos;
                         let want = match model.iter().rposition(shown) {
                             Some(at) if model[at..].iter().all(|entry| entry.2 == pos) => {
                                 let entry = model[at];
@@ -247,7 +254,7 @@ mod correct {
                 let reached = naive(nodes[typ], mask);
                 let want = model.split_last().is_some_and(|(top, below)| {
                     let mut here = below.iter().rev().take_while(|entry| entry.2 == top.2);
-                    here.any(|entry| entry.0 != typ && marks[entry.0] != 0 && reached.contains(&names[entry.0]))
+                    here.any(|entry| entry.0 != typ && marks[entry.0] && reached.contains(&names[entry.0]))
                 });
                 let got = match typ {
                     0 => stack.reach::<Hop>(mask),

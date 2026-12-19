@@ -53,9 +53,12 @@ fn header(grammar: &Grammar) -> (TokenStream, TokenStream, Lifetime, TokenStream
     (quote!(#ig), quote!(#tg #wc), input, extra)
 }
 
-/// One case's arm of `assemble`: reads its unit `backward`, then builds the variant, or the struct when `alone`, from
-/// bindings or the closure.
+/// One case's arm of `assemble`: `PEGGEN_CALLS`, its `MatchVariant::CALLGROUPS`, which fulfills `lead::late`'s
+/// obligation; reads its unit `backward`, then builds the variant, or the struct when `alone`, from bindings or the
+/// closure.
 fn arm(grammar: &Grammar, case: usize) -> TokenStream {
+    let (own, (_, tg, _)) = (&grammar.title, grammar.param.split_for_impl());
+    let (fixed, place) = (crate::lead::statical(quote!(#own #tg)), Literal::u16_unsuffixed(case as u16));
     let entry = &grammar.cases[case];
     let (Attr::Parse(body) | Attr::Error(_, body)) = &entry.attrs;
     let mut names = Vec::new();
@@ -79,6 +82,8 @@ fn arm(grammar: &Grammar, case: usize) -> TokenStream {
         Fields::Unit => quote!(#path),
     };
     quote!({
+        #[allow(dead_code)]
+        const PEGGEN_CALLS: [u128; 128] = <#fixed as ::peggen::MatchVariant<#place>>::CALLGROUPS;
         #reads
         #values
         #build
@@ -101,7 +106,8 @@ fn backward(grammar: &Grammar, seq: &Seq, leads: usize, group: bool, names: &mut
 
 /// Statements that read one element's tags; pushes the names of the values it passes onto `names`. A type is read
 /// through `Assemble::assemble`; a `?`, `*` or `+` takes its count from `leadN` if leading, else from its `Many` tag;
-/// a repetition reads each item before its separator, then `Open`, or, if `lead::late` holds, uses `behind`.
+/// a repetition reads each item before its separator, then `Open`, or, if `lead::late` holds, uses `behind`; `&` and
+/// `!` read nothing.
 /// SADDLER: SHAME(TALLFUNC)
 fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) -> TokenStream {
     let (_, _, input, extra) = header(grammar);
@@ -111,7 +117,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
         Elem::Plain(_) if group => return TokenStream::new(),
         Elem::Plain(text) => quote!(#text),
         Elem::Regex(..) => quote!(assembler.text()),
-        Elem::Typed(path, _) => {
+        Elem::Typed(path, ..) => {
             let ty = if path.is_ident(&grammar.title) { quote!(Self) } else { quote!(#path) };
             quote!(<#ty as ::peggen::Assemble<#input, #extra>>::assemble(assembler, &mut *extra))
         }
@@ -126,7 +132,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
             let mut local = Vec::new();
             let leads = match &inner.apply {
                 Apply::Folds(fold) => fold.leads,
-                Apply::Plain | Apply::Close(_) | Apply::Maybe(_) => 0,
+                Apply::Plain | Apply::Close(_) | Apply::Maybe(_) | Apply::Ahead | Apply::Avoid => 0,
             };
             let reads = backward(grammar, &inner.inner, leads, true, &mut local);
             let count = match inner.order {
@@ -142,6 +148,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
                 many => quote!((#(#many),*)),
             };
             let value = match &inner.apply {
+                Apply::Ahead | Apply::Avoid => return TokenStream::new(),
                 Apply::Plain => quote!({ #reads #tuple }),
                 Apply::Close(close) => {
                     let call = apply(grammar, close, &values);
@@ -181,7 +188,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, names: &mut Vec<Ident>) 
                     let read = match inner.order {
                         None => quote! { #within assembler.open(); },
                         Some(_) => {
-                            let late = crate::lead::late(grammar, inner);
+                            let late = crate::lead::late(inner);
                             quote! {
                                 if #late {
                                     let held = assembler.behind(#count, |assembler, sep| {

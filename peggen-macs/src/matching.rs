@@ -15,8 +15,8 @@ enum Mode {
     Error,
 }
 
-/// Phase 1: the space regex static from `automaton::compile`, `impl Match`, and one `impl MatchVariant` per variant
-/// from `single`.
+/// Phase 1: the space regex static from `automaton::compile`, `impl MatchType`, and one `impl MatchVariant` per
+/// variant from `single`.
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let space = grammar.setup.space.as_ref().map(|space| {
         let regex = automaton::compile(space).unwrap_or_else(syn::Error::into_compile_error);
@@ -98,7 +98,7 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
                 let name = lead(n);
                 quote!(#name = count;)
             })),
-            Apply::Plain | Apply::Close(_) => None,
+            Apply::Plain | Apply::Close(_) | Apply::Ahead | Apply::Avoid => None,
         },
         _ => None,
     };
@@ -128,12 +128,10 @@ fn element(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     }
 }
 
-/// One element's expression: `literal`; `regex` over its static from `automaton::compile`; `calling` with set `0`
-/// for a bare type, or with `{ mask::<Type>(…) }` spanned at the path for a listed one, so a wrong or unordered name
-/// fails to compile there; a closure call for plain groups; `m.maybe` for `?`, its item a closure that may set the
-/// unit's `leadN`; `m.repeat` for `*` and `+`, its item a `fn` whose body is a `unit`, with `Layout::Within`, or for
-/// a leading one `Layout::Behind` if `lead::late` holds, else `Layout::Before`. Groups' inner sequences keep `mode`
-/// only if `Mode::Error`.
+/// One element's expression: `literal`; `regex` over its static; `calling` with set `0` for a bare type, else
+/// `{ PEGGEN_CALLS[n] }`, `n` from `lead::calls`; a closure call for plain groups; `m.maybe` for `?`; `m.look` for
+/// `&` and `!`; `m.repeat` for `*` and `+`, with `Layout::Within`, or if leading `Behind` when `lead::late` holds,
+/// else `Before`. Inner sequences keep `mode` only if `Mode::Error`.
 fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     let out = quote!(::peggen::Failable);
     let error = matches!(mode, Mode::Error);
@@ -149,14 +147,15 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
             })
         }
         Elem::Field(_, ty) => calling(&quote!(#ty), quote!(0)),
-        Elem::Typed(path, names) => {
+        Elem::Typed(path, names, slot) => {
             let own = path.is_ident(&grammar.title);
             let ty = if own { quote!(Self) } else { quote!(#path) };
             if names.is_empty() {
                 return calling(&ty, quote!(0));
             }
-            let names = names.iter().map(|name| name.to_string());
-            let set = quote_spanned!(path.span()=> { ::peggen::mask::<#path>(&[#(#names),*]) });
+            assert!(slot.get() != usize::MAX, "peggen: `lead::calls` numbers a call before `express` reads it");
+            let slot = Literal::usize_unsuffixed(slot.get());
+            let set = quote_spanned!(path.span()=> { PEGGEN_CALLS[#slot] });
             calling(&ty, set)
         }
         Elem::Bound(_, group) | Elem::Group(group) => {
@@ -168,6 +167,8 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
                     let leading = group.order.is_some();
                     quote!(m.maybe(#item, #leading))
                 }
+                Apply::Ahead => quote!(m.look(#item, true)),
+                Apply::Avoid => quote!(m.look(#item, false)),
                 Apply::Folds(fold) => {
                     let skip = grammar.setup.space.as_ref().map(|_| quote!(m.skip(&PEGGEN_SPACE);));
                     let inner = if error { Mode::Error } else { Mode::Front };
@@ -181,7 +182,7 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
                     let layout = match group.order {
                         None => quote!(::peggen::Layout::Within),
                         Some(_) => {
-                            let late = crate::lead::late(grammar, group);
+                            let late = crate::lead::late(group);
                             quote!(if #late { ::peggen::Layout::Behind } else { ::peggen::Layout::Before })
                         }
                     };
@@ -192,93 +193,55 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     }
 }
 
-/// A call of `ty`'s variants `set`: compiles only if `<ty as Match>::NESTED`, asserted in const evaluation; skips
-/// `ty`'s `SPACE` before under its `TRIMHEAD`, runs `m.choose::<ty, set>()`, and after `Success` skips it under its
-/// `TRIMTAIL`.
+/// A call of `ty`'s variants `set`: compiles only unless `<ty as MatchType>::NULLABLE`, asserted in const
+/// evaluation; skips `ty`'s `space` regex before if its `SPACETRIM` says so, runs `m.choose::<ty, set>()`, and after
+/// `Success` skips it if its `SPACETRIM` says so.
 fn calling(ty: &TokenStream, set: TokenStream) -> TokenStream {
-    let here = quote!(<#ty as ::peggen::Match>);
+    let here = quote!(<#ty as ::peggen::MatchType>);
     let some = quote!(::core::option::Option::Some);
     quote!({
-        const { ::core::assert!(#here::NESTED, "peggen: a `nullable` type is called by another peggen type") };
-        if let (true, #some(rx)) = (#here::TRIMHEAD, #here::SPACE) {
+        const { ::core::assert!(!#here::NULLABLE, "peggen: a `nullable` type is called by another peggen type") };
+        if let #some((rx, true, _)) = #here::SPACETRIM {
             m.skip(rx);
         }
         let done = m.choose::<#ty, #set>();
-        if let (::peggen::Failable::Success, true, #some(rx)) = (done, #here::TRIMTAIL, #here::SPACE) {
+        if let (::peggen::Failable::Success, #some((rx, _, true))) = (done, #here::SPACETRIM) {
             m.skip(rx);
         }
         done
     })
 }
 
-/// `impl Match`: `TITLE`, `VNAME`, `ERROR` (a `u128` literal), `SPACE`, `TRIMHEAD`, `TRIMTAIL`, `NESTED` (not
-/// `nullable`), `NODE` over a `static` `Node::new` of `TITLE`, `ERROR`, the bytes a trim skips
-/// (`automaton::first`) and each case's `lead::calls`, `lead::first` and `lead::rest` as a `Rule::new`, and
-/// `variant`: a `match` over `vix.get()` calling `MatchVariant<N>::variant`, panicking past the last.
-/// SADDLER: SHAME(TALLFUNC)
+/// `impl MatchType`: `TYPEPATH`, `SPACETRIM` and `NULLABLE` from the setup; `TYPENODE` at the `()` ending the
+/// `static` `PEGGEN_NODE` of `TYPEPATH`, `SPACETRIM` and each case's `RULE`, which fulfills `TYPENODE`'s obligation;
+/// and `variant`, a `match` over `vix.get()` calling `MatchVariant<N>::variant`, panicking past the last.
 fn implement(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let name = title.to_string();
     let (ig, tg, wc) = grammar.param.split_for_impl();
-    let number = |case: usize| Literal::u16_unsuffixed(case as u16);
-    let names = grammar.cases.iter().map(|case| case.title.to_string());
-    let error = (0..grammar.cases.len())
-        .filter(|&case| matches!(grammar.cases[case].attrs, Attr::Error(..)))
-        .fold(0u128, |set, case| set | 1u128 << case);
-    let error = Literal::u128_unsuffixed(error);
+    let fixed = crate::lead::statical(quote!(#title #tg));
+    let cases: Vec<_> = (0..grammar.cases.len()).map(|case| Literal::u16_unsuffixed(case as u16)).collect();
+    let (start, trail, nullable) = (grammar.setup.start, grammar.setup.trail, grammar.setup.empty);
     let space = match &grammar.setup.space {
-        Some(_) => quote!(::core::option::Option::Some(&PEGGEN_SPACE)),
+        Some(_) => quote!(::core::option::Option::Some((&PEGGEN_SPACE, #start, #trail))),
         None => quote!(::core::option::Option::None),
     };
-    let (start, trail) = (grammar.setup.start, grammar.setup.trail);
-    let nested = !grammar.setup.empty;
-    let words = |bits: [u64; 4]| {
-        let bits = bits.map(Literal::u64_unsuffixed);
-        quote!([#(#bits),*])
-    };
-    let trim = match (&grammar.setup.space, start) {
-        (Some(space), true) => words(automaton::first(space)),
-        _ => words([0; 4]),
-    };
-    let rules = grammar.cases.iter().map(|case| {
-        let (fails, body) = match &case.attrs {
-            Attr::Parse(body) => (true, body),
-            Attr::Error(_, body) => (false, body),
-        };
-        let (calls, head) = crate::lead::calls(grammar, &body.items);
-        let lead = words(crate::lead::first(grammar, &body.items, fails));
-        let rest = match crate::lead::rest(grammar, &body.items, fails) {
-            Some((bytes, glue)) => {
-                let bytes = words(bytes);
-                quote!(::core::option::Option::Some((#bytes, #glue)))
-            }
-            None => quote!(::core::option::Option::None),
-        };
-        quote!(::peggen::Rule::new(#head, #lead, &[#(#calls),*], #rest))
-    });
-    let calls = (0..grammar.cases.len()).map(|case| {
-        let case = number(case);
-        quote!(#case => <Self as ::peggen::MatchVariant<#case>>::variant(m),)
-    });
+    let (trim, rule) = (quote!(::core::option::Option<(&'static ::peggen::Regex, bool, bool)>), ruletype());
     quote! {
-        static PEGGEN_NODE: ::peggen::Node = ::peggen::Node::new(
-            ::core::concat!(::core::module_path!(), "::", #name),
-            #error,
-            #trim,
-            &[#(#rules),*],
+        static PEGGEN_NODE: (&'static str, #trim, &'static [#rule], ()) = (
+            <#fixed as ::peggen::MatchType>::TYPEPATH,
+            <#fixed as ::peggen::MatchType>::SPACETRIM,
+            &[#(<#fixed as ::peggen::MatchVariant<#cases>>::RULE),*],
+            (),
         );
-        impl #ig ::peggen::Match for #title #tg #wc {
-            const TITLE: &'static str = ::core::concat!(::core::module_path!(), "::", #name);
-            const VNAME: &'static [&'static str] = &[#(#names),*];
-            const ERROR: u128 = #error;
-            const SPACE: ::core::option::Option<&'static ::peggen::Regex> = #space;
-            const TRIMHEAD: bool = #start;
-            const TRIMTAIL: bool = #trail;
-            const NODE: ::peggen::NodeRef = ::peggen::NodeRef::new(&PEGGEN_NODE);
-            const NESTED: bool = #nested;
+        impl #ig ::peggen::MatchType for #title #tg #wc {
+            const TYPEPATH: &'static str = ::core::concat!(::core::module_path!(), "::", #name);
+            const SPACETRIM: #trim = #space;
+            const NULLABLE: bool = #nullable;
+            const TYPENODE: &'static () = &PEGGEN_NODE.3;
             fn variant(m: &mut ::peggen::Matcher<'_>, vix: ::peggen::VIx) -> ::peggen::Failable {
                 match vix.get() {
-                    #(#calls)*
+                    #(#cases => <Self as ::peggen::MatchVariant<#cases>>::variant(m),)*
                     _ => ::core::panic!("peggen: {:?} is past the last variant of {}", vix, #name),
                 }
             }
@@ -286,16 +249,51 @@ fn implement(grammar: &Grammar) -> TokenStream {
     }
 }
 
-/// `impl MatchVariant<N>` for case `case`, whose `variant` runs the case's `arm`.
+/// `impl MatchVariant<N>` for case `case`: `RULE`, the case's name, whether it is `#[error]`, `lead::first`,
+/// `lead::calls` and `lead::rest`; and `variant`, which runs the case's `arm` after `PEGGEN_CALLS`, its `CALLGROUPS`,
+/// which fulfills `lead::late`'s obligation.
 fn single(grammar: &Grammar, case: usize) -> TokenStream {
     let title = &grammar.title;
     let (ig, tg, wc) = grammar.param.split_for_impl();
-    let body = arm(grammar, case);
+    let fixed = crate::lead::statical(quote!(#title #tg));
     let place = Literal::u16_unsuffixed(case as u16);
+    let name = grammar.cases[case].title.to_string();
+    let (fails, items) = match &grammar.cases[case].attrs {
+        Attr::Parse(body) => (true, &body.items),
+        Attr::Error(_, body) => (false, &body.items),
+    };
+    let (calls, ahead, head) = crate::lead::calls(items);
+    let body = arm(grammar, case);
+    let lead = words(crate::lead::first(grammar, items, fails));
+    let rest = match crate::lead::rest(grammar, items, fails) {
+        Some((bytes, glue)) => {
+            let bytes = words(bytes);
+            quote!(::core::option::Option::Some((#bytes, #glue)))
+        }
+        None => quote!(::core::option::Option::None),
+    };
+    let (error, ahead, rule) = (!fails, Literal::usize_unsuffixed(ahead), ruletype());
     quote! {
         impl #ig ::peggen::MatchVariant<#place> for #title #tg #wc {
+            const RULE: #rule = (#name, #error, #head, #lead, &[#(#calls),*], #ahead, #rest);
             #[allow(unused_variables, unused_mut, unused_assignments)]
-            fn variant<'peggen>(m: &mut ::peggen::Matcher<'peggen>) -> ::peggen::Failable #body
+            fn variant<'peggen>(m: &mut ::peggen::Matcher<'peggen>) -> ::peggen::Failable {
+                #[allow(dead_code)]
+                const PEGGEN_CALLS: [u128; 128] = <#fixed as ::peggen::MatchVariant<#place>>::CALLGROUPS;
+                #body
+            }
         }
     }
+}
+
+/// The type of `MatchVariant::RULE` in `core` and `std` types, as `peggen` exports none of its own for it.
+fn ruletype() -> TokenStream {
+    let calls = quote!(&'static [(&'static (), &'static [&'static str])]);
+    quote!((&'static str, bool, bool, [u64; 4], #calls, usize, ::core::option::Option<([u64; 4], bool)>))
+}
+
+/// `[a, b, c, d]`: the four words of a byte set, bit `b % 64` of word `b / 64` for byte `b`, as `u64` literals.
+fn words(bits: [u64; 4]) -> TokenStream {
+    let bits = bits.map(Literal::u64_unsuffixed);
+    quote!([#(#bits),*])
 }

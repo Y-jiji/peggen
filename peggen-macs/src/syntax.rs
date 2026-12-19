@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitBool, LitStr, Path, Token, Type};
 
@@ -6,8 +7,8 @@ use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitBool, 
 /// * `extra` `extra = T`: closures get `&mut T` as their last argument.
 /// * `start` whether a call skips `space` before its match: `trim = true` or `trim = start`.
 /// * `trail` whether a call skips `space` after its match: `trim = true` or `trim = end`.
-/// * `empty` `nullable`: its rules may match the empty input; `Match::NESTED` is false, so no peggen type may call
-///   it.
+/// * `empty` `nullable`: its rules may match the empty input; `MatchType::NULLABLE` is true, so no peggen type may
+///   call it.
 pub struct Setup {
     pub space: Option<LitStr>,
     pub extra: Option<Type>,
@@ -60,16 +61,17 @@ pub struct Seq {
 /// * `Plain` `"abc"`: plain text.
 /// * `Regex` `r"abc"`: a regex and the index of its static.
 /// * `Glued` `_`: no space here, between two elements.
-/// * `Typed` `Type` or `Type@{V1, V2}`; an empty list means every `#[parse]` variant.
+/// * `Typed` `Type` or `Type@{V1, V2}`; an empty list means every `#[parse]` variant. With its place among its
+///   variant's `MatchVariant::RULE` calls, which `lead::calls` sets.
 /// * `Field` `var`, parsed as its field's type; stored in `var` at a rule's top, passed on inside a group.
-/// * `Bound` `var = (…)`: the group's value, stored in `var`.
+/// * `Bound` `var = (…)`: the group's value, stored in `var`; never `(…)!` or `(…)&`, which have none.
 /// * `Group` `(…)` without `var =`: its value goes to the enclosing closure.
 #[derive(Clone)]
 pub enum Elem {
     Plain(LitStr),
     Regex(LitStr, usize),
     Glued,
-    Typed(Path, Vec<Ident>),
+    Typed(Path, Vec<Ident>, Cell<usize>),
     Field(Ident, Type),
     Bound(Ident, Group),
     Group(Group),
@@ -89,12 +91,16 @@ pub struct Group {
 /// * `Close` `(exp ; closure)`: calls `closure` on them.
 /// * `Maybe` `(exp ; closure)?`: calls `closure` on `Some(values)` or `None`.
 /// * `Folds` `(exp ; init ; fold) sep *` or `+`.
+/// * `Ahead` `(exp)&`: eats nothing, where `exp` matches; drops them.
+/// * `Avoid` `(exp)!`: eats nothing, where `exp` does not match; drops them.
 #[derive(Clone)]
 pub enum Apply {
     Plain,
     Close(Expr),
     Maybe(Expr),
     Folds(Fold),
+    Ahead,
+    Avoid,
 }
 
 /// `(exp ; init ; fold) sep *` or `+`.
@@ -258,7 +264,11 @@ impl Parse for Elem {
             if !input.peek(syn::token::Paren) {
                 return Err(input.error("expected `(` after `var =`"));
             }
-            return Ok(Elem::Bound(name, group(input)?));
+            let bound = group(input)?;
+            if matches!(bound.apply, Apply::Ahead | Apply::Avoid) {
+                return Err(syn::Error::new(name.span(), "a predicate has no value to bind"));
+            }
+            return Ok(Elem::Bound(name, bound));
         }
         if !input.peek(Ident) && !input.peek(Token![::]) {
             return Err(input.error("expected an element: \"…\", r\"…\", `_`, a type, a field, or `(…)`"));
@@ -271,11 +281,11 @@ impl Parse for Elem {
             syn::braced!(content in input);
             names = content.parse_terminated(Ident::parse, Token![,])?.into_iter().collect();
         }
-        Ok(Elem::Typed(path, names))
+        Ok(Elem::Typed(path, names, Cell::new(usize::MAX)))
     }
 }
 
-/// `(…)` and its suffix: `?`, `sep *`, `sep +`, or nothing.
+/// `(…)` and its suffix: `?`, `sep *`, `sep +`, `&`, `!`, or nothing; `&` and `!` only after a group with no `;`.
 fn group(input: ParseStream) -> syn::Result<Group> {
     let content;
     syn::parenthesized!(content in input);
@@ -288,8 +298,19 @@ fn group(input: ParseStream) -> syn::Result<Group> {
     if !content.is_empty() {
         return Err(content.error("expected `;` or `)`"));
     }
+    if !exprs.is_empty() && (input.peek(Token![&]) || input.peek(Token![!])) {
+        return Err(input.error("a predicate takes no `;`"));
+    }
     let mut exprs = exprs.into_iter();
     let apply = match (exprs.next(), exprs.next(), exprs.next()) {
+        (None, _, _) if input.peek(Token![&]) => {
+            input.parse::<Token![&]>()?;
+            Apply::Ahead
+        }
+        (None, _, _) if input.peek(Token![!]) => {
+            input.parse::<Token![!]>()?;
+            Apply::Avoid
+        }
         (None, _, _) => Apply::Plain,
         (Some(close), None, _) if input.peek(Token![?]) => {
             input.parse::<Token![?]>()?;
