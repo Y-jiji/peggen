@@ -24,7 +24,7 @@ mod correct {
     /// - `Var` `$x`, a field of a struct type
     /// - `Ref` `&$x`, a group of a struct type's variants, glued to its `&` by `_`
     /// - `Num` a number without leading zeros
-    #[peggen(space = r"[ \n]*", trim = start, trim = end)]
+    #[peggen(space = r"[ \n]*")]
     #[derive(Debug, PartialEq)]
     enum Expr<'a> {
         #[parse("(" _0 = (Expr ; Box::new) "," _1 = (Expr ; Box::new) ")")]

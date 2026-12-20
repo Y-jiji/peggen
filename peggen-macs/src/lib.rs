@@ -7,7 +7,7 @@ mod automaton;
 use proc_macro::TokenStream;
 
 /// **peggen** makes a parser of an enum or a struct from its `#[parse(…)]` rules
-/// - `attr` `space = r"…"`, `trim = start`, `trim = end`: each at most once, in any order
+/// - `attr` `space = r"…"`, and with it at most one of `trim = start`, `trim = end`; no `trim` trims both ends
 /// - `item` an enum with one `#[parse(…)]` per variant, or a struct with one `#[parse(…)]` after `#[peggen]`
 /// - `@return` the item without its rules, then `Match` and `Assemble` in one `const _` block
 #[proc_macro_attribute]

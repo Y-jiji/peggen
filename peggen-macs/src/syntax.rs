@@ -4,8 +4,8 @@ use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitStr, P
 
 /// **Setup** `#[peggen(…)]`'s arguments
 /// - `space` `space = r"…"`: the regex skipped between two elements, and around a call as `trim` says
-/// - `start` `trim = start`: a call of the type skips `space` before it
-/// - `trail` `trim = end`: a call of the type skips `space` after it matched
+/// - `start` whether a call of the type skips `space` before it: with `space`, unless `trim = end`
+/// - `trail` whether a call of the type skips `space` after it matched: with `space`, unless `trim = start`
 pub struct Setup {
     pub space: Option<LitStr>,
     pub start: bool,
@@ -115,27 +115,26 @@ pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
 }
 
 impl Parse for Setup {
-    /// **parse** reads `space = r"…"`, `trim = start` and `trim = end`, comma-separated, each at most once
+    /// **parse** reads `space = r"…"` and at most one `trim = start` or `trim = end`, comma-separated, in any order
     /// - `input` the arguments
-    /// - `@return` the setup; an unknown key or `trim` value, or one given twice, is an error
+    /// - `@return` the setup; `trim` without `space`, a key given twice, or an unknown key or value is an error
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let mut setup = Setup { space: None, start: false, trail: false };
+        let (mut space, mut trim): (Option<LitStr>, Option<(Ident, Ident)>) = (None, None);
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
             match key.to_string().as_str() {
-                "space" if setup.space.is_none() => setup.space = Some(input.parse()?),
+                "space" if space.is_none() => space = Some(input.parse()?),
                 "space" => return Err(syn::Error::new(key.span(), "`space` given twice")),
-                "trim" => {
+                "trim" if trim.is_none() => {
                     let side: Ident = input.parse()?;
-                    let flag = match side.to_string().as_str() {
-                        "start" => &mut setup.start,
-                        "end" => &mut setup.trail,
-                        _ => return Err(syn::Error::new(side.span(), "expected `start` or `end`")),
-                    };
-                    if std::mem::replace(flag, true) {
-                        return Err(syn::Error::new(side.span(), format!("`trim = {side}` given twice")));
+                    if side != "start" && side != "end" {
+                        return Err(syn::Error::new(side.span(), "expected `start` or `end`"));
                     }
+                    trim = Some((key, side));
+                }
+                "trim" => {
+                    return Err(syn::Error::new(key.span(), "`trim` given twice; without it, both ends are trimmed"));
                 }
                 _ => return Err(syn::Error::new(key.span(), "expected `space` or `trim`")),
             }
@@ -143,7 +142,13 @@ impl Parse for Setup {
                 input.parse::<Token![,]>()?;
             }
         }
-        Ok(setup)
+        let (start, trail) = match (&space, &trim) {
+            (None, Some((key, _))) => return Err(syn::Error::new(key.span(), "`trim` needs `space`")),
+            (None, None) => (false, false),
+            (Some(_), None) => (true, true),
+            (Some(_), Some((_, side))) => (side == "start", side == "end"),
+        };
+        Ok(Setup { space, start, trail })
     }
 }
 
