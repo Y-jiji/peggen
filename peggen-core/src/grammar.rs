@@ -30,6 +30,24 @@ pub struct VariantInfo {
     pub func: fn(m: &mut Matcher<'_>) -> Failable,
 }
 
+impl GroupInfo {
+    /// **each** feeds the group's variants, in declaration order, to `func` until one gives `Pass`
+    /// - `Fx` the type of `func`
+    /// - `func` takes a variant and gives how it ended
+    /// - `@return` `Pass` if a variant gave `Pass`, else `Miss`
+    pub fn each<Fx: FnMut(&'static VariantInfo) -> Failable>(&self, mut func: Fx) -> Failable {
+        let mut set = self.bits;
+        while set != 0 {
+            let place = set.trailing_zeros() as usize;
+            set &= set - 1;
+            if func(&self.vars[place]) == Failable::Pass {
+                return Failable::Pass;
+            }
+        }
+        Failable::Miss
+    }
+}
+
 impl TypeInfo {
     /// **all** the group of a bare call `Ty`, at compile time; panics unless the type has 1 to 128 variants
     /// - `@return` every variant

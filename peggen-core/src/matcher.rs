@@ -72,20 +72,17 @@ impl<'a> Matcher<'a> {
     /// **choose** matches the first variant of `group` that matches at the front, and records it
     /// - `group` the call's group
     /// - `@return` whether a variant matched; if none did, nothing it tried is kept
+    #[inline]
     pub fn choose(&mut self, group: &'static GroupInfo) -> Failable {
         let (pos, back) = (self.pos, self.rpn.ckpt());
-        let mut set = group.bits;
-        while set != 0 {
-            let place = set.trailing_zeros() as usize;
-            set &= set - 1;
-            let item = &group.vars[place];
+        group.each(|item| {
             if (item.func)(self) == Failable::Pass {
                 self.rpn.push(Tag::Case(item.numb), &mut self.rpn.ckpt());
                 return Failable::Pass;
             }
             self.rpn.undo(back);
             self.pos = pos;
-        }
-        Failable::Miss
+            Failable::Miss
+        })
     }
 }
