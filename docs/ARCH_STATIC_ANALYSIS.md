@@ -17,7 +17,7 @@ It computes:
   `#[error]` variants right after them start with a call to `Type` with group `g` or one not inside `g`
   ([MEMO](./ARCH_MEMO.md)).
 - `lateopen` (`analyzelateopen`): a leading `*` or `+` puts `Open` after its first item if that item can reach a type
-  with a marked variant ([RPN](./ARCH_RPN_LIST.md)).
+  with a marked variant ([RPN](../peggen-core/src/rpn.rs)).
 - `monotone(Type, g)` (`analyzemonotone`): every call to `Type` that the leading items of `Type`'s variants in `g`,
   and of the `#[error]` variants right after each, make, directly or through calls of other types, has a group
   inside `g`; a call `Type@g` fails to compile otherwise ([VFILTER](./ARCH_VFILTER.md)).

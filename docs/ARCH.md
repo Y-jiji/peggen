@@ -34,7 +34,7 @@ Matcher `m` private methods:
 
 ### Data Structures
 
-- **RPN List** [RPN](./ARCH_RPN_LIST.md)
+- **RPN List** [RPN](../peggen-core/src/rpn.rs)
 - **Call Stack** [STK](./ARCH_STACK.md)
 
 ### Semantics
@@ -52,7 +52,7 @@ Matcher `m` private methods:
 
 ## Assemble
 
-`Assembler` reads the RPN from its last tag ([RPN](./ARCH_RPN_LIST.md)).
+`Assembler` reads the RPN from its last tag ([RPN](../peggen-core/src/rpn.rs)).
 
 - **Terminal** `TERM := "(" REGEX / LITERAL ";" CLOSURE ")" / REGEX / LITERAL` call `CLOSURE` to process the matched string or directly take the str with input lifetime. 
 - **Repetition** `REP := "(" PAT ";" INIT ";" FOLD ")"` call `INIT` and then `FOLD` assembled `PAT` repeatedly. 

@@ -28,7 +28,7 @@ pub(crate) struct Checkpoint {
     nxt: NodeId,
 }
 
-/// **RPNList** a list that takes values at checkpoints and reads from its last value; see docs/ARCH_RPN_LIST.md
+/// **RPNList** a list that takes values at checkpoints and reads from its last value
 /// - `V` the value type
 /// - `node` every stored value, in push order
 /// - `last` the last value in the list, or none

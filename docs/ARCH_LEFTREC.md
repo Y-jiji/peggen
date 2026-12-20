@@ -22,7 +22,7 @@ def choose(A, input, pos):
 
 - `len = 0` means no seed: no called non-terminal accepts the empty string, as only `peggen::parse` takes a `nullable` one. A nested call reads the entry of its own type at `pos`, so calls of other types in between cannot hide it.
 - Each round is an ordered choice: its first match replaces the seed only if it is longer; otherwise growth ends.
-- A call reads its seed in place, as the last tags in the list ([RPN](./ARCH_RPN_LIST.md)); a kept match reads the
+- A call reads its seed in place, as the last tags in the list ([RPN](../peggen-core/src/rpn.rs)); a kept match reads the
   seed of its own growth, as one that does not is that growth's round 1 match, which is not longer.
 
 ## Optimization
