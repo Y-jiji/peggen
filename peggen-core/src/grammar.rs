@@ -9,24 +9,28 @@ pub trait Match {
 
 /// **TypeInfo** the static facts of a peggen type
 /// - `vars` its variants, in declaration order, 1 to 128
-/// - `head` the space a call of the type skips before it: its `space` under `trim = start`, else none
-/// - `tail` the space a call of the type skips after it matched: its `space` under `trim = end`, else none
+/// - `space` its space regex, if any
+/// - `trimhead` whether a call of the type skips `space` before it
+/// - `trimtail` whether a call of the type skips `space` after it matched
 pub struct TypeInfo {
     pub vars: &'static [VariantInfo],
-    pub trimhead: Option<&'static Regex>,
-    pub trimtail: Option<&'static Regex>,
+    pub space: Option<&'static Regex>,
+    pub trimhead: bool,
+    pub trimtail: bool,
 }
 
 /// **GroupInfo** the static facts of a call's group, built at compile time where the call is
 /// - `vars` the called type's variants
 /// - `bits` the variants the call tries: bit `n` for the variant at place `n`
-/// - `head` the called type's `head`
-/// - `tail` the called type's `tail`
+/// - `space` the called type's `space`
+/// - `trimhead` the called type's `trimhead`
+/// - `trimtail` the called type's `trimtail`
 pub struct GroupInfo {
     pub vars: &'static [VariantInfo],
     pub bits: u128,
-    pub trimhead: Option<&'static Regex>,
-    pub trimtail: Option<&'static Regex>,
+    pub space: Option<&'static Regex>,
+    pub trimhead: bool,
+    pub trimtail: bool,
 }
 
 /// **VariantInfo** the static facts of one variant
@@ -45,7 +49,8 @@ impl TypeInfo {
     pub const fn all(&self) -> GroupInfo {
         let count = self.vars.len();
         assert!(count >= 1 && count <= 128, "peggen: a peggen type has 1 to 128 variants");
-        GroupInfo { vars: self.vars, bits: u128::MAX >> (128 - count), trimhead: self.trimhead, trimtail: self.trimtail }
+        let bits = u128::MAX >> (128 - count);
+        GroupInfo { vars: self.vars, bits, space: self.space, trimhead: self.trimhead, trimtail: self.trimtail }
     }
 
     /// **select** the group of a call `Ty@{names}`, at compile time
@@ -64,7 +69,7 @@ impl TypeInfo {
             next = place + 1;
             item += 1;
         }
-        GroupInfo { vars: self.vars, bits, trimhead: self.trimhead, trimtail: self.trimtail }
+        GroupInfo { vars: self.vars, bits, space: self.space, trimhead: self.trimhead, trimtail: self.trimtail }
     }
 }
 

@@ -77,13 +77,13 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    /// **choose** skips `group`'s head, matches its first variant that matches and records it, then skips its tail
+    /// **choose** matches the first variant of `group` that matches and records it, skipping space as `group` says
     /// - `group` the call's group
-    /// - `@return` whether a variant matched; if none did, nothing it took is kept, the head included
+    /// - `@return` whether a variant matched; if none did, nothing it took is kept, the space before included
     #[inline]
     pub fn choose(&mut self, group: &'static GroupInfo) -> Failable {
         let start = self.pos;
-        if let Some(rx) = group.trimhead {
+        if let (true, Some(rx)) = (group.trimhead, group.space) {
             self.skip(rx);
         }
         let (pos, back) = (self.pos, self.rpn.ckpt());
@@ -96,9 +96,9 @@ impl<'a> Matcher<'a> {
             self.pos = pos;
             Failable::Miss
         });
-        match (done, group.trimtail) {
-            (Failable::Pass, Some(rx)) => self.skip(rx),
-            (Failable::Miss, _) => self.pos = start,
+        match (done, group.trimtail, group.space) {
+            (Failable::Pass, true, Some(rx)) => self.skip(rx),
+            (Failable::Miss, _, _) => self.pos = start,
             _ => {}
         }
         done

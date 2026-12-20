@@ -6,7 +6,7 @@ use syn::spanned::Spanned;
 
 /// **emit** phase 1 of the grammar
 /// - `grammar` the checked grammar
-/// - `@return` `static PEGGEN_SPACE` if `space` is set, then `impl Match`, whose `INFO` holds the trims and variants
+/// - `@return` `static PEGGEN_SPACE` if `space` is set, then `impl Match`, whose `INFO` holds the variants and space
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let (ig, tg, wc) = grammar.param.split_for_impl();
@@ -16,19 +16,24 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
         quote!(::peggen::VariantInfo { numb: #numb, name: #name, func: |m| { #steps ::peggen::Failable::Pass } })
     });
     let setup = &grammar.setup;
-    let space = setup.space.as_ref().map(|space| {
-        let regex = automaton::compile(space).unwrap_or_else(syn::Error::into_compile_error);
-        quote!(static PEGGEN_SPACE: ::peggen::Regex = #regex;)
-    });
-    let trim = |on: bool| match (on, &space) {
-        (true, Some(_)) => quote!(::core::option::Option::Some(&PEGGEN_SPACE)),
-        _ => quote!(::core::option::Option::None),
+    let (decl, space) = match &setup.space {
+        Some(text) => {
+            let regex = automaton::compile(text).unwrap_or_else(syn::Error::into_compile_error);
+            let decl = quote!(static PEGGEN_SPACE: ::peggen::Regex = #regex;);
+            (decl, quote!(::core::option::Option::Some(&PEGGEN_SPACE)))
+        }
+        None => (TokenStream::new(), quote!(::core::option::Option::None)),
     };
-    let (head, tail) = (trim(setup.start), trim(setup.trail));
+    let (trimhead, trimtail) = (setup.start, setup.trail);
     quote! {
-        #space
+        #decl
         impl #ig ::peggen::Match for #title #tg #wc {
-            const INFO: ::peggen::TypeInfo = ::peggen::TypeInfo { vars: &[#(#vars),*], head: #head, tail: #tail };
+            const INFO: ::peggen::TypeInfo = ::peggen::TypeInfo {
+                vars: &[#(#vars),*],
+                space: #space,
+                trimhead: #trimhead,
+                trimtail: #trimtail,
+            };
         }
     }
 }
