@@ -11,7 +11,7 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let arms = (0..grammar.cases.len()).map(|case| {
         let body = arm(grammar, case, &input);
-        let case = Literal::u16_unsuffixed(case as u16);
+        let case = Literal::u8_unsuffixed(case as u8);
         quote! { #case => #body, }
     });
     let name = title.to_string();
@@ -20,7 +20,7 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
             #[allow(unused_variables)]
             fn assemble(assembler: &mut ::peggen::Assembler<#input>) -> Self {
                 let variant = assembler.variant();
-                match variant.get() {
+                match variant {
                     #(#arms)*
                     _ => ::core::panic!("peggen: {:?} is not a variant of {}", variant, #name),
                 }

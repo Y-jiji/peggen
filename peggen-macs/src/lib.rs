@@ -9,7 +9,7 @@ use proc_macro::TokenStream;
 /// **peggen** makes a parser of an enum or a struct from its `#[parse(…)]` rules
 /// - `attr` the arguments, none yet
 /// - `item` an enum with one `#[parse(…)]` per variant, or a struct with one `#[parse(…)]` after `#[peggen]`
-/// - `@return` the item without its rules, then `MatchType`, `MatchVariant`s and `Assemble` in one `const _` block
+/// - `@return` the item without its rules, then `Match` and `Assemble` in one `const _` block
 #[proc_macro_attribute]
 pub fn peggen(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut item = syn::parse_macro_input!(item as syn::Item);

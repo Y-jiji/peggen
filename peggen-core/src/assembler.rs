@@ -1,4 +1,3 @@
-use crate::grammar::VIx;
 use crate::matcher::Tag;
 use crate::rpn::RPNReader;
 
@@ -29,12 +28,12 @@ impl<'a> Assembler<'a> {
     }
 
     /// **variant** takes the next match, a variant; panics if it is not one
-    /// - `@return` the variant
-    pub fn variant(&mut self) -> VIx {
+    /// - `@return` the variant's place in declaration order
+    pub fn variant(&mut self) -> u8 {
         match self.stack.next() {
-            Some(Tag::Case(vix)) => {
+            Some(Tag::Case(place)) => {
                 self.place += 1;
-                vix
+                place
             }
             other => panic!("peggen: expected a variant at {}, found {:?}", self.place, other),
         }
