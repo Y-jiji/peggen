@@ -93,7 +93,7 @@ fn backward(grammar: &Grammar, elems: &[Elem], group: bool, input: &Lifetime, na
 
 /// **element** statements that read one element's matches
 /// - `grammar` the checked grammar
-/// - `elem` the element; a literal passes its text on at a rule's top only
+/// - `elem` the element; a literal passes its text on at a rule's top only; `_` passes nothing
 /// - `group` whether it is inside a group
 /// - `input` the input lifetime
 /// - `names` gets the name of the value it passes on, if any
@@ -102,6 +102,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
     let fresh = format_ident!("peggen_v{}", names.len());
     let value = match elem {
         Elem::Plain(_) if group => return TokenStream::new(),
+        Elem::Glued => return TokenStream::new(),
         Elem::Plain(text) => quote!(#text),
         Elem::Regex(_) => quote!(assembler.text()),
         Elem::Typed(path, _) => {

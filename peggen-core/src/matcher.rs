@@ -69,13 +69,25 @@ impl<'a> Matcher<'a> {
         Failable::Pass
     }
 
-    /// **choose** matches the first variant of `group` that matches at the front, and records it
+    /// **skip** takes the space `rx` matches at the front of the input, if any; records nothing
+    /// - `rx` the space regex
+    pub fn skip(&mut self, rx: &Regex) {
+        if let Some(end) = rx.find(&self.inp[self.pos..]) {
+            self.pos += end;
+        }
+    }
+
+    /// **choose** skips `group`'s head, matches its first variant that matches and records it, then skips its tail
     /// - `group` the call's group
-    /// - `@return` whether a variant matched; if none did, nothing it tried is kept
+    /// - `@return` whether a variant matched; if none did, nothing it took is kept, the head included
     #[inline]
     pub fn choose(&mut self, group: &'static GroupInfo) -> Failable {
+        let start = self.pos;
+        if let Some(rx) = group.head {
+            self.skip(rx);
+        }
         let (pos, back) = (self.pos, self.rpn.ckpt());
-        group.each(|item| {
+        let done = group.each(|item| {
             if (item.func)(self) == Failable::Pass {
                 self.rpn.push(Tag::Case(item.numb), &mut self.rpn.ckpt());
                 return Failable::Pass;
@@ -83,6 +95,12 @@ impl<'a> Matcher<'a> {
             self.rpn.undo(back);
             self.pos = pos;
             Failable::Miss
-        })
+        });
+        match (done, group.tail) {
+            (Failable::Pass, Some(rx)) => self.skip(rx),
+            (Failable::Miss, _) => self.pos = start,
+            _ => {}
+        }
+        done
     }
 }

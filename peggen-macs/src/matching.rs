@@ -6,7 +6,7 @@ use syn::spanned::Spanned;
 
 /// **emit** phase 1 of the grammar
 /// - `grammar` the checked grammar
-/// - `@return` `impl Match`, whose `INFO` holds each variant's place, name, and a closure that matches its sequence
+/// - `@return` `static PEGGEN_SPACE` if `space` is set, then `impl Match`, whose `INFO` holds the trims and variants
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let (ig, tg, wc) = grammar.param.split_for_impl();
@@ -15,9 +15,20 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
         let steps = sequence(grammar, &case.parse.items);
         quote!(::peggen::VariantInfo { numb: #numb, name: #name, func: |m| { #steps ::peggen::Failable::Pass } })
     });
+    let setup = &grammar.setup;
+    let space = setup.space.as_ref().map(|space| {
+        let regex = automaton::compile(space).unwrap_or_else(syn::Error::into_compile_error);
+        quote!(static PEGGEN_SPACE: ::peggen::Regex = #regex;)
+    });
+    let trim = |on: bool| match (on, &space) {
+        (true, Some(_)) => quote!(::core::option::Option::Some(&PEGGEN_SPACE)),
+        _ => quote!(::core::option::Option::None),
+    };
+    let (head, tail) = (trim(setup.start), trim(setup.trail));
     quote! {
+        #space
         impl #ig ::peggen::Match for #title #tg #wc {
-            const INFO: ::peggen::TypeInfo = ::peggen::TypeInfo { vars: &[#(#vars),*] };
+            const INFO: ::peggen::TypeInfo = ::peggen::TypeInfo { vars: &[#(#vars),*], head: #head, tail: #tail };
         }
     }
 }
@@ -25,10 +36,23 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
 /// **sequence** statements that match a sequence
 /// - `grammar` the checked grammar
 /// - `elems` the sequence
-/// - `@return` one statement per element, each returning `Miss` from the variant's closure if its element misses
+/// - `@return` per element, a statement returning `Miss` if it misses; between two, `m.skip` unless `_` is there
 fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
-    let steps = elems.iter().map(|elem| express(grammar, elem));
-    quote! { #(if let ::peggen::Failable::Miss = #steps { return ::peggen::Failable::Miss; })* }
+    let skip = grammar.setup.space.as_ref().map(|_| quote!(m.skip(&PEGGEN_SPACE);));
+    let (mut glued, mut steps) = (true, TokenStream::new());
+    for elem in elems {
+        if let Elem::Glued = elem {
+            glued = true;
+            continue;
+        }
+        if !glued {
+            steps.extend(skip.clone());
+        }
+        let step = express(grammar, elem);
+        steps.extend(quote!(if let ::peggen::Failable::Miss = #step { return ::peggen::Failable::Miss; }));
+        glued = false;
+    }
+    steps
 }
 
 /// **express** the expression that matches one element
@@ -62,5 +86,6 @@ fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
             let inner = sequence(grammar, &group.inner);
             quote!({ #inner ::peggen::Failable::Pass })
         }
+        Elem::Glued => quote!(::peggen::Failable::Pass),
     }
 }

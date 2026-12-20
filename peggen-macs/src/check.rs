@@ -2,7 +2,7 @@ use crate::syntax::{Case, Elem, Grammar};
 use syn::{Ident, LitStr};
 
 /// **check** turns field names into `Elem::Field` and rejects, with a spanned error, what peggen cannot run
-/// - `grammar` the grammar; rejected for type or const parameters, no variant, or over 128 variants
+/// - `grammar` the grammar; rejected for type or const parameters, a bad `space`, no variant, or over 128 variants
 /// - `@return` nothing, or the first error, which `resolve` and `rule` give per rule
 pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     if let Some(param) = grammar.param.type_params().next() {
@@ -10,6 +10,9 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
     }
     if let Some(param) = grammar.param.const_params().next() {
         return Err(syn::Error::new(param.ident.span(), "a peggen type takes lifetime parameters only"));
+    }
+    if let Some(space) = &grammar.setup.space {
+        crate::automaton::compile(space)?;
     }
     if grammar.cases.is_empty() || grammar.cases.len() > 128 {
         return Err(syn::Error::new(grammar.title.span(), "a peggen enum takes 1 to 128 variants"));
@@ -90,11 +93,14 @@ fn regex(text: &LitStr) -> syn::Result<()> {
     Ok(())
 }
 
-/// **rule** rejects a rule that can match nothing, or whose bindings do not fit its fields
+/// **rule** rejects a rule that can match nothing, starts or ends with `_`, or whose bindings do not fit its fields
 /// - `case` the case and its resolved rule; with an end-of-rule closure it binds no `var`, else each field once
 /// - `@return` nothing, or the first error
 fn rule(case: &Case) -> syn::Result<()> {
     let body = &case.parse;
+    if matches!(body.items.first(), Some(Elem::Glued)) || matches!(body.items.last(), Some(Elem::Glued)) {
+        return Err(syn::Error::new(case.title.span(), "`_` at a rule's start or end: a call's edges follow `trim`"));
+    }
     if empty(&body.items) {
         return Err(syn::Error::new(case.title.span(), "a peggen rule must eat input; this one can match nothing"));
     }
@@ -127,10 +133,11 @@ fn rule(case: &Case) -> syn::Result<()> {
 
 /// **empty** whether a sequence can match nothing
 /// - `elems` the sequence
-/// - `@return` true if no element eats input: it has only groups, each of which can match nothing
+/// - `@return` true if no element eats input: it has only `_` and groups, each of which can match nothing
 fn empty(elems: &[Elem]) -> bool {
     elems.iter().all(|elem| match elem {
         Elem::Plain(_) | Elem::Regex(_) | Elem::Typed(..) | Elem::Field(..) => false,
         Elem::Bound(_, group) | Elem::Group(group) => empty(&group.inner),
+        Elem::Glued => true,
     })
 }

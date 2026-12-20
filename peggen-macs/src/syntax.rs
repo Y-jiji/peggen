@@ -2,14 +2,26 @@ use proc_macro2::TokenStream;
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitStr, Path, Token, Type};
 
+/// **Setup** `#[peggen(…)]`'s arguments
+/// - `space` `space = r"…"`: the regex skipped between two elements, and around a call as `trim` says
+/// - `start` `trim = start`: a call of the type skips `space` before it
+/// - `trail` `trim = end`: a call of the type skips `space` after it matched
+pub struct Setup {
+    pub space: Option<LitStr>,
+    pub start: bool,
+    pub trail: bool,
+}
+
 /// **Grammar** the annotated enum or struct
 /// - `title` its name
 /// - `param` its generics
+/// - `setup` its `#[peggen(…)]` arguments
 /// - `cases` its variants, in declaration order; a struct's one case is named after it
 /// - `alone` whether it is a struct, whose one case is built as `Self`
 pub struct Grammar {
     pub title: Ident,
     pub param: Generics,
+    pub setup: Setup,
     pub cases: Vec<Case>,
     pub alone: bool,
 }
@@ -49,6 +61,7 @@ pub struct Body {
 /// - `Field` `var`, a field's name: a call of the field's type; stored in `var` at a rule's top, passed on in a group
 /// - `Bound` `var = (…)`: a group whose value is stored in `var`
 /// - `Group` `(…)` without `var =`: a group whose value goes to the enclosing closure
+/// - `Glued` `_`: no space is skipped between its two neighbors
 pub enum Elem {
     Plain(LitStr),
     Regex(LitStr),
@@ -56,6 +69,7 @@ pub enum Elem {
     Field(Ident, Type),
     Bound(Ident, Group),
     Group(Group),
+    Glued,
 }
 
 /// **Group** a parenthesized sequence
@@ -67,13 +81,11 @@ pub struct Group {
 }
 
 /// **grammar** reads `#[peggen]`'s enum or struct and takes the `#[parse(…)]` attributes off it
-/// - `attr` `#[peggen]`'s arguments, which must be empty
+/// - `attr` `#[peggen]`'s arguments, read as a `Setup`
 /// - `item` the enum, each variant with one `#[parse(…)]`, or the struct, with one `#[parse(…)]`
 /// - `@return` the grammar
 pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
-    if let Some(token) = attr.into_iter().next() {
-        return Err(syn::Error::new(token.span(), "`#[peggen]` takes no arguments"));
-    }
+    let setup: Setup = syn::parse2(attr)?;
     let ours = |attrs: &mut Vec<Attribute>| -> Vec<Attribute> {
         let (ours, rest): (Vec<_>, Vec<_>) = attrs.drain(..).partition(|attr| attr.path().is_ident("parse"));
         *attrs = rest;
@@ -99,7 +111,40 @@ pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
         };
         cases.push(Case { title: name, shape, parse: attr.parse_args()? });
     }
-    Ok(Grammar { title, param, cases, alone })
+    Ok(Grammar { title, param, setup, cases, alone })
+}
+
+impl Parse for Setup {
+    /// **parse** reads `space = r"…"`, `trim = start` and `trim = end`, comma-separated, each at most once
+    /// - `input` the arguments
+    /// - `@return` the setup; an unknown key or `trim` value, or one given twice, is an error
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let mut setup = Setup { space: None, start: false, trail: false };
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            match key.to_string().as_str() {
+                "space" if setup.space.is_none() => setup.space = Some(input.parse()?),
+                "space" => return Err(syn::Error::new(key.span(), "`space` given twice")),
+                "trim" => {
+                    let side: Ident = input.parse()?;
+                    let flag = match side.to_string().as_str() {
+                        "start" => &mut setup.start,
+                        "end" => &mut setup.trail,
+                        _ => return Err(syn::Error::new(side.span(), "expected `start` or `end`")),
+                    };
+                    if std::mem::replace(flag, true) {
+                        return Err(syn::Error::new(side.span(), format!("`trim = {side}` given twice")));
+                    }
+                }
+                _ => return Err(syn::Error::new(key.span(), "expected `space` or `trim`")),
+            }
+            if !input.is_empty() {
+                input.parse::<Token![,]>()?;
+            }
+        }
+        Ok(setup)
+    }
 }
 
 impl Parse for Body {
@@ -126,6 +171,10 @@ impl Parse for Elem {
             let raw = text.token().to_string().starts_with('r');
             return Ok(if raw { Elem::Regex(text) } else { Elem::Plain(text) });
         }
+        if input.peek(Token![_]) {
+            input.parse::<Token![_]>()?;
+            return Ok(Elem::Glued);
+        }
         if input.peek(syn::token::Paren) {
             return Ok(Elem::Group(group(input)?));
         }
@@ -138,7 +187,7 @@ impl Parse for Elem {
             return Ok(Elem::Bound(name, group(input)?));
         }
         if !input.peek(Ident) && !input.peek(Token![::]) {
-            return Err(input.error("expected an element: \"…\", r\"…\", a type, a field, or `(…)`"));
+            return Err(input.error("expected an element: \"…\", r\"…\", a type, a field, `(…)` or `_`"));
         }
         let path = Path::parse_mod_style(input)?;
         let mut names = Vec::new();

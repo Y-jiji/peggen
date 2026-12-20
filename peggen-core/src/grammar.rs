@@ -1,4 +1,5 @@
 use crate::matcher::{Failable, Matcher};
+use crate::Regex;
 
 /// **Match** what only `#[peggen]` knows of a peggen type
 /// - `INFO` its static facts
@@ -8,16 +9,24 @@ pub trait Match {
 
 /// **TypeInfo** the static facts of a peggen type
 /// - `vars` its variants, in declaration order, 1 to 128
+/// - `head` the space a call of the type skips before it: its `space` under `trim = start`, else none
+/// - `tail` the space a call of the type skips after it matched: its `space` under `trim = end`, else none
 pub struct TypeInfo {
     pub vars: &'static [VariantInfo],
+    pub head: Option<&'static Regex>,
+    pub tail: Option<&'static Regex>,
 }
 
 /// **GroupInfo** the static facts of a call's group, built at compile time where the call is
 /// - `vars` the called type's variants
 /// - `bits` the variants the call tries: bit `n` for the variant at place `n`
+/// - `head` the called type's `head`
+/// - `tail` the called type's `tail`
 pub struct GroupInfo {
     pub vars: &'static [VariantInfo],
     pub bits: u128,
+    pub head: Option<&'static Regex>,
+    pub tail: Option<&'static Regex>,
 }
 
 /// **VariantInfo** the static facts of one variant
@@ -30,31 +39,13 @@ pub struct VariantInfo {
     pub func: fn(m: &mut Matcher<'_>) -> Failable,
 }
 
-impl GroupInfo {
-    /// **each** feeds the group's variants, in declaration order, to `func` until one gives `Pass`
-    /// - `Fx` the type of `func`
-    /// - `func` takes a variant and gives how it ended
-    /// - `@return` `Pass` if a variant gave `Pass`, else `Miss`
-    pub fn each<Fx: FnMut(&'static VariantInfo) -> Failable>(&self, mut func: Fx) -> Failable {
-        let mut set = self.bits;
-        while set != 0 {
-            let place = set.trailing_zeros() as usize;
-            set &= set - 1;
-            if func(&self.vars[place]) == Failable::Pass {
-                return Failable::Pass;
-            }
-        }
-        Failable::Miss
-    }
-}
-
 impl TypeInfo {
     /// **all** the group of a bare call `Ty`, at compile time; panics unless the type has 1 to 128 variants
     /// - `@return` every variant
     pub const fn all(&self) -> GroupInfo {
         let count = self.vars.len();
         assert!(count >= 1 && count <= 128, "peggen: a peggen type has 1 to 128 variants");
-        GroupInfo { vars: self.vars, bits: u128::MAX >> (128 - count) }
+        GroupInfo { vars: self.vars, bits: u128::MAX >> (128 - count), head: self.head, tail: self.tail }
     }
 
     /// **select** the group of a call `Ty@{names}`, at compile time
@@ -73,7 +64,25 @@ impl TypeInfo {
             next = place + 1;
             item += 1;
         }
-        GroupInfo { vars: self.vars, bits }
+        GroupInfo { vars: self.vars, bits, head: self.head, tail: self.tail }
+    }
+}
+
+impl GroupInfo {
+    /// **each** feeds the group's variants, in declaration order, to `func` until one gives `Pass`
+    /// - `Fx` the type of `func`
+    /// - `func` takes a variant and gives how it ended
+    /// - `@return` `Pass` if a variant gave `Pass`, else `Miss`
+    pub fn each<Fx: FnMut(&'static VariantInfo) -> Failable>(&self, mut func: Fx) -> Failable {
+        let mut set = self.bits;
+        while set != 0 {
+            let place = set.trailing_zeros() as usize;
+            set &= set - 1;
+            if func(&self.vars[place]) == Failable::Pass {
+                return Failable::Pass;
+            }
+        }
+        Failable::Miss
     }
 }
 
