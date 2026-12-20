@@ -1,0 +1,182 @@
+use proc_macro2::TokenStream;
+use syn::parse::{Parse, ParseStream};
+use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitStr, Path, Token, Type};
+
+/// **Grammar** the annotated enum or struct
+/// - `title` its name
+/// - `param` its generics
+/// - `cases` its variants, in declaration order; a struct's one case is named after it
+/// - `alone` whether it is a struct, whose one case is built as `Self`
+pub struct Grammar {
+    pub title: Ident,
+    pub param: Generics,
+    pub cases: Vec<Case>,
+    pub alone: bool,
+}
+
+/// **Case** one variant and its rule
+/// - `title` the variant's name
+/// - `shape` the variant's fields
+/// - `parse` its `#[parse(…)]` rule
+pub struct Case {
+    pub title: Ident,
+    pub shape: Fields,
+    pub parse: Body,
+}
+
+impl Case {
+    /// **fields** the names its fields are bound by
+    /// - `@return` each field's name, or `_N` for the unnamed field at place `N`, in declaration order
+    pub fn fields(&self) -> Vec<Ident> {
+        self.shape.iter().enumerate()
+            .map(|(place, field)| field.ident.clone().unwrap_or_else(|| quote::format_ident!("_{}", place)))
+            .collect()
+    }
+}
+
+/// **Body** a rule
+/// - `items` its sequence
+/// - `close` its end-of-rule closure, which builds the fields from the sequence's values
+pub struct Body {
+    pub items: Vec<Elem>,
+    pub close: Option<ExprClosure>,
+}
+
+/// **Elem** one element of a sequence
+/// - `Plain` `"abc"`: the text itself
+/// - `Regex` `r"abc"`: a regex
+/// - `Typed` `Type` or `Type@{V1, V2}`: a call of the type; an empty list means every variant
+/// - `Field` `var`, a field's name: a call of the field's type; stored in `var` at a rule's top, passed on in a group
+/// - `Bound` `var = (…)`: a group whose value is stored in `var`
+/// - `Group` `(…)` without `var =`: a group whose value goes to the enclosing closure
+pub enum Elem {
+    Plain(LitStr),
+    Regex(LitStr),
+    Typed(Path, Vec<Ident>),
+    Field(Ident, Type),
+    Bound(Ident, Group),
+    Group(Group),
+}
+
+/// **Group** a parenthesized sequence
+/// - `inner` the sequence
+/// - `close` `(… ; closure)`: called on the sequence's values; without it, the values pass on as they are
+pub struct Group {
+    pub inner: Vec<Elem>,
+    pub close: Option<Expr>,
+}
+
+/// **grammar** reads `#[peggen]`'s enum or struct and takes the `#[parse(…)]` attributes off it
+/// - `attr` `#[peggen]`'s arguments, which must be empty
+/// - `item` the enum, each variant with one `#[parse(…)]`, or the struct, with one `#[parse(…)]`
+/// - `@return` the grammar
+pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
+    if let Some(token) = attr.into_iter().next() {
+        return Err(syn::Error::new(token.span(), "`#[peggen]` takes no arguments"));
+    }
+    let ours = |attrs: &mut Vec<Attribute>| -> Vec<Attribute> {
+        let (ours, rest): (Vec<_>, Vec<_>) = attrs.drain(..).partition(|attr| attr.path().is_ident("parse"));
+        *attrs = rest;
+        ours
+    };
+    let (title, param, alone, found) = match item {
+        Item::Enum(item) => {
+            let found: Vec<_> = item.variants.iter_mut()
+                .map(|variant| (variant.ident.clone(), variant.fields.clone(), ours(&mut variant.attrs)))
+                .collect();
+            (item.ident.clone(), item.generics.clone(), false, found)
+        }
+        Item::Struct(item) => {
+            let found = vec![(item.ident.clone(), item.fields.clone(), ours(&mut item.attrs))];
+            (item.ident.clone(), item.generics.clone(), true, found)
+        }
+        other => return Err(syn::Error::new_spanned(other, "`#[peggen]` goes on an enum or a struct")),
+    };
+    let mut cases = Vec::new();
+    for (name, shape, ours) in found {
+        let [attr] = ours.as_slice() else {
+            return Err(syn::Error::new(name.span(), "a peggen variant or struct takes exactly one `#[parse(…)]`"));
+        };
+        cases.push(Case { title: name, shape, parse: attr.parse_args()? });
+    }
+    Ok(Grammar { title, param, cases, alone })
+}
+
+impl Parse for Body {
+    /// **parse** reads a rule: a sequence, then an optional closure
+    /// - `input` the rule's tokens
+    /// - `@return` the rule
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        let items = sequence(input)?;
+        let close = if input.is_empty() { None } else { Some(input.parse::<ExprClosure>()?) };
+        if !input.is_empty() {
+            return Err(input.error("expected the end of the rule"));
+        }
+        Ok(Body { items, close })
+    }
+}
+
+impl Parse for Elem {
+    /// **parse** reads one element
+    /// - `input` the tokens from the element on
+    /// - `@return` the element
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        if input.peek(LitStr) {
+            let text: LitStr = input.parse()?;
+            let raw = text.token().to_string().starts_with('r');
+            return Ok(if raw { Elem::Regex(text) } else { Elem::Plain(text) });
+        }
+        if input.peek(syn::token::Paren) {
+            return Ok(Elem::Group(group(input)?));
+        }
+        if input.peek(Ident) && input.peek2(Token![=]) {
+            let name: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            if !input.peek(syn::token::Paren) {
+                return Err(input.error("expected `(` after `var =`"));
+            }
+            return Ok(Elem::Bound(name, group(input)?));
+        }
+        if !input.peek(Ident) && !input.peek(Token![::]) {
+            return Err(input.error("expected an element: \"…\", r\"…\", a type, a field, or `(…)`"));
+        }
+        let path = Path::parse_mod_style(input)?;
+        let mut names = Vec::new();
+        if input.peek(Token![@]) {
+            input.parse::<Token![@]>()?;
+            let content;
+            syn::braced!(content in input);
+            names = content.parse_terminated(Ident::parse, Token![,])?.into_iter().collect();
+        }
+        Ok(Elem::Typed(path, names))
+    }
+}
+
+/// **sequence** reads elements up to `;`, a closure or the end
+/// - `input` the tokens from the first element on
+/// - `@return` the elements
+fn sequence(input: ParseStream) -> syn::Result<Vec<Elem>> {
+    let mut elems = Vec::new();
+    while !input.is_empty() && !input.peek(Token![;]) && !input.peek(Token![|]) && !input.peek(Token![||]) {
+        elems.push(input.parse()?);
+    }
+    Ok(elems)
+}
+
+/// **group** reads `(…)` or `(… ; closure)`
+/// - `input` the tokens from the `(` on
+/// - `@return` the group
+fn group(input: ParseStream) -> syn::Result<Group> {
+    let content;
+    syn::parenthesized!(content in input);
+    let inner = sequence(&content)?;
+    let mut close = None;
+    if content.peek(Token![;]) {
+        content.parse::<Token![;]>()?;
+        close = Some(content.parse::<Expr>()?);
+    }
+    if !content.is_empty() {
+        return Err(content.error("expected `)`: a group takes at most one `;`"));
+    }
+    Ok(Group { inner, close })
+}

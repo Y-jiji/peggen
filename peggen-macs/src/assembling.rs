@@ -1,0 +1,144 @@
+use crate::syntax::{Elem, Grammar};
+use proc_macro2::{Literal, Span, TokenStream};
+use quote::{format_ident, quote};
+use syn::{Expr, Fields, Ident, Lifetime};
+
+/// **emit** phase 2 of the grammar
+/// - `grammar` the checked grammar
+/// - `@return` `impl Assemble`, whose `assemble` takes the variant, then runs its `arm`
+pub fn emit(grammar: &Grammar) -> TokenStream {
+    let (ig, tg, input) = header(grammar);
+    let title = &grammar.title;
+    let arms = (0..grammar.cases.len()).map(|case| {
+        let body = arm(grammar, case, &input);
+        let case = Literal::u16_unsuffixed(case as u16);
+        quote! { #case => #body, }
+    });
+    let name = title.to_string();
+    quote! {
+        impl #ig ::peggen::Assemble<#input> for #title #tg {
+            #[allow(unused_variables)]
+            fn assemble(assembler: &mut ::peggen::Assembler<#input>) -> Self {
+                let variant = assembler.variant();
+                match variant.get() {
+                    #(#arms)*
+                    _ => ::core::panic!("peggen: {:?} is not a variant of {}", variant, #name),
+                }
+            }
+        }
+    }
+}
+
+/// **header** what `impl Assemble` is generic over
+/// - `grammar` the checked grammar
+/// - `@return` the impl generics, the type generics with the where clause, and the input lifetime
+fn header(grammar: &Grammar) -> (TokenStream, TokenStream, Lifetime) {
+    let mut param = grammar.param.clone();
+    let input = match grammar.param.lifetimes().next() {
+        Some(found) => found.lifetime.clone(),
+        None => {
+            let fresh = Lifetime::new("'input", Span::call_site());
+            param.params.insert(0, syn::GenericParam::Lifetime(syn::LifetimeParam::new(fresh.clone())));
+            fresh
+        }
+    };
+    let (ig, _, _) = param.split_for_impl();
+    let (_, tg, wc) = grammar.param.split_for_impl();
+    (quote!(#ig), quote!(#tg #wc), input)
+}
+
+/// **arm** the arm of one case
+/// - `grammar` the checked grammar
+/// - `case` the case, by place
+/// - `input` the input lifetime
+/// - `@return` a block that reads the case's matches from the last and builds it from its fields or its closure
+fn arm(grammar: &Grammar, case: usize, input: &Lifetime) -> TokenStream {
+    let entry = &grammar.cases[case];
+    let mut names = Vec::new();
+    let reads = backward(grammar, &entry.parse.items, false, input, &mut names);
+    let fields = entry.fields();
+    let values = entry.parse.close.as_ref().map(|close| {
+        let call = apply(&Expr::Closure(close.clone()), &names);
+        match fields.as_slice() {
+            [field] => quote!(let #field = #call;),
+            many => quote!(let (#(#many),*) = #call;),
+        }
+    });
+    let title = &entry.title;
+    let path = if grammar.alone { quote!(Self) } else { quote!(Self::#title) };
+    let build = match &entry.shape {
+        Fields::Named(_) => quote!(#path { #(#fields),* }),
+        Fields::Unnamed(_) => quote!(#path(#(#fields),*)),
+        Fields::Unit => quote!(#path),
+    };
+    quote!({
+        #reads
+        #values
+        #build
+    })
+}
+
+/// **backward** statements that read a sequence's matches from the last
+/// - `grammar` the checked grammar
+/// - `elems` the sequence
+/// - `group` whether it is inside a group
+/// - `input` the input lifetime
+/// - `names` gets the names of the values the sequence passes on, in input order
+/// - `@return` the statements
+fn backward(grammar: &Grammar, elems: &[Elem], group: bool, input: &Lifetime, names: &mut Vec<Ident>) -> TokenStream {
+    let reads: Vec<TokenStream> = elems.iter().map(|elem| element(grammar, elem, group, input, names)).collect();
+    let reads = reads.into_iter().rev();
+    quote! { #(#reads)* }
+}
+
+/// **element** statements that read one element's matches
+/// - `grammar` the checked grammar
+/// - `elem` the element; a literal passes its text on at a rule's top only
+/// - `group` whether it is inside a group
+/// - `input` the input lifetime
+/// - `names` gets the name of the value it passes on, if any
+/// - `@return` the statements
+fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names: &mut Vec<Ident>) -> TokenStream {
+    let fresh = format_ident!("peggen_v{}", names.len());
+    let value = match elem {
+        Elem::Plain(_) if group => return TokenStream::new(),
+        Elem::Plain(text) => quote!(#text),
+        Elem::Regex(_) => quote!(assembler.text()),
+        Elem::Typed(path, _) => {
+            let ty = if path.is_ident(&grammar.title) { quote!(Self) } else { quote!(#path) };
+            quote!(<#ty as ::peggen::Assemble<#input>>::assemble(assembler))
+        }
+        Elem::Field(name, ty) => {
+            let read = quote!(<#ty as ::peggen::Assemble<#input>>::assemble(assembler));
+            if !group {
+                return quote! { let #name = #read; };
+            }
+            read
+        }
+        Elem::Bound(_, inner) | Elem::Group(inner) => {
+            let mut local = Vec::new();
+            let reads = backward(grammar, &inner.inner, true, input, &mut local);
+            let value = match (&inner.close, local.as_slice()) {
+                (Some(close), _) => apply(close, &local),
+                (None, [one]) => quote!(#one),
+                (None, many) => quote!((#(#many),*)),
+            };
+            let value = quote!({ #reads #value });
+            if let Elem::Bound(name, _) = elem {
+                return quote! { let #name = #value; };
+            }
+            value
+        }
+    };
+    names.push(fresh.clone());
+    quote! { let #fresh = #value; }
+}
+
+/// **apply** a closure's call on values
+/// - `closure` the closure
+/// - `values` the names of its arguments
+/// - `@return` `::peggen::callN(closure, values…)`
+fn apply(closure: &Expr, values: &[Ident]) -> TokenStream {
+    let call = format_ident!("call{}", values.len());
+    quote!(::peggen::#call(#closure, #(#values),*))
+}
