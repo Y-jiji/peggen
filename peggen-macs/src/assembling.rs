@@ -5,9 +5,10 @@ use syn::{Expr, Fields, Ident, Lifetime};
 
 /// **emit** phase 2 of the grammar
 /// - `grammar` the checked grammar
-/// - `@return` `impl Assemble`, whose `assemble` takes the variant, then runs its `arm`
+/// - `@return` `impl Assemble` over the extra type, whose `assemble` takes the variant, then runs its `arm`
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let (ig, tg, input) = header(grammar);
+    let extra = extra(grammar);
     let title = &grammar.title;
     let arms = (0..grammar.cases.len()).map(|case| {
         let body = arm(grammar, case, &input);
@@ -16,9 +17,9 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
     });
     let name = title.to_string();
     quote! {
-        impl #ig ::peggen::Assemble<#input> for #title #tg {
+        impl #ig ::peggen::Assemble<#input, #extra> for #title #tg {
             #[allow(unused_variables)]
-            fn assemble(assembler: &mut ::peggen::Assembler<#input>) -> Self {
+            fn assemble(assembler: &mut ::peggen::Assembler<#input>, extra: &mut #extra) -> Self {
                 let variant = assembler.variant();
                 match variant {
                     #(#arms)*
@@ -31,7 +32,7 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
 
 /// **header** what `impl Assemble` is generic over
 /// - `grammar` the checked grammar
-/// - `@return` the impl generics, the type generics with the where clause, and the input lifetime
+/// - `@return` the impl generics, with `PeggenEx` without `extra`; the type generics and where clause; the lifetime
 fn header(grammar: &Grammar) -> (TokenStream, TokenStream, Lifetime) {
     let mut param = grammar.param.clone();
     let input = match grammar.param.lifetimes().next() {
@@ -42,9 +43,22 @@ fn header(grammar: &Grammar) -> (TokenStream, TokenStream, Lifetime) {
             fresh
         }
     };
+    if grammar.setup.extra.is_none() {
+        param.params.push(syn::parse_quote!(PeggenEx));
+    }
     let (ig, _, _) = param.split_for_impl();
     let (_, tg, wc) = grammar.param.split_for_impl();
     (quote!(#ig), quote!(#tg #wc), input)
+}
+
+/// **extra** the extra type of `impl Assemble`
+/// - `grammar` the checked grammar
+/// - `@return` `T` under `extra = T`, else the impl's parameter `PeggenEx`
+fn extra(grammar: &Grammar) -> TokenStream {
+    match &grammar.setup.extra {
+        Some(ty) => quote!(#ty),
+        None => quote!(PeggenEx),
+    }
 }
 
 /// **arm** the arm of one case
@@ -58,7 +72,7 @@ fn arm(grammar: &Grammar, case: usize, input: &Lifetime) -> TokenStream {
     let reads = backward(grammar, &entry.parse.items, false, input, &mut names);
     let fields = entry.fields();
     let values = entry.parse.close.as_ref().map(|close| {
-        let call = apply(&Expr::Closure(close.clone()), &names);
+        let call = apply(grammar, &Expr::Closure(close.clone()), &names);
         match fields.as_slice() {
             [field] => quote!(let #field = #call;),
             many => quote!(let (#(#many),*) = #call;),
@@ -107,10 +121,12 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
         Elem::Regex(_) => quote!(assembler.text()),
         Elem::Typed(path, _) => {
             let ty = if path.is_ident(&grammar.title) { quote!(Self) } else { quote!(#path) };
-            quote!(<#ty as ::peggen::Assemble<#input>>::assemble(assembler))
+            let extra = extra(grammar);
+            quote!(<#ty as ::peggen::Assemble<#input, #extra>>::assemble(assembler, &mut *extra))
         }
         Elem::Field(name, ty) => {
-            let read = quote!(<#ty as ::peggen::Assemble<#input>>::assemble(assembler));
+            let extra = extra(grammar);
+            let read = quote!(<#ty as ::peggen::Assemble<#input, #extra>>::assemble(assembler, &mut *extra));
             if !group {
                 return quote! { let #name = #read; };
             }
@@ -120,7 +136,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
             let mut local = Vec::new();
             let reads = backward(grammar, &inner.inner, true, input, &mut local);
             let value = match (&inner.close, local.as_slice()) {
-                (Some(close), _) => apply(close, &local),
+                (Some(close), _) => apply(grammar, close, &local),
                 (None, [one]) => quote!(#one),
                 (None, many) => quote!((#(#many),*)),
             };
@@ -136,10 +152,15 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
 }
 
 /// **apply** a closure's call on values
+/// - `grammar` the checked grammar; under `extra = T`, `&mut *extra` goes after the values
 /// - `closure` the closure
 /// - `values` the names of its arguments
-/// - `@return` `::peggen::callN(closure, values…)`
-fn apply(closure: &Expr, values: &[Ident]) -> TokenStream {
-    let call = format_ident!("call{}", values.len());
-    quote!(::peggen::#call(#closure, #(#values),*))
+/// - `@return` `::peggen::callN(closure, values…)`, with `&mut *extra` last under `extra = T`
+fn apply(grammar: &Grammar, closure: &Expr, values: &[Ident]) -> TokenStream {
+    let mut args: Vec<TokenStream> = values.iter().map(|value| quote!(#value)).collect();
+    if grammar.setup.extra.is_some() {
+        args.push(quote!(&mut *extra));
+    }
+    let call = format_ident!("call{}", args.len());
+    quote!(::peggen::#call(#closure, #(#args),*))
 }

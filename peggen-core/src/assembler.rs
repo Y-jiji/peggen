@@ -3,11 +3,13 @@ use crate::rpn::RPNReader;
 
 /// **Assemble** phase 2 of a peggen type: builds its value from what phase 1 matched
 /// - `'a` the input's lifetime
-pub trait Assemble<'a>: Sized {
+/// - `Ex` the extra value's type: `T` under `extra = T`, any type without `extra`
+pub trait Assemble<'a, Ex>: Sized {
     /// **assemble** builds the value of the next matched variant, reading its elements from the last
     /// - `assembler` what phase 1 matched; the next one must be a variant of this type
+    /// - `extra` the extra value; under `extra = T`, each closure gets it after its values
     /// - `@return` the value
-    fn assemble(assembler: &mut Assembler<'a>) -> Self;
+    fn assemble(assembler: &mut Assembler<'a>, extra: &mut Ex) -> Self;
 }
 
 /// **Assembler** phase 2: hands out what phase 1 matched, from the last to the first
@@ -85,4 +87,6 @@ calls! {
     call11(a: A, b: B, c: C, d: D, e: E, f: F, g: G, h: H, i: I, j: J, k: K);
     #[doc = "SHAME(MANYARG)"]
     call12(a: A, b: B, c: C, d: D, e: E, f: F, g: G, h: H, i: I, j: J, k: K, l: L);
+    #[doc = "SHAME(MANYARG)"]
+    call13(a: A, b: B, c: C, d: D, e: E, f: F, g: G, h: H, i: I, j: J, k: K, l: L, m: M);
 }

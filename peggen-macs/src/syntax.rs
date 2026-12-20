@@ -6,10 +6,12 @@ use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitStr, P
 /// - `space` `space = r"…"`: the regex skipped between two elements, and around a call as `trim` says
 /// - `start` whether a call of the type skips `space` before it: with `space`, unless `trim = end`
 /// - `trail` whether a call of the type skips `space` after it matched: with `space`, unless `trim = start`
+/// - `extra` `extra = T`: the extra value's type; each closure gets `&mut T` after its values
 pub struct Setup {
     pub space: Option<LitStr>,
     pub start: bool,
     pub trail: bool,
+    pub extra: Option<Type>,
 }
 
 /// **Grammar** the annotated enum or struct
@@ -115,11 +117,12 @@ pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
 }
 
 impl Parse for Setup {
-    /// **parse** reads `space = r"…"` and at most one `trim = start` or `trim = end`, comma-separated, in any order
+    /// **parse** reads `space = r"…"`, at most one `trim = start` or `trim = end`, and `extra = T`, in any order
     /// - `input` the arguments
     /// - `@return` the setup; `trim` without `space`, a key given twice, or an unknown key or value is an error
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let (mut space, mut trim): (Option<LitStr>, Option<(Ident, Ident)>) = (None, None);
+        let mut extra: Option<Type> = None;
         while !input.is_empty() {
             let key: Ident = input.parse()?;
             input.parse::<Token![=]>()?;
@@ -136,7 +139,9 @@ impl Parse for Setup {
                 "trim" => {
                     return Err(syn::Error::new(key.span(), "`trim` given twice; without it, both ends are trimmed"));
                 }
-                _ => return Err(syn::Error::new(key.span(), "expected `space` or `trim`")),
+                "extra" if extra.is_none() => extra = Some(input.parse()?),
+                "extra" => return Err(syn::Error::new(key.span(), "`extra` given twice")),
+                _ => return Err(syn::Error::new(key.span(), "expected `space`, `trim` or `extra`")),
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
@@ -148,7 +153,7 @@ impl Parse for Setup {
             (Some(_), None) => (true, true),
             (Some(_), Some((_, side))) => (side == "start", side == "end"),
         };
-        Ok(Setup { space, start, trail })
+        Ok(Setup { space, start, trail, extra })
     }
 }
 

@@ -76,6 +76,35 @@ mod correct {
         tail: Tail<'a>,
     }
 
+    /// **Seq** `$x, $y, …`: names, each with its place in the extra table, which holds each name once
+    /// - `'a` the input's lifetime
+    /// - `More` a name, its place, then the rest, read by a group closure; built by an end-of-rule closure
+    /// - `Last` the last name and its place, built by an end-of-rule closure
+    #[peggen(space = r" *", extra = Vec<&'a str>)]
+    enum Seq<'a> {
+        #[parse(
+            Name "," (Seq ; |rest, _| Box::new(rest))
+            |name: Name<'a>, _, rest, table| (name.0, intern(name.0, table), rest)
+        )]
+        More(&'a str, usize, Box<Seq<'a>>),
+        #[parse(Name |name: Name<'a>, table| (name.0, intern(name.0, table)))]
+        Last(&'a str, usize),
+    }
+
+    /// **intern** the place of `name` in `table`, which gets it if missing
+    /// - `name` the name
+    /// - `table` the names so far, each once
+    /// - `@return` its place
+    fn intern<'a>(name: &'a str, table: &mut Vec<&'a str>) -> usize {
+        match table.iter().position(|seen| *seen == name) {
+            Some(place) => place,
+            None => {
+                table.push(name);
+                table.len() - 1
+            }
+        }
+    }
+
     /// **roll** draws a pseudo-random number
     /// - `seed` the generator state
     /// - `n` the bound
@@ -150,7 +179,7 @@ mod correct {
                 }
             };
             show(&expr, &mut text, &mut gap);
-            assert_eq!(parse::<Expr>(&text), Ok(expr), "{text:?}");
+            assert_eq!(parse::<Expr, ()>(&text, &mut ()), Ok(expr), "{text:?}");
         }
     }
 
@@ -166,7 +195,7 @@ mod correct {
                 continue;
             }
             text.insert(marks[roll(&mut seed, marks.len() as u64) as usize] + 1, ' ');
-            assert!(parse::<Expr>(&text).is_err(), "{text}");
+            assert!(parse::<Expr, ()>(&text, &mut ()).is_err(), "{text}");
             done += 1;
         }
     }
@@ -186,8 +215,37 @@ mod correct {
                 text.push(' ');
             }
             let fits = mask & !(1 << 1 | 1 << 7) == 0;
-            let read = parse::<Edge>(&text).map(|edge| (edge.head.0, edge.tail.0));
+            let read = parse::<Edge, ()>(&text, &mut ()).map(|edge| (edge.head.0, edge.tail.0));
             assert_eq!(read.ok(), fits.then_some(("a", "b")), "{text:?}");
+        }
+    }
+
+    /// **extra** for 2000 random lists of names, `parse` gives each name its place in one shared table
+    #[test]
+    fn extra() {
+        let mut seed = 0x3C6E_F372_FE94_F82B_u64;
+        for _ in 0..2000 {
+            let count = roll(&mut seed, 6) + 1;
+            let drawn: Vec<&str> = (0..count).map(|_| ["a", "zz", "abc", "q"][roll(&mut seed, 4) as usize]).collect();
+            let text = drawn.iter().map(|name| format!("${name}")).collect::<Vec<String>>().join(" , ");
+            let mut table = Vec::new();
+            let mut node = parse::<Seq, Vec<&str>>(&text, &mut table).unwrap();
+            let mut read = Vec::new();
+            loop {
+                let (name, place, rest) = match node {
+                    Seq::More(name, place, rest) => (name, place, Some(rest)),
+                    Seq::Last(name, place) => (name, place, None),
+                };
+                assert_eq!(table[place], name, "{text}");
+                read.push(name);
+                let Some(rest) = rest else { break };
+                node = *rest;
+            }
+            assert_eq!(read, drawn, "{text}");
+            let mut unique = table.clone();
+            unique.sort();
+            unique.dedup();
+            assert_eq!(unique.len(), table.len(), "{text}");
         }
     }
 
@@ -200,7 +258,7 @@ mod correct {
             let mut text = String::from("-");
             show(&expr, &mut text, &mut |_| {});
             let fits = matches!(expr, Expr::Neg(_) | Expr::Num(_));
-            assert_eq!(parse::<Expr>(&text).is_ok(), fits, "{text}");
+            assert_eq!(parse::<Expr, ()>(&text, &mut ()).is_ok(), fits, "{text}");
         }
     }
 
@@ -219,7 +277,7 @@ mod correct {
                 1 if place < text.len() => text.replace_range(place..place + 1, sign.encode_utf8(&mut [0; 4])),
                 _ => text.insert(place, sign),
             }
-            match parse::<Expr>(&text) {
+            match parse::<Expr, ()>(&text, &mut ()) {
                 Ok(expr) => {
                     let mut back = String::new();
                     show(&expr, &mut back, &mut |_| {});
