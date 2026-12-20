@@ -83,10 +83,16 @@ impl<V: Copy> RPNList<V> {
         (at.len, at.cur) = (stored + 1, NodeId(stored));
     }
 
-    /// **ckpt** the place just before the values inserted at `at` since it was set
+    /// **ckpt** a checkpoint at the end of the list, set now
+    /// - `@return` the checkpoint; pushing through it appends after the last value
+    pub(crate) fn ckpt(&self) -> Checkpoint {
+        Checkpoint { len: self.node.len(), cur: self.last, nxt: NodeId(NONODE) }
+    }
+
+    /// **renew** the place just before the values inserted at `at` since it was set
     /// - `at` a checkpoint whose place took every value pushed since it was set
     /// - `@return` that place, set now; `at`'s place if nothing was pushed
-    pub(crate) fn ckpt(&self, at: Checkpoint) -> Checkpoint {
+    pub(crate) fn renew(&self, at: Checkpoint) -> Checkpoint {
         let nxt = if self.node.len() > at.len { NodeId(at.len) } else { at.nxt };
         Checkpoint { len: self.node.len(), cur: at.cur, nxt }
     }
@@ -117,7 +123,7 @@ impl<V: Copy> Iterator for RPNReader<V> {
 
 #[cfg(test)]
 mod correct {
-    use super::{Checkpoint, RPNList};
+    use super::{Checkpoint, NONODE, NodeId, RPNList};
     use alloc::vec::Vec;
 
     /// **Run** one step of a fuzzed run
@@ -175,7 +181,7 @@ mod correct {
     /// - `list` the list
     /// - `run` the run; a repetition of `n` items: `999`, each item in front of the one before, then `1000 + n`
     /// - `at` the place; it then sits after the run
-    /// - `seed` adds a random attempt, undone, before some items
+    /// - `seed` adds a random attempt, undone, before some items; pushes some `1000 + n` at the list's end by `ckpt`
     fn play(list: &mut RPNList<u32>, run: &[Run], at: &mut Checkpoint, seed: &mut u64) {
         for elem in run {
             match elem {
@@ -187,6 +193,7 @@ mod correct {
                     *at = back;
                 }
                 Run::Many(items) => {
+                    let tail = at.nxt == NodeId(NONODE) && roll(seed, 2) == 0;
                     list.push(999, at);
                     let (mut front, mut end) = (*at, None);
                     for item in items {
@@ -200,9 +207,9 @@ mod correct {
                         if end.is_none() && at.len > front.len {
                             end = Some(*at);
                         }
-                        front = list.ckpt(front);
+                        front = list.renew(front);
                     }
-                    *at = end.unwrap_or(front);
+                    *at = if tail { list.ckpt() } else { end.unwrap_or(front) };
                     list.push(1000 + items.len() as u32, at);
                 }
             }

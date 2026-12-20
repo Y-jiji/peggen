@@ -1,6 +1,6 @@
 use crate::assembler::Assembler;
 use crate::grammar::{GroupInfo, Match};
-use crate::rpn::{Checkpoint, RPNList};
+use crate::rpn::RPNList;
 use crate::Regex;
 
 /// **Matcher** phase 1: matches the input from its front and records what matched
@@ -8,12 +8,10 @@ use crate::Regex;
 /// - `inp` the input
 /// - `pos` how much of the input is matched
 /// - `rpn` what matched so far, each element after the elements inside it
-/// - `ckp` where the next matched element goes
 pub struct Matcher<'a> {
     inp: &'a str,
     pos: usize,
     rpn: RPNList<Tag<'a>>,
-    ckp: Checkpoint,
 }
 
 /// **Tag** one matched element, read after the elements inside it
@@ -41,7 +39,7 @@ impl<'a> Matcher<'a> {
     /// - `input` the text
     /// - `@return` what matched, to assemble; or the input left where the match ended, all of it if `Ty` missed
     pub(crate) fn run<Ty: Match>(input: &'a str) -> Result<Assembler<'a>, &'a str> {
-        let mut m = Matcher { inp: input, pos: 0, rpn: RPNList::new(), ckp: Checkpoint::default() };
+        let mut m = Matcher { inp: input, pos: 0, rpn: RPNList::new() };
         match m.choose(const { &Ty::INFO.all() }) {
             Failable::Pass if m.pos == input.len() => Ok(Assembler::new(m.rpn.finalize())),
             _ => Err(&input[m.pos..]),
@@ -66,7 +64,7 @@ impl<'a> Matcher<'a> {
         let Some(end) = rx.find(&self.inp[self.pos..]) else {
             return Failable::Miss;
         };
-        self.rpn.push(Tag::Text(&self.inp[self.pos..self.pos + end]), &mut self.ckp);
+        self.rpn.push(Tag::Text(&self.inp[self.pos..self.pos + end]), &mut self.rpn.ckpt());
         self.pos += end;
         Failable::Pass
     }
@@ -75,18 +73,18 @@ impl<'a> Matcher<'a> {
     /// - `group` the call's group
     /// - `@return` whether a variant matched; if none did, nothing it tried is kept
     pub fn choose(&mut self, group: &'static GroupInfo) -> Failable {
-        let (pos, ckp) = (self.pos, self.ckp);
+        let (pos, back) = (self.pos, self.rpn.ckpt());
         let mut set = group.bits;
         while set != 0 {
             let place = set.trailing_zeros() as usize;
             set &= set - 1;
             let item = &group.vars[place];
             if (item.func)(self) == Failable::Pass {
-                self.rpn.push(Tag::Case(item.numb), &mut self.ckp);
+                self.rpn.push(Tag::Case(item.numb), &mut self.rpn.ckpt());
                 return Failable::Pass;
             }
-            self.rpn.undo(ckp);
-            (self.pos, self.ckp) = (pos, ckp);
+            self.rpn.undo(back);
+            self.pos = pos;
         }
         Failable::Miss
     }
