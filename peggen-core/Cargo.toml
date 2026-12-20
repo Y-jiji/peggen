@@ -6,12 +6,3 @@ description = "PEG parsers generated from annotated Rust enums and structs. (run
 license     = "MIT OR Apache-2.0"
 keywords    = ["parser-tools", "parser", "compiler"]
 repository  = "https://github.com/Y-jiji/peggen"
-
-[dependencies]
-rustc-hash = { version = "2.1", default-features = false }
-hashbrown  = { version = "0.17", default-features = false }
-
-# Test knobs for the memo: `memo-all` stores every call, `memo-off` stores and looks up none.
-[features]
-memo-all = []
-memo-off = []

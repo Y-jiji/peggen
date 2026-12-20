@@ -1,9 +1,9 @@
 use alloc::vec::Vec;
 
 /// Stands for no node in `NodeId`: the front, or the end.
-const NO_NODE: usize = usize::MAX;
+const NONODE: usize = usize::MAX;
 
-/// A stored node of an `RPNList`, stable until `undo` drops it; `NodeId(NO_NODE)` is none.
+/// A stored node of an `RPNList`, stable until `undo` drops it; `NodeId(NONODE)` is none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NodeId(usize);
 
@@ -45,17 +45,17 @@ pub(crate) struct RPNReader<V> {
 impl Default for Checkpoint {
     /// The front of the empty list.
     fn default() -> Self {
-        Checkpoint { len: 0, cur: NodeId(NO_NODE), nxt: NodeId(NO_NODE) }
+        Checkpoint { len: 0, cur: NodeId(NONODE), nxt: NodeId(NONODE) }
     }
 }
 
 impl<V: Copy> RPNList<V> {
-    /// No nodes.
+    /// An empty list.
     pub(crate) fn new() -> Self {
-        RPNList { node: Vec::new(), last: NodeId(NO_NODE) }
+        RPNList { node: Vec::new(), last: NodeId(NONODE) }
     }
 
-    /// Its values from last to first.
+    /// A reader from the last value.
     pub(crate) fn finalize(self) -> RPNReader<V> {
         let next = self.last;
         RPNReader { list: self, next }
@@ -65,11 +65,11 @@ impl<V: Copy> RPNList<V> {
     /// Panics if `at`'s nodes are gone.
     pub(crate) fn push(&mut self, v: V, at: &mut Checkpoint) {
         let stored = self.node.len();
-        let fits = at.len <= stored && (at.cur.0 == NO_NODE || at.cur.0 < stored);
-        assert!(fits && (at.nxt.0 == NO_NODE || at.nxt.0 < stored), "peggen: `RPNList::push` got a gone checkpoint");
+        let fits = at.len <= stored && (at.cur.0 == NONODE || at.cur.0 < stored);
+        assert!(fits && (at.nxt.0 == NONODE || at.nxt.0 < stored), "peggen: `RPNList::push` got a gone checkpoint");
         self.node.push(RPNNode { prv: at.cur, val: v });
         match at.nxt {
-            NodeId(NO_NODE) => self.last = NodeId(stored),
+            NodeId(NONODE) => self.last = NodeId(stored),
             NodeId(nxt) => self.node[nxt].prv = NodeId(stored),
         }
         (at.len, at.cur) = (stored + 1, NodeId(stored));
@@ -88,20 +88,9 @@ impl<V: Copy> RPNList<V> {
         assert!(at.len <= self.node.len(), "peggen: `RPNList::undo` got a checkpoint whose nodes are gone");
         self.node.truncate(at.len);
         match at.nxt {
-            NodeId(NO_NODE) => self.last = at.cur,
+            NodeId(NONODE) => self.last = at.cur,
             NodeId(nxt) => self.node[nxt].prv = at.cur,
         }
-    }
-
-    /// `at`'s point with the current count, so `undo` to it keeps every value stored so far: a push-only checkpoint
-    /// made valid for `undo` again. Panics if a value was pushed at `at`'s point since its last change.
-    pub(crate) fn renew(&self, at: Checkpoint) -> Checkpoint {
-        let held = match at.nxt {
-            NodeId(NO_NODE) => self.last,
-            NodeId(nxt) => self.node[nxt].prv,
-        };
-        assert!(at.len <= self.node.len() && held == at.cur, "peggen: `RPNList::renew` got a point pushed at since");
-        Checkpoint { len: self.node.len(), ..at }
     }
 }
 
@@ -164,8 +153,8 @@ mod correct {
         }
     }
 
-    /// Pushes `run` through `at` as `Matcher` does: a repetition pushes `Open`, each item at the point after it in
-    /// front of the last, and `Many` after the first item that pushed.
+    /// Pushes `run` through `at` as a repetition would: `Open`, each item in front of the one before through
+    /// `ckpt`, a dropped attempt before some items, and `Many` after the first item that pushed.
     fn play(list: &mut RPNList<u32>, run: &[Run], at: &mut Checkpoint, seed: &mut u64) {
         for elem in run {
             match elem {
@@ -199,8 +188,7 @@ mod correct {
         }
     }
 
-    /// Fuzzes nested runs of values, repetitions (`Open`, each item in front of the last through `ckpt`, `Many` after
-    /// the first item that pushed) and failed attempts that `undo` drops; the reader gives the run's RPN from the end.
+    /// Fuzzes 20000 random runs; the reader gives each run's RPN from the end.
     #[test]
     fn stream() {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
