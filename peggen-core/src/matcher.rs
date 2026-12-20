@@ -42,7 +42,7 @@ impl<'a> Matcher<'a> {
     /// - `@return` what matched, to assemble; or the input left where the match ended, all of it if `Ty` missed
     pub(crate) fn run<Ty: Match>(input: &'a str) -> Result<Assembler<'a>, &'a str> {
         let mut m = Matcher { inp: input, pos: 0, rpn: RPNList::new(), ckp: Checkpoint::default() };
-        match m.choose(const { &Ty::INFO.every() }) {
+        match m.choose(const { &Ty::INFO.all() }) {
             Failable::Pass if m.pos == input.len() => Ok(Assembler::new(m.rpn.finalize())),
             _ => Err(&input[m.pos..]),
         }
@@ -80,8 +80,9 @@ impl<'a> Matcher<'a> {
         while set != 0 {
             let place = set.trailing_zeros() as usize;
             set &= set - 1;
-            if (group.vars[place].func)(self) == Failable::Pass {
-                self.rpn.push(Tag::Case(place as u8), &mut self.ckp);
+            let item = &group.vars[place];
+            if (item.func)(self) == Failable::Pass {
+                self.rpn.push(Tag::Case(item.numb), &mut self.ckp);
                 return Failable::Pass;
             }
             self.rpn.undo(ckp);

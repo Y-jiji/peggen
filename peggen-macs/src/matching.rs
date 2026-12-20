@@ -1,19 +1,19 @@
 use crate::automaton;
 use crate::syntax::{Elem, Grammar};
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 
 /// **emit** phase 1 of the grammar
 /// - `grammar` the checked grammar
-/// - `@return` `impl Match`, whose `INFO` holds each variant's name and a closure that matches its sequence
+/// - `@return` `impl Match`, whose `INFO` holds each variant's place, name, and a closure that matches its sequence
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let title = &grammar.title;
     let (ig, tg, wc) = grammar.param.split_for_impl();
-    let vars = grammar.cases.iter().map(|case| {
-        let name = case.title.to_string();
+    let vars = grammar.cases.iter().enumerate().map(|(numb, case)| {
+        let (numb, name) = (Literal::u8_unsuffixed(numb as u8), case.title.to_string());
         let steps = sequence(grammar, &case.parse.items);
-        quote!(::peggen::VariantInfo { name: #name, func: |m| { #steps ::peggen::Failable::Pass } })
+        quote!(::peggen::VariantInfo { numb: #numb, name: #name, func: |m| { #steps ::peggen::Failable::Pass } })
     });
     quote! {
         impl #ig ::peggen::Match for #title #tg #wc {
@@ -33,7 +33,7 @@ fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
 
 /// **express** the expression that matches one element
 /// - `grammar` the checked grammar
-/// - `elem` the element; a call's group comes from `every` or `select` in a `const` block spanned at its path
+/// - `elem` the element; a call's group comes from `all` or `select` in a `const` block spanned at its path
 /// - `@return` a `literal`, `regex` or `choose` call, or a group's block, giving its `Failable`
 fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
     match elem {
@@ -45,12 +45,12 @@ fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
                 m.regex(&PEGGEN_REGEX)
             })
         }
-        Elem::Field(_, ty) => quote!(m.choose(const { &<#ty as ::peggen::Match>::INFO.every() })),
+        Elem::Field(_, ty) => quote!(m.choose(const { &<#ty as ::peggen::Match>::INFO.all() })),
         Elem::Typed(path, names) => {
             let ty = if path.is_ident(&grammar.title) { quote!(Self) } else { quote!(#path) };
             let info = quote!(<#ty as ::peggen::Match>::INFO);
             let group = match names.is_empty() {
-                true => quote_spanned!(path.span()=> const { &#info.every() }),
+                true => quote_spanned!(path.span()=> const { &#info.all() }),
                 false => {
                     let names = names.iter().map(|name| name.to_string());
                     quote_spanned!(path.span()=> const { &#info.select(&[#(#names),*]) })

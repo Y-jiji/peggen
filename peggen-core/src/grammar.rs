@@ -21,17 +21,19 @@ pub struct GroupInfo {
 }
 
 /// **VariantInfo** the static facts of one variant
+/// - `numb` its place in declaration order
 /// - `name` its name
 /// - `func` matches it at the front of the input; does not undo
 pub struct VariantInfo {
+    pub numb: u8,
     pub name: &'static str,
     pub func: fn(m: &mut Matcher<'_>) -> Failable,
 }
 
 impl TypeInfo {
-    /// **every** the group of a bare call `Ty`, at compile time; panics unless the type has 1 to 128 variants
+    /// **all** the group of a bare call `Ty`, at compile time; panics unless the type has 1 to 128 variants
     /// - `@return` every variant
-    pub const fn every(&self) -> GroupInfo {
+    pub const fn all(&self) -> GroupInfo {
         let count = self.vars.len();
         assert!(count >= 1 && count <= 128, "peggen: a peggen type has 1 to 128 variants");
         GroupInfo { vars: self.vars, bits: u128::MAX >> (128 - count) }
