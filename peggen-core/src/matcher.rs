@@ -83,7 +83,7 @@ impl<'a> Matcher<'a> {
     #[inline]
     pub fn choose(&mut self, group: &'static GroupInfo) -> Failable {
         let start = self.pos;
-        if let Some(rx) = group.head {
+        if let Some(rx) = group.trimhead {
             self.skip(rx);
         }
         let (pos, back) = (self.pos, self.rpn.ckpt());
@@ -96,7 +96,7 @@ impl<'a> Matcher<'a> {
             self.pos = pos;
             Failable::Miss
         });
-        match (done, group.tail) {
+        match (done, group.trimtail) {
             (Failable::Pass, Some(rx)) => self.skip(rx),
             (Failable::Miss, _) => self.pos = start,
             _ => {}

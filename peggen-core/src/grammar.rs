@@ -13,8 +13,8 @@ pub trait Match {
 /// - `tail` the space a call of the type skips after it matched: its `space` under `trim = end`, else none
 pub struct TypeInfo {
     pub vars: &'static [VariantInfo],
-    pub head: Option<&'static Regex>,
-    pub tail: Option<&'static Regex>,
+    pub trimhead: Option<&'static Regex>,
+    pub trimtail: Option<&'static Regex>,
 }
 
 /// **GroupInfo** the static facts of a call's group, built at compile time where the call is
@@ -25,8 +25,8 @@ pub struct TypeInfo {
 pub struct GroupInfo {
     pub vars: &'static [VariantInfo],
     pub bits: u128,
-    pub head: Option<&'static Regex>,
-    pub tail: Option<&'static Regex>,
+    pub trimhead: Option<&'static Regex>,
+    pub trimtail: Option<&'static Regex>,
 }
 
 /// **VariantInfo** the static facts of one variant
@@ -45,7 +45,7 @@ impl TypeInfo {
     pub const fn all(&self) -> GroupInfo {
         let count = self.vars.len();
         assert!(count >= 1 && count <= 128, "peggen: a peggen type has 1 to 128 variants");
-        GroupInfo { vars: self.vars, bits: u128::MAX >> (128 - count), head: self.head, tail: self.tail }
+        GroupInfo { vars: self.vars, bits: u128::MAX >> (128 - count), trimhead: self.trimhead, trimtail: self.trimtail }
     }
 
     /// **select** the group of a call `Ty@{names}`, at compile time
@@ -64,7 +64,7 @@ impl TypeInfo {
             next = place + 1;
             item += 1;
         }
-        GroupInfo { vars: self.vars, bits, head: self.head, tail: self.tail }
+        GroupInfo { vars: self.vars, bits, trimhead: self.trimhead, trimtail: self.trimtail }
     }
 }
 
