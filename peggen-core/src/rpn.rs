@@ -1,24 +1,26 @@
 use alloc::vec::Vec;
 
-/// Stands for no node in `NodeId`: the front, or the end.
+/// **NONODE** no value, past either end of the list
 const NONODE: usize = usize::MAX;
 
-/// A stored node of an `RPNList`, stable until `undo` drops it; `NodeId(NONODE)` is none.
+/// **NodeId** a value stored in an `RPNList`, kept until an `undo` drops it
+/// - `0` its place in push order, or `NONODE` for none
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct NodeId(usize);
 
-/// **RPNNode** one stored value.
-/// * `prv` the node before it in list order, or none at the front.
-/// * `val` the value.
+/// **RPNNode** a stored value
+/// - `V` the value type
+/// - `prv` the value before it in the list, or none at the front
+/// - `val` the value
 struct RPNNode<V> {
     prv: NodeId,
     val: V,
 }
 
-/// **Checkpoint** a point of the list; `default` is the front of the empty list; equal ones act alike.
-/// * `len` the stored node count after its last `push`, or when `ckpt` made it.
-/// * `cur` the node it follows, or none at the front.
-/// * `nxt` the node it is in front of, or none at the end.
+/// **Checkpoint** a place in the list to insert at, and the time it was set; equal ones act alike
+/// - `len` the time: how many values were stored when it was set
+/// - `cur` the value just before the place, or none at the front
+/// - `nxt` the value just after the place, or none at the end
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Checkpoint {
     len: usize,
@@ -26,43 +28,49 @@ pub(crate) struct Checkpoint {
     nxt: NodeId,
 }
 
-/// **RPNList** the backward-linked list of docs/ARCH_RPN_LIST.md.
-/// * `node` every stored node, in push order; `undo` truncates it.
-/// * `last` the last node in list order, or none.
+/// **RPNList** a list that takes values at checkpoints and reads from its last value; see docs/ARCH_RPN_LIST.md
+/// - `V` the value type
+/// - `node` every stored value, in push order
+/// - `last` the last value in the list, or none
 pub(crate) struct RPNList<V> {
     node: Vec<RPNNode<V>>,
     last: NodeId,
 }
 
-/// **RPNReader** a finalized list's values from last to first.
-/// * `list` the list read.
-/// * `next` the next node to read, or none.
+/// **RPNReader** a finalized list, read from its last value to its first
+/// - `V` the value type
+/// - `list` the finalized list
+/// - `next` the value to give next, or none when done
 pub(crate) struct RPNReader<V> {
     list: RPNList<V>,
     next: NodeId,
 }
 
 impl Default for Checkpoint {
-    /// The front of the empty list.
+    /// **default** starts an empty list
+    /// - `@return` the empty list's only place, set before any push
     fn default() -> Self {
         Checkpoint { len: 0, cur: NodeId(NONODE), nxt: NodeId(NONODE) }
     }
 }
 
 impl<V: Copy> RPNList<V> {
-    /// An empty list.
+    /// **new** makes an empty list
+    /// - `@return` a list with no value
     pub(crate) fn new() -> Self {
         RPNList { node: Vec::new(), last: NodeId(NONODE) }
     }
 
-    /// A reader from the last value.
+    /// **finalize** ends inserting
+    /// - `@return` a reader of the values from last to first
     pub(crate) fn finalize(self) -> RPNReader<V> {
         let next = self.last;
         RPNReader { list: self, next }
     }
 
-    /// Puts `v` after `at.cur`, in front of `at.nxt`; `at` then points after `v` and holds the current count.
-    /// Panics if `at`'s nodes are gone.
+    /// **push** inserts `v` at `at`'s place; panics if fewer values are stored than when `at` was set
+    /// - `v` the value
+    /// - `at` a checkpoint whose place took no value since it was set; it then sits just after `v`, set now
     pub(crate) fn push(&mut self, v: V, at: &mut Checkpoint) {
         let stored = self.node.len();
         let fits = at.len <= stored && (at.cur.0 == NONODE || at.cur.0 < stored);
@@ -75,15 +83,16 @@ impl<V: Copy> RPNList<V> {
         (at.len, at.cur) = (stored + 1, NodeId(stored));
     }
 
-    /// `at`'s point, in front of the first value pushed since `at`'s last change, else in front of `at.nxt`, with
-    /// the current count.
+    /// **ckpt** the place just before the values inserted at `at` since it was set
+    /// - `at` a checkpoint whose place took every value pushed since it was set
+    /// - `@return` that place, set now; `at`'s place if nothing was pushed
     pub(crate) fn ckpt(&self, at: Checkpoint) -> Checkpoint {
         let nxt = if self.node.len() > at.len { NodeId(at.len) } else { at.nxt };
         Checkpoint { len: self.node.len(), cur: at.cur, nxt }
     }
 
-    /// Removes the values pushed since `at`'s last change and links `at.nxt` back to `at.cur`; invalidates the
-    /// checkpoints made after it. Panics if fewer nodes are stored than `at` counts.
+    /// **undo** puts the list back as it was when `at` was set; panics if fewer values are stored than then
+    /// - `at` a checkpoint whose place took every value pushed since it was set; later checkpoints become invalid
     pub(crate) fn undo(&mut self, at: Checkpoint) {
         assert!(at.len <= self.node.len(), "peggen: `RPNList::undo` got a checkpoint whose nodes are gone");
         self.node.truncate(at.len);
@@ -97,7 +106,8 @@ impl<V: Copy> RPNList<V> {
 impl<V: Copy> Iterator for RPNReader<V> {
     type Item = V;
 
-    /// The value at `next`, then the node before it.
+    /// **next** gives the next value, from the last toward the first
+    /// - `@return` the value, or none after the first
     fn next(&mut self) -> Option<V> {
         let node = self.list.node.get(self.next.0)?;
         self.next = node.prv;
@@ -110,17 +120,20 @@ mod correct {
     use super::{Checkpoint, RPNList};
     use alloc::vec::Vec;
 
-    /// **Run** one element of a fuzzed run.
-    /// * `Leaf` one value.
-    /// * `Many` a repetition's items, each a run.
-    /// * `Fail` a run pushed, then dropped by `undo`.
+    /// **Run** one step of a fuzzed run
+    /// - `Leaf` a value pushed
+    /// - `Many` a repetition, each item a run
+    /// - `Fail` a run pushed, then undone
     enum Run {
         Leaf(u32),
         Many(Vec<Vec<Run>>),
         Fail(Vec<Run>),
     }
 
-    /// A pseudo-random generator over `seed`.
+    /// **roll** draws a pseudo-random number
+    /// - `seed` the generator state
+    /// - `n` the bound
+    /// - `@return` a number below `n`
     fn roll(seed: &mut u64, n: u64) -> u64 {
         *seed ^= *seed << 13;
         *seed ^= *seed >> 7;
@@ -128,7 +141,10 @@ mod correct {
         *seed % n
     }
 
-    /// A random run, at most 4 deep.
+    /// **build** draws a random run
+    /// - `seed` the generator state
+    /// - `depth` how deep the run is nested; past 3, only values
+    /// - `@return` the run
     fn build(seed: &mut u64, depth: u32) -> Vec<Run> {
         (0..roll(seed, 4)).map(|_| match roll(seed, 10) {
             _ if depth > 3 => Run::Leaf(roll(seed, 9) as u32),
@@ -138,7 +154,9 @@ mod correct {
         }).collect()
     }
 
-    /// The RPN of `run` read from the end: `Many(n)` as `1000 + n`, `Open` as `999`.
+    /// **expect** the values `run` should leave, read from the last
+    /// - `run` the run; a repetition of `n` items reads `1000 + n`, its items from the first, then `999`
+    /// - `out` takes the values
     fn expect(run: &[Run], out: &mut Vec<u32>) {
         for elem in run.iter().rev() {
             match elem {
@@ -153,8 +171,11 @@ mod correct {
         }
     }
 
-    /// Pushes `run` through `at` as a repetition would: `Open`, each item in front of the one before through
-    /// `ckpt`, a dropped attempt before some items, and `Many` after the first item that pushed.
+    /// **play** pushes `run` at `at` as a parser would
+    /// - `list` the list
+    /// - `run` the run; a repetition of `n` items: `999`, each item in front of the one before, then `1000 + n`
+    /// - `at` the place; it then sits after the run
+    /// - `seed` adds a random attempt, undone, before some items
     fn play(list: &mut RPNList<u32>, run: &[Run], at: &mut Checkpoint, seed: &mut u64) {
         for elem in run {
             match elem {
@@ -188,7 +209,7 @@ mod correct {
         }
     }
 
-    /// Fuzzes 20000 random runs; the reader gives each run's RPN from the end.
+    /// **stream** for 20000 random runs, the reader gives the values each run should leave
     #[test]
     fn stream() {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
