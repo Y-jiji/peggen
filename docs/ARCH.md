@@ -1,60 +1,52 @@
 # Architecture
 
-We implement parsing in two stages: 
-- **Match** Parse text into RPN (reverse Polish notation)
-- **Assemble** Parse RPN into AST
+peggen parses in two stages:
+- **Match** reads the text into an RPN list (reverse Polish notation) of tags
+- **Assemble** reads the tags from the last and builds the value
 
 ## Match
 
-`Matcher` tracks the current progress of match stage. 
-It implements the semantics of the **operators** a **variant** can use. 
-Each variant is a sequence of combinations of terminal / repetition / choice / commit. 
+`Matcher` holds the match stage. A type's `Match::INFO` (`TypeInfo`) holds its elaborated variants
+([ELABORATE](./ARCH_ELABORATE.md)), and each `VariantInfo::func` matches one with the methods below.
 
-Matcher contains private fields: 
-- `inp`: input str
-- `pos`: next to read from input str
-- `err`: error messages
-- `rpn`: RPN stored using the RPN list
-- `ckp`: where the next tag goes in `rpn`
-- `stk`: call stack representing `(pos, err, rpn)` snapshots
-- `mem`: memorization
-- `hit`: whether a memo hit left a tag for `Matcher::end` to replay
+Matcher contains private fields:
+- `inp`: the input
+- `pos`: the next byte to read
+- `rpn`: the tags of what matched ([RPN](../peggen-core/src/rpn.rs))
 
-Matcher `m` public methods (for **operators**): 
-- **Terminal** `TERM` -> Regex `m.regex(&regex)?` / Literal `m.literal(&str)?` / Space `m.skip(&regex)?`
-- **Repetition** `REP SEP "+"` -> `m.repeat(min, max, |m| m.regex(SEP), |m| { TRANSLATE(REP) }, layout)?` /
-  Option `(REP)?` -> `m.maybe(|m| { TRANSLATE(REP) }, lead)?`; a leading one's count -> `m.many(count)` at its unit's end
-- **Choice** `Type@{V1, V2}` -> `m.choose::<Type, V1 | V2>()?`
-- **Commit** `BEFORE "%" AFTER` -> `TRANSLATE(BEFORE)`, then `TRANSLATE(AFTER)` with `Mismatch` as `Failure`
-
-Matcher `m` private methods:
-- **Snapshot** `m.snapshot()` (get `(pos, err, rpn)` checkpoints) 
-- **Rollback** `m.rollback(pos, err, rpn)` (take checkpoints of pos, err, rpn, go back to that state)
-- **Grow** `m.grow::<Type, Group>(start, seed, rounds)` (replay a stored growth)
+Matcher `m` public methods (for **operators**); each but `skip` gives `Failable::Pass` or `Failable::Miss`, and on
+`Miss` it leaves `pos` and `rpn` as they were:
+- **Terminal** literal `"…"` -> `m.literal(&str)`, which records nothing / regex `r"…"` -> `m.regex(&regex)`, which
+  records `Text`
+- **Space** between two elements, unless `_` -> `m.skip(&regex)`
+- **Choice** `Type` / `Type@{V1, V2}` -> `m.choose(&group)`: tries the group's elaborated variants in order; records
+  `Case`
+- **Option** `(…)?` -> `m.maybe(|m| …)`; records `Many` of 0 or 1
+- **Repetition** `(…) sep *` / `(…) sep +` -> `m.repeat(least, |m| sep, |m| item)`; records `Many` of the count
+- **Predicate** `(…)&` / `(…)!` -> `m.look(want, |m| …)`; records nothing
 
 ### Data Structures
 
 - **RPN List** [RPN](../peggen-core/src/rpn.rs)
-- **Call Stack** [STK](./ARCH_STACK.md)
 
 ### Semantics
 
 - **Original PEG** [PEG](./ARCH_PEG.md)
-- **Static Analysis** [STATIC](./ARCH_STATIC_ANALYSIS.md)
-- **Left Recursion** [LEFTREC](./ARCH_LEFTREC.md)
-- **Variant Filter** [VFILTER](./ARCH_VFILTER.md)
-- **Error Recovery** [ERROR](./ARCH_ERROR.md)
+- **Elaboration** [ELABORATE](./ARCH_ELABORATE.md)
 
-### Optimizations
-
-- **Memorization** [MEMO](./ARCH_MEMO.md)
-- **FIRST Set** [FIRST](./ARCH_FIRST.md)
+Not built yet; each gets its doc when it is: left recursion with variant groups, commit `%` with `#[error]`
+recovery, memorization, and FIRST sets.
 
 ## Assemble
 
-`Assembler` reads the RPN from its last tag ([RPN](../peggen-core/src/rpn.rs)).
+`Assembler` reads the tags from the last ([RPN](../peggen-core/src/rpn.rs)). A type's `Assemble::assemble` reads a
+`Case`, then the arm of that elaborated variant reads the variant's elements from the last:
+- **Terminal** a regex gives its text; a literal gives nothing
+- **Choice** a call assembles its type
+- **Group** `(… ; f)` calls `f` with the group's values
+- **Option** `(… ; f)?` reads `Many`, then calls `f` with `None` or `Some` of the item's values
+- **Repetition** `(… ; init ; fold) sep *` reads `Many` of `n`, then folds the `n` items, first to last, into
+  `init`; `sep`'s values are dropped
+- **Predicate** reads nothing
 
-- **Terminal** `TERM := "(" REGEX / LITERAL ";" CLOSURE ")" / REGEX / LITERAL` call `CLOSURE` to process the matched string or directly take the str with input lifetime. 
-- **Repetition** `REP := "(" PAT ";" INIT ";" FOLD ")"` call `INIT` and then `FOLD` assembled `PAT` repeatedly. 
-- **Choice** Assemble `Type` using its sequence recursively. 
-- **Commit** This is a no-op in assemble stage. It only provides a sense of "what is an error".
+With `extra = T`, each closure gets the extra value after its values.

@@ -29,7 +29,7 @@ R ← "+" R / ε
 
 ## Left Recursion
 
-The `choose` in [LEFTREC](./ARCH_LEFTREC.md) has the same property.
+peggen's left recursion, not built yet, grows a seed and has the same property.
 
 ```
 A ← B / "a" B "+"
