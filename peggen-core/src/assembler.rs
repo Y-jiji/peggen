@@ -52,6 +52,18 @@ impl<'a> Assembler<'a> {
             other => panic!("peggen: expected a regex's text at {}, found {:?}", self.place, other),
         }
     }
+
+    /// **many** takes the next match, an option's or a repetition's count; panics if it is not one
+    /// - `@return` how many items follow, first to last
+    pub fn many(&mut self) -> usize {
+        match self.stack.next() {
+            Some(Tag::Many(count)) => {
+                self.place += 1;
+                count
+            }
+            other => panic!("peggen: expected a count at {}, found {:?}", self.place, other),
+        }
+    }
 }
 
 /// **calls** defines one `callN` per line, giving a closure its arguments in one call, so their types are known

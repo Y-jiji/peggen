@@ -18,15 +18,17 @@ pub struct Matcher<'a> {
 /// - `'a` the input's lifetime
 /// - `Text` a regex match: the matched text
 /// - `Case` a variant match: its place in declaration order; its type follows from where it is read
+/// - `Many` how many items an option or a repetition matched; read before its items, which come first to last
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Tag<'a> {
     Text(&'a str),
     Case(u8),
+    Many(usize),
 }
 
 /// **Failable** how matching an element ended
 /// - `Pass` it matched; the next element goes on from where it ended
-/// - `Miss` it did not match; the enclosing choice undoes what it took
+/// - `Miss` it did not match; from a Matcher primitive, the Matcher is as it was before the call
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failable {
     Pass,
@@ -64,7 +66,7 @@ impl<'a> Matcher<'a> {
         let Some(end) = rx.find(&self.inp[self.pos..]) else {
             return Failable::Miss;
         };
-        self.rpn.push(Tag::Text(&self.inp[self.pos..self.pos + end]), &mut self.rpn.ckpt());
+        self.rpn.push(Tag::Text(&self.inp[self.pos..self.pos + end]));
         self.pos += end;
         Failable::Pass
     }
@@ -86,15 +88,16 @@ impl<'a> Matcher<'a> {
         if let (true, Some(rx)) = (group.trimhead, group.space) {
             self.skip(rx);
         }
-        let (pos, back) = (self.pos, self.rpn.ckpt());
+        let pos = self.pos;
         let done = group.each(|item| {
-            if (item.func)(self) == Failable::Pass {
-                self.rpn.push(Tag::Case(item.numb), &mut self.rpn.ckpt());
-                return Failable::Pass;
+            self.rpn.open();
+            let done = (item.func)(self);
+            self.rpn.close(done == Failable::Miss);
+            match done {
+                Failable::Pass => self.rpn.push(Tag::Case(item.numb)),
+                Failable::Miss => self.pos = pos,
             }
-            self.rpn.undo(back);
-            self.pos = pos;
-            Failable::Miss
+            done
         });
         match (done, group.trimtail, group.space) {
             (Failable::Pass, true, Some(rx)) => self.skip(rx),
@@ -102,5 +105,61 @@ impl<'a> Matcher<'a> {
             _ => {}
         }
         done
+    }
+
+    /// **maybe** matches `item` at most once, then records how many times: 1 or 0
+    /// - `Fx` the type of `item`
+    /// - `item` matches the option's group; on Miss, what it took may stay, and `maybe` undoes it
+    /// - `@return` `Pass`, as an option always matches
+    pub fn maybe<Fx: FnOnce(&mut Self) -> Failable>(&mut self, item: Fx) -> Failable {
+        let pos = self.pos;
+        self.rpn.open();
+        let done = item(self);
+        self.rpn.close(done == Failable::Miss);
+        let count = match done {
+            Failable::Pass => 1,
+            Failable::Miss => {
+                self.pos = pos;
+                0
+            }
+        };
+        self.rpn.push(Tag::Many(count));
+        Failable::Pass
+    }
+
+    /// **repeat** matches `item`, then `sep` and `item` again and again, until a round misses or eats nothing
+    /// - `Sx` the type of `sep`
+    /// - `Ix` the type of `item`
+    /// - `least` the fewest items: 0 for `*`, 1 for `+`
+    /// - `sep` matches what stands between two items; on Miss, what it took may stay, and `repeat` undoes it
+    /// - `item` matches one item; on Miss, what it took may stay, and `repeat` undoes it
+    /// - `@return` whether `least` items matched
+    pub fn repeat<Sx, Ix>(&mut self, least: usize, mut sep: Sx, mut item: Ix) -> Failable
+    where
+        Sx: FnMut(&mut Self) -> Failable,
+        Ix: FnMut(&mut Self) -> Failable,
+    {
+        let (start, mut count) = (self.pos, 0);
+        self.rpn.open();
+        loop {
+            let pos = self.pos;
+            self.rpn.open();
+            self.rpn.rewind();
+            let done = (count == 0 || sep(self) == Failable::Pass) && item(self) == Failable::Pass && self.pos != pos;
+            self.rpn.close(!done);
+            if !done {
+                self.pos = pos;
+                break;
+            }
+            count += 1;
+        }
+        let short = count < least;
+        self.rpn.close(short);
+        if short {
+            self.pos = start;
+            return Failable::Miss;
+        }
+        self.rpn.push(Tag::Many(count));
+        Failable::Pass
     }
 }

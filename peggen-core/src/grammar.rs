@@ -36,7 +36,7 @@ pub struct GroupInfo {
 /// **VariantInfo** the static facts of one variant
 /// - `numb` its place in declaration order
 /// - `name` its name
-/// - `func` matches it at the front of the input; does not undo
+/// - `func` matches it at the front of the input; on Miss, what it took may stay, and `choose` undoes it
 pub struct VariantInfo {
     pub numb: u8,
     pub name: &'static str,
