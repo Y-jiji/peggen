@@ -1,19 +1,21 @@
-use crate::syntax::{Apply, Elem, Fold, Grammar, Group};
+use crate::elaborate::ElaboratedVariant;
+use crate::syntax::{Apply, Elem, Grammar, Group};
 use proc_macro2::{Literal, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{Expr, Fields, Ident, Lifetime};
 
 /// **emit** phase 2 of the grammar
 /// - `grammar` the checked grammar
-/// - `@return` `impl Assemble` over the extra type, whose `assemble` takes the variant, then runs its `arm`
-pub fn emit(grammar: &Grammar) -> TokenStream {
+/// - `variants` its elaborated variants
+/// - `@return` `impl Assemble` over the extra type, whose `assemble` takes the elaborated variant, then runs its `arm`
+pub fn emit(grammar: &Grammar, variants: &[ElaboratedVariant]) -> TokenStream {
     let (ig, tg, input) = header(grammar);
     let extra = extra(grammar);
     let title = &grammar.title;
-    let arms = (0..grammar.cases.len()).map(|case| {
-        let body = arm(grammar, case, &input);
-        let case = Literal::u8_unsuffixed(case as u8);
-        quote! { #case => #body, }
+    let arms = variants.iter().enumerate().map(|(numb, variant)| {
+        let body = arm(grammar, variant, &input);
+        let numb = Literal::u8_unsuffixed(numb as u8);
+        quote! { #numb => #body, }
     });
     let name = title.to_string();
     quote! {
@@ -61,15 +63,15 @@ fn extra(grammar: &Grammar) -> TokenStream {
     }
 }
 
-/// **arm** the arm of one case
+/// **arm** the arm of one elaborated variant
 /// - `grammar` the checked grammar
-/// - `case` the case, by place
+/// - `variant` the elaborated variant, whose matches it reads; its variant's fields or closure build the value
 /// - `input` the input lifetime
 /// - `@return` a block that reads the case's matches from the last and builds it from its fields or its closure
-fn arm(grammar: &Grammar, case: usize, input: &Lifetime) -> TokenStream {
-    let entry = &grammar.cases[case];
+fn arm(grammar: &Grammar, variant: &ElaboratedVariant, input: &Lifetime) -> TokenStream {
+    let entry = &grammar.cases[variant.owner];
     let mut names = Vec::new();
-    let reads = backward(grammar, &entry.parse.items, false, input, &mut names);
+    let reads = backward(grammar, &variant.items, false, input, &mut names);
     let fields = entry.fields();
     let values = entry.parse.close.as_ref().map(|close| {
         let call = apply(grammar, &Expr::Closure(close.clone()), &names);
@@ -148,7 +150,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
 
 /// **grouped** the expression that reads a group's matches from the last and gives its value
 /// - `grammar` the checked grammar
-/// - `group` the group; a fold reads its items first to last, each `sep` after its item, and drops `sep`'s values
+/// - `group` the group; a taken `?` reads one item and a lacked `?` none, with no count recorded; folds go to `folded`
 /// - `input` the input lifetime
 /// - `@return` a block giving the value, or none for a predicate or a closure-free group in one, which record nothing
 fn grouped(grammar: &Grammar, group: &Group, input: &Lifetime) -> Option<TokenStream> {
@@ -158,46 +160,69 @@ fn grouped(grammar: &Grammar, group: &Group, input: &Lifetime) -> Option<TokenSt
         [one] => quote!(#one),
         many => quote!((#(#many),*)),
     };
-    let value = match &group.apply {
-        Apply::Looks(_) | Apply::Maybe(None) | Apply::Folds(Fold { close: None, .. }) => return None,
-        Apply::Plain => quote!({ #reads #tuple }),
+    let (close, count) = match &group.apply {
+        Apply::Plain => return Some(quote!({ #reads #tuple })),
         Apply::Close(close) => {
             let call = apply(grammar, close, &local);
-            quote!({ #reads #call })
+            return Some(quote!({ #reads #call }));
         }
-        Apply::Maybe(Some(close)) => {
-            let call = apply(grammar, close, &[quote!(peggen_found)]);
-            quote!({
-                let peggen_found = if assembler.many() == 1 {
-                    #reads
-                    ::core::option::Option::Some(#tuple)
-                } else {
-                    ::core::option::Option::None
-                };
-                #call
-            })
-        }
-        Apply::Folds(Fold { close: Some((start, merge)), delim, .. }) => {
-            let delim = delim.as_deref().map(|delim| element(grammar, delim, true, input, &mut Vec::new()));
-            let start = match grammar.setup.extra {
-                Some(_) => apply::<TokenStream>(grammar, start, &[]),
-                None => start.to_token_stream(),
-            };
-            let mut args = vec![quote!(&mut peggen_acc)];
-            args.extend(local.iter().map(|name| quote!(#name)));
-            let call = apply(grammar, merge, &args);
-            quote!({
-                let mut peggen_acc = #start;
-                for peggen_nth in 0..assembler.many() {
-                    #reads
-                    #call;
-                    if peggen_nth > 0 { #delim }
-                }
-                peggen_acc
-            })
-        }
+        Apply::Looks(_) => return None,
+        Apply::Folds(_) | Apply::Zeros(_) => return folded(grammar, group, input),
+        Apply::Maybe(close) => (close.as_ref()?, quote!(assembler.many())),
+        Apply::Given(close) => (close.as_ref()?, quote!(1)),
+        Apply::Lacks(close) => (close.as_ref()?, quote!(0)),
     };
-    Some(value)
+    let call = apply(grammar, close, &[quote!(peggen_found)]);
+    Some(quote!({
+        let peggen_found = if #count == 1 {
+            #reads
+            ::core::option::Option::Some(#tuple)
+        } else {
+            ::core::option::Option::None
+        };
+        #call
+    }))
+}
+
+/// **folded** the expression that reads a repetition's items from the last and folds them first to last
+/// - `grammar` the checked grammar
+/// - `group` the repetition; a lacked `*` reads no item; with `first`, its first item is read as `first`
+/// - `input` the input lifetime
+/// - `@return` a block giving the accumulator, or none for a closure-free repetition, which only stands in a predicate
+fn folded(grammar: &Grammar, group: &Group, input: &Lifetime) -> Option<TokenStream> {
+    let (fold, count) = match &group.apply {
+        Apply::Folds(fold) => (fold, quote!(assembler.many())),
+        Apply::Zeros(fold) => (fold, quote!(0)),
+        _ => return None,
+    };
+    let (start, merge) = fold.close.as_ref()?;
+    let mut local = Vec::new();
+    let mut reads = backward(grammar, &group.inner, true, input, &mut local);
+    let tuple = match local.as_slice() {
+        [one] => quote!(#one),
+        many => quote!((#(#many),*)),
+    };
+    if let Some(first) = &fold.first {
+        let head = backward(grammar, first, true, input, &mut Vec::new());
+        reads = quote! { let #tuple = if peggen_nth == 0 { #head #tuple } else { #reads #tuple }; };
+    }
+    let delim = fold.delim.as_deref().map(|delim| element(grammar, delim, true, input, &mut Vec::new()));
+    let start = match grammar.setup.extra {
+        Some(_) => apply::<TokenStream>(grammar, start, &[]),
+        None => start.to_token_stream(),
+    };
+    let mut args = vec![quote!(&mut peggen_acc)];
+    args.extend(local.iter().map(|name| quote!(#name)));
+    let call = apply(grammar, merge, &args);
+    Some(quote!({
+        let mut peggen_acc = #start;
+        for peggen_nth in 0..#count {
+            #reads
+            #call;
+            if peggen_nth > 0 { #delim }
+        }
+        peggen_acc
+    }))
 }
 
 /// **apply** a closure's call on values

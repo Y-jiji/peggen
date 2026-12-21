@@ -3,6 +3,7 @@ mod check;
 mod matching;
 mod assembling;
 mod automaton;
+mod elaborate;
 
 use proc_macro::TokenStream;
 
@@ -15,7 +16,8 @@ pub fn peggen(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut item = syn::parse_macro_input!(item as syn::Item);
     let output = syntax::grammar(attr.into(), &mut item).and_then(|mut grammar| {
         check::check(&mut grammar)?;
-        Ok((matching::emit(&grammar), assembling::emit(&grammar)))
+        let variants = elaborate::variants(&grammar)?;
+        Ok((matching::emit(&grammar, &variants), assembling::emit(&grammar, &variants)))
     });
     match output {
         Ok((phase1, phase2)) => quote::quote! { #item const _: () = { #phase1 #phase2 }; }.into(),

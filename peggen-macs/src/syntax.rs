@@ -64,6 +64,7 @@ pub struct Body {
 /// - `Bound` `var = (…)`: a group whose value is stored in `var`
 /// - `Group` `(…)` without `var =`: a group whose value goes to the enclosing closure
 /// - `Glued` `_`: no space is skipped between its two neighbors
+#[derive(Clone)]
 pub enum Elem {
     Plain(LitStr),
     Regex(LitStr),
@@ -77,6 +78,7 @@ pub enum Elem {
 /// **Group** a parenthesized sequence and what is done with its values
 /// - `inner` the sequence
 /// - `apply` what is done with the sequence's values
+#[derive(Clone)]
 pub struct Group {
     pub inner: Vec<Elem>,
     pub apply: Apply,
@@ -88,22 +90,32 @@ pub struct Group {
 /// - `Maybe` `(… ; f)?`, or `(…)?` if bare: matches the sequence at most once; `f` gets `Some` of its values or `None`
 /// - `Folds` `(… ; init ; fold) sep *` or `+`: matches the sequence as items and folds them first to last
 /// - `Looks` `(…)&` or `(…)!`: a predicate, inside which no group takes a closure; true for `&`, where it must match
+/// - `Given` a `(… ; f)?` an elaborated variant takes: matches as a plain group; `f` gets `Some` of its values
+/// - `Lacks` a `(… ; f)?` an elaborated variant lacks: matches as `(…)!`; `f` gets `None`
+/// - `Zeros` a `(… ; init ; fold) sep *` an elaborated variant lacks: matches as `(…)!`; gives `init`
+#[derive(Clone)]
 pub enum Apply {
     Plain,
     Close(Expr),
     Maybe(Option<Expr>),
     Folds(Fold),
     Looks(bool),
+    Given(Option<Expr>),
+    Lacks(Option<Expr>),
+    Zeros(Fold),
 }
 
 /// **Fold** a repetition's `init` and `fold`, `sep` and fewest items
 /// - `close` `init`, a closure on the extra value under `extra`, and `fold`, on `&mut` it and an item; none if bare
 /// - `delim` `sep`: one element between two items, with space skipped around it; its values are dropped
 /// - `least` the fewest items: 0 for `*`, 1 for `+`
+/// - `first` in an elaborated variant, the item's elaboration that the first item matches; later items match the item
+#[derive(Clone)]
 pub struct Fold {
     pub close: Option<(Expr, Expr)>,
     pub delim: Option<Box<Elem>>,
     pub least: usize,
+    pub first: Option<Vec<Elem>>,
 }
 
 /// **grammar** reads `#[peggen]`'s enum or struct and takes the `#[parse(…)]` attributes off it
@@ -301,7 +313,7 @@ fn suffix(input: ParseStream, bare: bool, folds: bool) -> syn::Result<Apply> {
             (_, true) => input.parse::<Token![+]>().map(|_| 1)?,
             _ => return Err(input.error("expected `*` or `+` after a repetition and its `sep`")),
         };
-        return Ok(Apply::Folds(Fold { close: None, delim, least }));
+        return Ok(Apply::Folds(Fold { close: None, delim, least, first: None }));
     }
     if ahead && !bare {
         return Err(input.error("a repetition needs `(… ; init ; fold)`"));

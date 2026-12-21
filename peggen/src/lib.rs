@@ -125,6 +125,22 @@ mod correct {
         Var(&'a str),
     }
 
+    /// **Lead** rules that start with `?`, `*` or `+`, which the macro splits into 6 elaborated variants
+    /// - `'a` the input's lifetime
+    /// - `Set` `$x = 1` or `= 1`: a leading `?`
+    /// - `Seq` `$x, $y #` or `#`: a leading `*` with a separator
+    /// - `Run` `$x @ @ ;`: a leading `+` whose item starts with a `?`
+    #[peggen(space = r" *")]
+    #[derive(Debug, PartialEq)]
+    enum Lead<'a> {
+        #[parse(_0 = (Name ; |found| found)? "=" _1 = (r"[0-9]" ; |digit: &str| digit.parse::<u8>().unwrap()))]
+        Set(Option<Name<'a>>, u8),
+        #[parse(_0 = (Name ; Vec::new() ; |list, name| list.push(name)) "," * "#")]
+        Seq(Vec<Name<'a>>),
+        #[parse(_0 = ((Name ; |found| found)? "@" ; Vec::new() ; |list, found| list.push(found)) + ";")]
+        Run(Vec<Option<Name<'a>>>),
+    }
+
     /// **intern** the place of `name` in `table`, which gets it if missing
     /// - `name` the name
     /// - `table` the names so far, each once
@@ -394,6 +410,55 @@ mod correct {
                 _ => None,
             };
             assert_eq!(parse::<Word, ()>(&text, &mut ()).ok(), want, "{text:?}");
+        }
+    }
+
+    /// **spell** writes a `Lead` as it reads
+    /// - `lead` the value
+    /// - `out` gets the text
+    /// - `gap` writes space around each token
+    fn spell(lead: &Lead, out: &mut String, gap: &mut dyn FnMut(&mut String)) {
+        let name = |name: &Name| format!("${}", name.0);
+        match lead {
+            Lead::Set(found, digit) => {
+                found.iter().for_each(|found| token(&name(found), out, gap));
+                token("=", out, gap);
+                token(&format!("{digit}"), out, gap);
+            }
+            Lead::Seq(list) => {
+                for (place, found) in list.iter().enumerate() {
+                    if place > 0 {
+                        token(",", out, gap);
+                    }
+                    token(&name(found), out, gap);
+                }
+                token("#", out, gap);
+            }
+            Lead::Run(list) => {
+                for found in list {
+                    found.iter().for_each(|found| token(&name(found), out, gap));
+                    token("@", out, gap);
+                }
+                token(";", out, gap);
+            }
+        }
+    }
+
+    /// **elaborate** for 20000 random `Lead`s, written with random space, `parse` reads each one back
+    #[test]
+    fn elaborate() {
+        let mut seed = 0x9B05_688C_2B3E_6C1F_u64;
+        let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
+        let pick = |seed: &mut u64| (roll(seed, 2) == 0).then(|| Name(word(seed)));
+        for _ in 0..20000 {
+            let lead = match roll(&mut seed, 3) {
+                0 => Lead::Set(pick(&mut seed), roll(&mut seed, 10) as u8),
+                1 => Lead::Seq((0..roll(&mut seed, 4)).map(|_| Name(word(&mut seed))).collect()),
+                _ => Lead::Run((0..=roll(&mut seed, 3)).map(|_| pick(&mut seed)).collect()),
+            };
+            let mut text = String::new();
+            spell(&lead, &mut text, &mut |out: &mut String| out.push_str(&" "[..roll(&mut seed, 2) as usize]));
+            assert_eq!(parse::<Lead, ()>(&text, &mut ()), Ok(lead), "{text:?}");
         }
     }
 }

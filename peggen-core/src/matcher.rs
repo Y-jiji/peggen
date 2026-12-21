@@ -17,7 +17,7 @@ pub struct Matcher<'a> {
 /// **Tag** one matched element, read after the elements inside it
 /// - `'a` the input's lifetime
 /// - `Text` a regex match: the matched text
-/// - `Case` a variant match: its place in declaration order; its type follows from where it is read
+/// - `Case` a variant match: its elaborated variant's `numb`; its type follows from where it is read
 /// - `Many` how many items an option or a repetition matched; read before its items, which come first to last
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Tag<'a> {

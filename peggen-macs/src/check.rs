@@ -30,7 +30,7 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
 /// **resolve** checks one sequence of a rule and turns its field names into `Elem::Field`
 /// - `grammar` the grammar
 /// - `case` the rule's case, by place
-/// - `elems` the sequence; rejected for an empty literal, a bad regex, an unknown own `@{…}` name, or `var = (…)&`
+/// - `elems` the sequence; rejected for an empty literal or item, a bad regex, an unknown `@{…}` name, or `var = (…)&`
 /// - `top` whether it is the rule's own sequence; inside a group or a fold's `sep`, `var = (…)` is rejected
 /// - `@return` nothing, or the first error
 fn resolve(grammar: &Grammar, case: usize, elems: &mut [Elem], top: bool) -> syn::Result<()> {
@@ -58,6 +58,10 @@ fn resolve(grammar: &Grammar, case: usize, elems: &mut [Elem], top: bool) -> syn
             }
             Elem::Bound(_, group) | Elem::Group(group) => {
                 resolve(grammar, case, &mut group.inner, false)?;
+                if matches!(group.apply, Apply::Maybe(_) | Apply::Folds(_)) && empty(&group.inner) {
+                    let text = "the item of a `?`, `*` or `+` must eat input; this one can match nothing";
+                    return Err(syn::Error::new(grammar.cases[case].title.span(), text));
+                }
                 if let Apply::Folds(fold) = &mut group.apply
                     && let Some(delim) = &mut fold.delim
                 {
@@ -143,12 +147,12 @@ fn rule(case: &Case) -> syn::Result<()> {
 
 /// **empty** whether a sequence can match nothing
 /// - `elems` the sequence
-/// - `@return` true if no element eats input: it has only `_`, `?`, `*`, `&`, `!`, and groups that can match nothing
+/// - `@return` true if no element eats input: only `_`, `?`, `*`, `&`, `!`, a lacked `?` or `*`, and such groups
 fn empty(elems: &[Elem]) -> bool {
     elems.iter().all(|elem| match elem {
         Elem::Plain(_) | Elem::Regex(_) | Elem::Typed(..) | Elem::Field(..) => false,
         Elem::Bound(_, group) | Elem::Group(group) => match &group.apply {
-            Apply::Maybe(_) | Apply::Looks(_) => true,
+            Apply::Maybe(_) | Apply::Looks(_) | Apply::Lacks(_) | Apply::Zeros(_) => true,
             Apply::Folds(fold) if fold.least == 0 => true,
             _ => empty(&group.inner),
         },

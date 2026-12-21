@@ -1,4 +1,5 @@
 use crate::automaton;
+use crate::elaborate::ElaboratedVariant;
 use crate::syntax::{Apply, Elem, Grammar, Group};
 use proc_macro2::{Literal, TokenStream};
 use quote::{quote, quote_spanned};
@@ -6,13 +7,14 @@ use syn::spanned::Spanned;
 
 /// **emit** phase 1 of the grammar
 /// - `grammar` the checked grammar
-/// - `@return` `static PEGGEN_SPACE` if `space` is set, then `impl Match`, whose `INFO` holds the variants and space
-pub fn emit(grammar: &Grammar) -> TokenStream {
+/// - `variants` its elaborated variants
+/// - `@return` `static PEGGEN_SPACE` if `space` is set, then `impl Match`, whose `INFO` holds `variants` and space
+pub fn emit(grammar: &Grammar, variants: &[ElaboratedVariant]) -> TokenStream {
     let title = &grammar.title;
     let (ig, tg, wc) = grammar.param.split_for_impl();
-    let vars = grammar.cases.iter().enumerate().map(|(numb, case)| {
-        let (numb, name) = (Literal::u8_unsuffixed(numb as u8), case.title.to_string());
-        let steps = sequence(grammar, &case.parse.items);
+    let vars = variants.iter().enumerate().map(|(numb, variant)| {
+        let (numb, name) = (Literal::u8_unsuffixed(numb as u8), grammar.cases[variant.owner].title.to_string());
+        let steps = sequence(grammar, &variant.items);
         quote!(::peggen::VariantInfo { numb: #numb, name: #name, func: |m| { #steps ::peggen::Failable::Pass } })
     });
     let setup = &grammar.setup;
@@ -94,15 +96,16 @@ fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
 
 /// **grouped** the expression that matches a group
 /// - `grammar` the checked grammar
-/// - `group` the group: `?` goes to `m.maybe`, `&` and `!` to `m.look`, `*` and `+` to `m.repeat`
+/// - `group` the group: `?` to `m.maybe`; `&`, `!`, a lacked `?` or `*` to `m.look`; `*`, `+` to `m.repeat`
 /// - `@return` a block, or a `maybe` or `repeat` call on closures that each match an item, giving its `Failable`
 fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
     let inner = sequence(grammar, &group.inner);
     let item = quote!(|m| { #inner ::peggen::Failable::Pass });
     let fold = match &group.apply {
-        Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass }),
+        Apply::Plain | Apply::Close(_) | Apply::Given(_) => return quote!({ #inner ::peggen::Failable::Pass }),
         Apply::Maybe(_) => return quote!(m.maybe(#item)),
         Apply::Looks(want) => return quote!(m.look(#want, #item)),
+        Apply::Lacks(_) | Apply::Zeros(_) => return quote!(m.look(false, #item)),
         Apply::Folds(fold) => fold,
     };
     let skip = grammar.setup.space.as_ref().map(|_| quote!(m.skip(&PEGGEN_SPACE);));
@@ -116,5 +119,16 @@ fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
         }
     };
     let least = fold.least;
-    quote!(m.repeat(#least, #sep, #item))
+    let Some(first) = &fold.first else {
+        return quote!(m.repeat(#least, #sep, #item));
+    };
+    let first = sequence(grammar, first);
+    quote!({
+        let mut peggen_head = true;
+        m.repeat(#least, #sep, |m| if ::core::mem::take(&mut peggen_head) {
+            #first ::peggen::Failable::Pass
+        } else {
+            #inner ::peggen::Failable::Pass
+        })
+    })
 }

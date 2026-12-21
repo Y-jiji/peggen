@@ -8,7 +8,7 @@ pub trait Match {
 }
 
 /// **TypeInfo** the static facts of a peggen type
-/// - `vars` its variants, in declaration order, 1 to 128
+/// - `vars` its elaborated variants, each variant's in a row, in declaration order, 1 to 128 (docs/ARCH_ELABORATE.md)
 /// - `space` its space regex, if any
 /// - `trimhead` whether a call of the type skips `space` before it
 /// - `trimtail` whether a call of the type skips `space` after it matched
@@ -20,8 +20,8 @@ pub struct TypeInfo {
 }
 
 /// **GroupInfo** the static facts of a call's group, built at compile time where the call is
-/// - `vars` the called type's variants
-/// - `bits` the variants the call tries: bit `n` for the variant at place `n`
+/// - `vars` the called type's elaborated variants
+/// - `bits` the elaborated variants the call tries: bit `n` for the one whose `numb` is `n`
 /// - `space` the called type's `space`
 /// - `trimhead` the called type's `trimhead`
 /// - `trimtail` the called type's `trimtail`
@@ -33,9 +33,9 @@ pub struct GroupInfo {
     pub trimtail: bool,
 }
 
-/// **VariantInfo** the static facts of one variant
-/// - `numb` its place in declaration order
-/// - `name` its name
+/// **VariantInfo** the static facts of one elaborated variant
+/// - `numb` its place in the type's `vars`, which `choose` records as `Case`
+/// - `name` its variant's name, which each elaborated variant of that variant has
 /// - `func` matches it at the front of the input; on Miss, what it took may stay, and `choose` undoes it
 pub struct VariantInfo {
     pub numb: u8,
@@ -44,8 +44,8 @@ pub struct VariantInfo {
 }
 
 impl TypeInfo {
-    /// **all** the group of a bare call `Ty`, at compile time; panics unless the type has 1 to 128 variants
-    /// - `@return` every variant
+    /// **all** the group of a bare call `Ty`, at compile time; panics unless it has 1 to 128 elaborated variants
+    /// - `@return` every elaborated variant
     pub const fn all(&self) -> GroupInfo {
         let count = self.vars.len();
         assert!(count >= 1 && count <= 128, "peggen: a peggen type has 1 to 128 variants");
@@ -55,7 +55,7 @@ impl TypeInfo {
 
     /// **select** the group of a call `Ty@{names}`, at compile time
     /// - `names` variants of the type, in declaration order, each once; else it panics
-    /// - `@return` those variants
+    /// - `@return` every elaborated variant of those variants
     pub const fn select(&self, names: &[&str]) -> GroupInfo {
         let (mut bits, mut next, mut item) = (0u128, 0, 0);
         while item < names.len() {
@@ -64,9 +64,12 @@ impl TypeInfo {
                 place += 1;
             }
             assert!(place < self.vars.len(), "peggen: a variant group names variants of its type in order, each once");
-            assert!(place < 128, "peggen: a variant group holds variants at places below 128 only");
-            bits |= 1 << place;
-            next = place + 1;
+            while place < self.vars.len() && same(self.vars[place].name, names[item]) {
+                assert!(place < 128, "peggen: a variant group holds variants at places below 128 only");
+                bits |= 1 << place;
+                place += 1;
+            }
+            next = place;
             item += 1;
         }
         GroupInfo { vars: self.vars, bits, space: self.space, trimhead: self.trimhead, trimtail: self.trimtail }
@@ -74,7 +77,7 @@ impl TypeInfo {
 }
 
 impl GroupInfo {
-    /// **each** feeds the group's variants, in declaration order, to `func` until one gives `Pass`
+    /// **each** feeds the group's elaborated variants, in order, to `func` until one gives `Pass`
     /// - `Fx` the type of `func`
     /// - `func` takes a variant and gives how it ended
     /// - `@return` `Pass` if a variant gave `Pass`, else `Miss`
