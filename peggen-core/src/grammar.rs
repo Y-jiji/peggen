@@ -19,15 +19,18 @@ pub struct TypeInfo {
     pub trimtail: bool,
 }
 
+/// **GROUPCAP** the most elaborated variants a group lists
+const GROUPCAP: usize = 128;
+
 /// **GroupInfo** the static facts of a call's group, built at compile time where the call is
-/// - `vars` the called type's elaborated variants
-/// - `bits` the elaborated variants the call tries: bit `n` for the one whose `numb` is `n`
+/// - `list` the elaborated variants the call tries, in order, in its first `size` places; the rest hold a filler
+/// - `size` how many elaborated variants the call tries
 /// - `space` the called type's `space`
 /// - `trimhead` the called type's `trimhead`
 /// - `trimtail` the called type's `trimtail`
 pub struct GroupInfo {
-    pub vars: &'static [VariantInfo],
-    pub bits: u128,
+    pub list: [&'static VariantInfo; GROUPCAP],
+    pub size: usize,
     pub space: Option<&'static Regex>,
     pub trimhead: bool,
     pub trimtail: bool,
@@ -44,35 +47,42 @@ pub struct VariantInfo {
 }
 
 impl TypeInfo {
-    /// **all** the group of a bare call `Ty`, at compile time; panics unless it has 1 to 128 elaborated variants
+    /// **all** a bare call `Ty`'s group, at compile time; panics unless it has 1 to `GROUPCAP` elaborated variants
     /// - `@return` every elaborated variant
     pub const fn all(&self) -> GroupInfo {
-        let count = self.vars.len();
-        assert!(count >= 1 && count <= 128, "peggen: a peggen type has 1 to 128 variants");
-        let bits = u128::MAX >> (128 - count);
-        GroupInfo { vars: self.vars, bits, space: self.space, trimhead: self.trimhead, trimtail: self.trimtail }
+        let (vars, size) = (self.vars, self.vars.len());
+        assert!(size >= 1 && size <= GROUPCAP, "peggen: a peggen type has 1 to GROUPCAP elaborated variants");
+        let mut list = [&vars[0]; GROUPCAP];
+        let mut place = 0;
+        while place < size {
+            list[place] = &vars[place];
+            place += 1;
+        }
+        GroupInfo { list, size, space: self.space, trimhead: self.trimhead, trimtail: self.trimtail }
     }
 
     /// **select** the group of a call `Ty@{names}`, at compile time
     /// - `names` variants of the type, in declaration order, each once; else it panics
-    /// - `@return` every elaborated variant of those variants
+    /// - `@return` every elaborated variant of those variants; panics past `GROUPCAP` of them
     pub const fn select(&self, names: &[&str]) -> GroupInfo {
-        let (mut bits, mut next, mut item) = (0u128, 0, 0);
+        let vars = self.vars;
+        let mut list = [&vars[0]; GROUPCAP];
+        let (mut size, mut next, mut item) = (0, 0, 0);
         while item < names.len() {
             let mut place = next;
-            while place < self.vars.len() && !same(self.vars[place].name, names[item]) {
+            while place < vars.len() && !same(vars[place].name, names[item]) {
                 place += 1;
             }
-            assert!(place < self.vars.len(), "peggen: a variant group names variants of its type in order, each once");
-            while place < self.vars.len() && same(self.vars[place].name, names[item]) {
-                assert!(place < 128, "peggen: a variant group holds variants at places below 128 only");
-                bits |= 1 << place;
-                place += 1;
+            assert!(place < vars.len(), "peggen: a variant group names variants of its type in order, each once");
+            while place < vars.len() && same(vars[place].name, names[item]) {
+                assert!(size < GROUPCAP, "peggen: a variant group lists at most GROUPCAP elaborated variants");
+                list[size] = &vars[place];
+                (size, place) = (size + 1, place + 1);
             }
             next = place;
             item += 1;
         }
-        GroupInfo { vars: self.vars, bits, space: self.space, trimhead: self.trimhead, trimtail: self.trimtail }
+        GroupInfo { list, size, space: self.space, trimhead: self.trimhead, trimtail: self.trimtail }
     }
 }
 
@@ -82,11 +92,8 @@ impl GroupInfo {
     /// - `func` takes a variant and gives how it ended
     /// - `@return` `Pass` if a variant gave `Pass`, else `Miss`
     pub fn each<Fx: FnMut(&'static VariantInfo) -> Failable>(&self, mut func: Fx) -> Failable {
-        let mut set = self.bits;
-        while set != 0 {
-            let place = set.trailing_zeros() as usize;
-            set &= set - 1;
-            if func(&self.vars[place]) == Failable::Pass {
+        for &item in &self.list[..self.size] {
+            if func(item) == Failable::Pass {
                 return Failable::Pass;
             }
         }
