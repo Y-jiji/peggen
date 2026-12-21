@@ -1,6 +1,6 @@
-use crate::syntax::{Elem, Grammar};
+use crate::syntax::{Apply, Elem, Grammar, Group};
 use proc_macro2::{Literal, Span, TokenStream};
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::{Expr, Fields, Ident, Lifetime};
 
 /// **emit** phase 2 of the grammar
@@ -133,14 +133,7 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
             read
         }
         Elem::Bound(_, inner) | Elem::Group(inner) => {
-            let mut local = Vec::new();
-            let reads = backward(grammar, &inner.inner, true, input, &mut local);
-            let value = match (&inner.close, local.as_slice()) {
-                (Some(close), _) => apply(grammar, close, &local),
-                (None, [one]) => quote!(#one),
-                (None, many) => quote!((#(#many),*)),
-            };
-            let value = quote!({ #reads #value });
+            let value = grouped(grammar, inner, input);
             if let Elem::Bound(name, _) = elem {
                 return quote! { let #name = #value; };
             }
@@ -151,12 +144,65 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
     quote! { let #fresh = #value; }
 }
 
+/// **grouped** the expression that reads a group's matches from the last and gives its value
+/// - `grammar` the checked grammar
+/// - `group` the group; a fold reads its items first to last, each `sep` after its item, and drops `sep`'s values
+/// - `input` the input lifetime
+/// - `@return` a block giving the value
+fn grouped(grammar: &Grammar, group: &Group, input: &Lifetime) -> TokenStream {
+    let mut local = Vec::new();
+    let reads = backward(grammar, &group.inner, true, input, &mut local);
+    let tuple = match local.as_slice() {
+        [one] => quote!(#one),
+        many => quote!((#(#many),*)),
+    };
+    match &group.apply {
+        Apply::Plain => quote!({ #reads #tuple }),
+        Apply::Close(close) => {
+            let call = apply(grammar, close, &local);
+            quote!({ #reads #call })
+        }
+        Apply::Maybe(close) => {
+            let call = apply(grammar, close, &[quote!(peggen_found)]);
+            quote!({
+                let peggen_found = if assembler.many() == 1 {
+                    #reads
+                    ::core::option::Option::Some(#tuple)
+                } else {
+                    ::core::option::Option::None
+                };
+                #call
+            })
+        }
+        Apply::Folds(fold) => {
+            let delim = fold.delim.as_deref().map(|delim| element(grammar, delim, true, input, &mut Vec::new()));
+            let start = match grammar.setup.extra {
+                Some(_) => apply::<TokenStream>(grammar, &fold.start, &[]),
+                None => fold.start.to_token_stream(),
+            };
+            let mut args = vec![quote!(&mut peggen_acc)];
+            args.extend(local.iter().map(|name| quote!(#name)));
+            let call = apply(grammar, &fold.merge, &args);
+            quote!({
+                let mut peggen_acc = #start;
+                for peggen_nth in 0..assembler.many() {
+                    #reads
+                    #call;
+                    if peggen_nth > 0 { #delim }
+                }
+                peggen_acc
+            })
+        }
+    }
+}
+
 /// **apply** a closure's call on values
 /// - `grammar` the checked grammar; under `extra = T`, `&mut *extra` goes after the values
+/// - `Tk` the type of a value's tokens
 /// - `closure` the closure
-/// - `values` the names of its arguments
+/// - `values` its arguments
 /// - `@return` `::peggen::callN(closure, values…)`, with `&mut *extra` last under `extra = T`
-fn apply(grammar: &Grammar, closure: &Expr, values: &[Ident]) -> TokenStream {
+fn apply<Tk: ToTokens>(grammar: &Grammar, closure: &Expr, values: &[Tk]) -> TokenStream {
     let mut args: Vec<TokenStream> = values.iter().map(|value| quote!(#value)).collect();
     if grammar.setup.extra.is_some() {
         args.push(quote!(&mut *extra));

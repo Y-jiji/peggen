@@ -74,12 +74,36 @@ pub enum Elem {
     Glued,
 }
 
-/// **Group** a parenthesized sequence
+/// **Group** a parenthesized sequence and what is done with its values
 /// - `inner` the sequence
-/// - `close` `(… ; closure)`: called on the sequence's values; without it, the values pass on as they are
+/// - `apply` what is done with the sequence's values
 pub struct Group {
     pub inner: Vec<Elem>,
-    pub close: Option<Expr>,
+    pub apply: Apply,
+}
+
+/// **Apply** what a group does with its values
+/// - `Plain` `(…)`: passes them on as they are
+/// - `Close` `(… ; f)`: calls `f` on them
+/// - `Maybe` `(… ; f)?`: matches the sequence at most once, then calls `f` on `Some` of its values or on `None`
+/// - `Folds` `(… ; init ; fold) sep *` or `+`: matches the sequence as items and folds them first to last
+pub enum Apply {
+    Plain,
+    Close(Expr),
+    Maybe(Expr),
+    Folds(Fold),
+}
+
+/// **Fold** a repetition's `init`, `fold`, `sep` and fewest items
+/// - `start` `init`: the first accumulator; under `extra = T`, a closure called on the extra value
+/// - `merge` `fold`: called on `&mut` the accumulator and an item's values
+/// - `delim` `sep`: one element between two items, with space skipped around it; its values are dropped
+/// - `least` the fewest items: 0 for `*`, 1 for `+`
+pub struct Fold {
+    pub start: Expr,
+    pub merge: Expr,
+    pub delim: Option<Box<Elem>>,
+    pub least: usize,
 }
 
 /// **grammar** reads `#[peggen]`'s enum or struct and takes the `#[parse(…)]` attributes off it
@@ -222,20 +246,39 @@ fn sequence(input: ParseStream) -> syn::Result<Vec<Elem>> {
     Ok(elems)
 }
 
-/// **group** reads `(…)` or `(… ; closure)`
+/// **group** reads `(…)`, `(… ; f)`, `(… ; f)?`, or `(… ; init ; fold)` with an optional `sep`, then `*` or `+`
 /// - `input` the tokens from the `(` on
 /// - `@return` the group
 fn group(input: ParseStream) -> syn::Result<Group> {
     let content;
     syn::parenthesized!(content in input);
     let inner = sequence(&content)?;
-    let mut close = None;
-    if content.peek(Token![;]) {
+    let mut exprs = Vec::new();
+    while content.peek(Token![;]) && exprs.len() < 2 {
         content.parse::<Token![;]>()?;
-        close = Some(content.parse::<Expr>()?);
+        exprs.push(content.parse::<Expr>()?);
     }
     if !content.is_empty() {
-        return Err(content.error("expected `)`: a group takes at most one `;`"));
+        return Err(content.error("expected `)`: a group takes at most two `;`"));
     }
-    Ok(Group { inner, close })
+    let mut exprs = exprs.into_iter();
+    let apply = match (exprs.next(), exprs.next()) {
+        (None, _) => Apply::Plain,
+        (Some(close), None) if input.peek(Token![?]) => {
+            input.parse::<Token![?]>()?;
+            Apply::Maybe(close)
+        }
+        (Some(close), None) => Apply::Close(close),
+        (Some(start), Some(merge)) => {
+            let bare = input.peek(Token![*]) || input.peek(Token![+]);
+            let delim = if bare { None } else { Some(Box::new(input.parse::<Elem>()?)) };
+            let least = match (input.peek(Token![*]), input.peek(Token![+])) {
+                (true, _) => input.parse::<Token![*]>().map(|_| 0)?,
+                (_, true) => input.parse::<Token![+]>().map(|_| 1)?,
+                _ => return Err(input.error("expected `*` or `+` after a fold and its `sep`")),
+            };
+            Apply::Folds(Fold { start, merge, delim, least })
+        }
+    };
+    Ok(Group { inner, apply })
 }

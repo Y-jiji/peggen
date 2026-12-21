@@ -1,5 +1,5 @@
 use crate::automaton;
-use crate::syntax::{Elem, Grammar};
+use crate::syntax::{Apply, Elem, Grammar, Group};
 use proc_macro2::{Literal, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
@@ -63,7 +63,7 @@ fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
 /// **express** the expression that matches one element
 /// - `grammar` the checked grammar
 /// - `elem` the element; a call's group comes from `all` or `select` in a `const` block spanned at its path
-/// - `@return` a `literal`, `regex` or `choose` call, or a group's block, giving its `Failable`
+/// - `@return` a `literal`, `regex` or `choose` call, or what `grouped` gives for a group, giving its `Failable`
 fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
     match elem {
         Elem::Plain(text) => quote!(m.literal(#text)),
@@ -87,10 +87,33 @@ fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
             };
             quote!(m.choose(#group))
         }
-        Elem::Bound(_, group) | Elem::Group(group) => {
-            let inner = sequence(grammar, &group.inner);
-            quote!({ #inner ::peggen::Failable::Pass })
-        }
+        Elem::Bound(_, group) | Elem::Group(group) => grouped(grammar, group),
         Elem::Glued => quote!(::peggen::Failable::Pass),
     }
+}
+
+/// **grouped** the expression that matches a group
+/// - `grammar` the checked grammar
+/// - `group` the group: `?` goes to `m.maybe`, `*` and `+` to `m.repeat`, with space skipped around `sep`
+/// - `@return` a block, or a `maybe` or `repeat` call on closures that each match an item, giving its `Failable`
+fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
+    let inner = sequence(grammar, &group.inner);
+    let item = quote!(|m| { #inner ::peggen::Failable::Pass });
+    let fold = match &group.apply {
+        Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass }),
+        Apply::Maybe(_) => return quote!(m.maybe(#item)),
+        Apply::Folds(fold) => fold,
+    };
+    let skip = grammar.setup.space.as_ref().map(|_| quote!(m.skip(&PEGGEN_SPACE);));
+    let sep = match (&fold.delim, &skip) {
+        (None, None) => quote!(|_| ::peggen::Failable::Pass),
+        (None, Some(skip)) => quote!(|m| { #skip ::peggen::Failable::Pass }),
+        (Some(delim), _) => {
+            let step = express(grammar, delim);
+            let step = quote!(if let ::peggen::Failable::Miss = #step { return ::peggen::Failable::Miss; });
+            quote!(|m| { #skip #step #skip ::peggen::Failable::Pass })
+        }
+    };
+    let least = fold.least;
+    quote!(m.repeat(#least, #sep, #item))
 }

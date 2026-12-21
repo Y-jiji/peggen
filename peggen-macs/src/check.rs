@@ -1,4 +1,4 @@
-use crate::syntax::{Case, Elem, Grammar};
+use crate::syntax::{Apply, Case, Elem, Grammar};
 use syn::{Ident, LitStr};
 
 /// **check** turns field names into `Elem::Field` and rejects, with a spanned error, what peggen cannot run
@@ -31,7 +31,7 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
 /// - `grammar` the grammar
 /// - `case` the rule's case, by place
 /// - `elems` the sequence; rejected for an empty literal, a regex `regex` rejects, or an unknown own `@{…}` name
-/// - `top` whether it is the rule's own sequence; inside a group, `var = (…)` is rejected
+/// - `top` whether it is the rule's own sequence; inside a group or a fold's `sep`, `var = (…)` is rejected
 /// - `@return` nothing, or the first error
 fn resolve(grammar: &Grammar, case: usize, elems: &mut [Elem], top: bool) -> syn::Result<()> {
     for elem in elems.iter_mut() {
@@ -53,7 +53,14 @@ fn resolve(grammar: &Grammar, case: usize, elems: &mut [Elem], top: bool) -> syn
                     return Err(syn::Error::new(name.span(), text));
                 }
             }
-            Elem::Bound(_, group) | Elem::Group(group) => resolve(grammar, case, &mut group.inner, false)?,
+            Elem::Bound(_, group) | Elem::Group(group) => {
+                resolve(grammar, case, &mut group.inner, false)?;
+                if let Apply::Folds(fold) = &mut group.apply
+                    && let Some(delim) = &mut fold.delim
+                {
+                    resolve(grammar, case, std::slice::from_mut(delim.as_mut()), false)?;
+                }
+            }
             _ => {}
         }
     }
@@ -133,11 +140,15 @@ fn rule(case: &Case) -> syn::Result<()> {
 
 /// **empty** whether a sequence can match nothing
 /// - `elems` the sequence
-/// - `@return` true if no element eats input: it has only `_` and groups, each of which can match nothing
+/// - `@return` true if no element eats input: it has only `_`, `?`, `*`, and groups each of which can match nothing
 fn empty(elems: &[Elem]) -> bool {
     elems.iter().all(|elem| match elem {
         Elem::Plain(_) | Elem::Regex(_) | Elem::Typed(..) | Elem::Field(..) => false,
-        Elem::Bound(_, group) | Elem::Group(group) => empty(&group.inner),
+        Elem::Bound(_, group) | Elem::Group(group) => match &group.apply {
+            Apply::Maybe(_) => true,
+            Apply::Folds(fold) if fold.least == 0 => true,
+            _ => empty(&group.inner),
+        },
         Elem::Glued => true,
     })
 }

@@ -24,6 +24,9 @@ mod correct {
     /// - `Var` `$x`, a field of a struct type
     /// - `Ref` `&$x`, a group of a struct type's variants, glued to its `&` by `_`
     /// - `Num` a number without leading zeros
+    /// - `List` `[a, b, …]`: a `*` with a `","` separator
+    /// - `Bag` `{a; b; …}`: a `+` with no separator, each item ending in `;`
+    /// - `Opt` `?a!` or `?!`: a `?`
     #[peggen(space = r"[ \n]*")]
     #[derive(Debug, PartialEq)]
     enum Expr<'a> {
@@ -41,6 +44,12 @@ mod correct {
         Ref(Name<'a>),
         #[parse(_0 = (r"0|[1-9][0-9]{0,5}" ; |x: &str| x.parse::<u32>().unwrap()))]
         Num(u32),
+        #[parse("[" _0 = (Expr ; Vec::new() ; |list, item| list.push(item)) "," * "]")]
+        List(Vec<Expr<'a>>),
+        #[parse("{" _0 = (Expr ";" ; Vec::new() ; |bag, item| bag.push(item)) + "}")]
+        Bag(Vec<Expr<'a>>),
+        #[parse("?" _0 = (Expr ; |found| found.map(Box::new))? "!")]
+        Opt(Option<Box<Expr<'a>>>),
     }
 
     /// **Name** `$x`: a struct with a lifetime
@@ -91,6 +100,15 @@ mod correct {
         Last(&'a str, usize),
     }
 
+    /// **Tab** `$x, $y, …`: names folded first to last, each with its place in the extra table, which holds each once
+    /// - `'a` the input's lifetime
+    /// - `0` each name and its place
+    #[peggen(space = r" *", extra = Vec<&'a str>)]
+    #[parse(_0 = (
+        Name ; |_| Vec::new() ; |list, name: Name<'a>, table| list.push((name.0, intern(name.0, table)))
+    ) "," +)]
+    struct Tab<'a>(Vec<(&'a str, usize)>);
+
     /// **intern** the place of `name` in `table`, which gets it if missing
     /// - `name` the name
     /// - `table` the names so far, each once
@@ -122,14 +140,17 @@ mod correct {
     /// - `@return` the expression
     fn draw(seed: &mut u64, depth: u32) -> Expr<'static> {
         let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
-        match roll(seed, if depth > 4 { 3 } else { 7 }) {
+        match roll(seed, if depth > 4 { 3 } else { 10 }) {
             0 => Expr::Num(roll(seed, 1000) as u32),
             1 => Expr::Var { name: Name(word(seed)) },
             2 => Expr::Ref(Name(word(seed))),
             3 => Expr::Pair(Box::new(draw(seed, depth + 1)), Box::new(draw(seed, depth + 1))),
             4 => Expr::Add(Box::new(draw(seed, depth + 1)), Box::new(draw(seed, depth + 1))),
             5 => (0..=roll(seed, 3)).fold(Expr::Num(roll(seed, 1000) as u32), |inner, _| Expr::Neg(Box::new(inner))),
-            _ => Expr::Wrap(Box::new(draw(seed, depth + 1))),
+            6 => Expr::Wrap(Box::new(draw(seed, depth + 1))),
+            7 => Expr::List((0..roll(seed, 4)).map(|_| draw(seed, depth + 1)).collect()),
+            8 => Expr::Bag((0..=roll(seed, 2)).map(|_| draw(seed, depth + 1)).collect()),
+            _ => Expr::Opt((roll(seed, 2) == 0).then(|| Box::new(draw(seed, depth + 1)))),
         }
     }
 
@@ -138,11 +159,6 @@ mod correct {
     /// - `out` gets the text
     /// - `gap` writes space where `Expr` allows it: around each token, but not inside `&$x`
     fn show(expr: &Expr, out: &mut String, gap: &mut dyn FnMut(&mut String)) {
-        let token = |text: &str, out: &mut String, gap: &mut dyn FnMut(&mut String)| {
-            gap(out);
-            out.push_str(text);
-            gap(out);
-        };
         match expr {
             Expr::Pair(a, b) | Expr::Add(a, b) => {
                 token("(", out, gap);
@@ -163,7 +179,45 @@ mod correct {
             Expr::Var { name } => token(&format!("${}", name.0), out, gap),
             Expr::Ref(name) => token(&format!("&${}", name.0), out, gap),
             Expr::Num(n) => token(&format!("{n}"), out, gap),
+            Expr::List(items) => series(items, false, out, gap),
+            Expr::Bag(items) => series(items, true, out, gap),
+            Expr::Opt(a) => {
+                token("?", out, gap);
+                if let Some(a) = a {
+                    show(a, out, gap);
+                }
+                token("!", out, gap);
+            }
         }
+    }
+
+    /// **token** writes `text`, with space around it as `gap` gives
+    /// - `text` the token
+    /// - `out` gets the text
+    /// - `gap` writes space
+    fn token(text: &str, out: &mut String, gap: &mut dyn FnMut(&mut String)) {
+        gap(out);
+        out.push_str(text);
+        gap(out);
+    }
+
+    /// **series** writes a list's or a bag's items between their brackets, as `Expr` reads them
+    /// - `items` the items
+    /// - `bag` whether they are a bag's, `{a; b;}`, else a list's, `[a, b]`
+    /// - `out` gets the text
+    /// - `gap` writes space where `Expr` allows it
+    fn series(items: &[Expr], bag: bool, out: &mut String, gap: &mut dyn FnMut(&mut String)) {
+        token(if bag { "{" } else { "[" }, out, gap);
+        for (place, item) in items.iter().enumerate() {
+            if place > 0 && !bag {
+                token(",", out, gap);
+            }
+            show(item, out, gap);
+            if bag {
+                token(";", out, gap);
+            }
+        }
+        token(if bag { "}" } else { "]" }, out, gap);
     }
 
     /// **roundtrip** for 20000 random expressions, written with random space, `parse` reads each one back
@@ -266,7 +320,7 @@ mod correct {
     #[test]
     fn mutation() {
         let mut seed = 0x2545_F491_4F6C_DD1D_u64;
-        let (mut kept, signs) = (0, b"()<>,+-&$09az");
+        let (mut kept, signs) = (0, b"()<>[]{},;+-?!&$09az");
         for _ in 0..20000 {
             let mut text = String::new();
             show(&draw(&mut seed, 0), &mut text, &mut |_| {});
@@ -288,5 +342,22 @@ mod correct {
             }
         }
         assert!(kept > 1000, "only {kept} edited texts parsed");
+    }
+
+    /// **fold** for 2000 random lists of names, `Tab` folds them first to last; `parse` rejects `{}`, a bag of none
+    #[test]
+    fn fold() {
+        assert!(parse::<Expr, ()>("{}", &mut ()).is_err());
+        let mut seed = 0xA54F_F53A_5F1D_36F1_u64;
+        for _ in 0..2000 {
+            let count = roll(&mut seed, 6) + 1;
+            let drawn: Vec<&str> = (0..count).map(|_| ["a", "zz", "abc", "q"][roll(&mut seed, 4) as usize]).collect();
+            let text = drawn.iter().map(|name| format!("${name}")).collect::<Vec<String>>().join(" , ");
+            let mut table = Vec::new();
+            let Tab(list) = parse::<Tab, Vec<&str>>(&text, &mut table).unwrap();
+            let mut first = Vec::new();
+            let want: Vec<(&str, usize)> = drawn.iter().map(|name| (*name, intern(name, &mut first))).collect();
+            assert_eq!((list, table), (want, first), "{text}");
+        }
     }
 }
