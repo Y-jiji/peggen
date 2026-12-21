@@ -94,7 +94,7 @@ fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
 
 /// **grouped** the expression that matches a group
 /// - `grammar` the checked grammar
-/// - `group` the group: `?` goes to `m.maybe`, `*` and `+` to `m.repeat`, with space skipped around `sep`
+/// - `group` the group: `?` goes to `m.maybe`, `&` and `!` to `m.look`, `*` and `+` to `m.repeat`
 /// - `@return` a block, or a `maybe` or `repeat` call on closures that each match an item, giving its `Failable`
 fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
     let inner = sequence(grammar, &group.inner);
@@ -102,6 +102,7 @@ fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
     let fold = match &group.apply {
         Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass }),
         Apply::Maybe(_) => return quote!(m.maybe(#item)),
+        Apply::Looks(want) => return quote!(m.look(#want, #item)),
         Apply::Folds(fold) => fold,
     };
     let skip = grammar.setup.space.as_ref().map(|_| quote!(m.skip(&PEGGEN_SPACE);));

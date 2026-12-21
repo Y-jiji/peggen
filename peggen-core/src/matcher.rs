@@ -162,4 +162,18 @@ impl<'a> Matcher<'a> {
         self.rpn.push(Tag::Many(count));
         Failable::Pass
     }
+
+    /// **look** matches `item`, then undoes it: a predicate, which takes no input and records nothing
+    /// - `Fx` the type of `item`
+    /// - `want` whether `item` must match, for `(…)&`, or must not, for `(…)!`
+    /// - `item` matches the predicate's group; what it took may stay, and `look` undoes it
+    /// - `@return` `Pass` if `item` matched as `want` says, else `Miss`; the Matcher is as before the call either way
+    pub fn look<Fx: FnOnce(&mut Self) -> Failable>(&mut self, want: bool, item: Fx) -> Failable {
+        let pos = self.pos;
+        self.rpn.open();
+        let found = item(self) == Failable::Pass;
+        self.rpn.close(true);
+        self.pos = pos;
+        if found == want { Failable::Pass } else { Failable::Miss }
+    }
 }

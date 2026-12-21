@@ -1,4 +1,4 @@
-use crate::syntax::{Apply, Elem, Grammar, Group};
+use crate::syntax::{Apply, Elem, Fold, Grammar, Group};
 use proc_macro2::{Literal, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
 use syn::{Expr, Fields, Ident, Lifetime};
@@ -107,7 +107,7 @@ fn backward(grammar: &Grammar, elems: &[Elem], group: bool, input: &Lifetime, na
 
 /// **element** statements that read one element's matches
 /// - `grammar` the checked grammar
-/// - `elem` the element; a literal passes its text on at a rule's top only; `_` passes nothing
+/// - `elem` the element; a literal passes its text on at a rule's top only; `_` and a predicate pass nothing
 /// - `group` whether it is inside a group
 /// - `input` the input lifetime
 /// - `names` gets the name of the value it passes on, if any
@@ -133,7 +133,9 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
             read
         }
         Elem::Bound(_, inner) | Elem::Group(inner) => {
-            let value = grouped(grammar, inner, input);
+            let Some(value) = grouped(grammar, inner, input) else {
+                return TokenStream::new();
+            };
             if let Elem::Bound(name, _) = elem {
                 return quote! { let #name = #value; };
             }
@@ -148,21 +150,22 @@ fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names:
 /// - `grammar` the checked grammar
 /// - `group` the group; a fold reads its items first to last, each `sep` after its item, and drops `sep`'s values
 /// - `input` the input lifetime
-/// - `@return` a block giving the value
-fn grouped(grammar: &Grammar, group: &Group, input: &Lifetime) -> TokenStream {
+/// - `@return` a block giving the value, or none for a predicate or a closure-free group in one, which record nothing
+fn grouped(grammar: &Grammar, group: &Group, input: &Lifetime) -> Option<TokenStream> {
     let mut local = Vec::new();
     let reads = backward(grammar, &group.inner, true, input, &mut local);
     let tuple = match local.as_slice() {
         [one] => quote!(#one),
         many => quote!((#(#many),*)),
     };
-    match &group.apply {
+    let value = match &group.apply {
+        Apply::Looks(_) | Apply::Maybe(None) | Apply::Folds(Fold { close: None, .. }) => return None,
         Apply::Plain => quote!({ #reads #tuple }),
         Apply::Close(close) => {
             let call = apply(grammar, close, &local);
             quote!({ #reads #call })
         }
-        Apply::Maybe(close) => {
+        Apply::Maybe(Some(close)) => {
             let call = apply(grammar, close, &[quote!(peggen_found)]);
             quote!({
                 let peggen_found = if assembler.many() == 1 {
@@ -174,15 +177,15 @@ fn grouped(grammar: &Grammar, group: &Group, input: &Lifetime) -> TokenStream {
                 #call
             })
         }
-        Apply::Folds(fold) => {
-            let delim = fold.delim.as_deref().map(|delim| element(grammar, delim, true, input, &mut Vec::new()));
+        Apply::Folds(Fold { close: Some((start, merge)), delim, .. }) => {
+            let delim = delim.as_deref().map(|delim| element(grammar, delim, true, input, &mut Vec::new()));
             let start = match grammar.setup.extra {
-                Some(_) => apply::<TokenStream>(grammar, &fold.start, &[]),
-                None => fold.start.to_token_stream(),
+                Some(_) => apply::<TokenStream>(grammar, start, &[]),
+                None => start.to_token_stream(),
             };
             let mut args = vec![quote!(&mut peggen_acc)];
             args.extend(local.iter().map(|name| quote!(#name)));
-            let call = apply(grammar, &fold.merge, &args);
+            let call = apply(grammar, merge, &args);
             quote!({
                 let mut peggen_acc = #start;
                 for peggen_nth in 0..assembler.many() {
@@ -193,7 +196,8 @@ fn grouped(grammar: &Grammar, group: &Group, input: &Lifetime) -> TokenStream {
                 peggen_acc
             })
         }
-    }
+    };
+    Some(value)
 }
 
 /// **apply** a closure's call on values

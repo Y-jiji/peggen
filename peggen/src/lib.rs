@@ -109,6 +109,22 @@ mod correct {
     ) "," +)]
     struct Tab<'a>(Vec<(&'a str, usize)>);
 
+    /// **Word** a word, which predicates tell apart; their insides use `?`, `*` and `+` with no closure
+    /// - `'a` the input's lifetime
+    /// - `Key` `let`, which no letter may follow: a `!` over a `+`
+    /// - `Fun` a name, then `(`, which an `&` checks, through a `?`, a `*` and a regex, and leaves for `"("` to take
+    /// - `Var` a name, which no `(` may follow: a `!` over a `+` with a `","` separator
+    #[peggen]
+    #[derive(Debug, PartialEq)]
+    enum Word<'a> {
+        #[parse("let" ((r"[a-z]") +)!)]
+        Key,
+        #[parse(_0 = (r"[a-z]+") (("e")? ("t") * r"[(]")& "(")]
+        Fun(&'a str),
+        #[parse(_0 = (r"[a-z]+") ((r"[(]") "," +)!)]
+        Var(&'a str),
+    }
+
     /// **intern** the place of `name` in `table`, which gets it if missing
     /// - `name` the name
     /// - `table` the names so far, each once
@@ -358,6 +374,26 @@ mod correct {
             let mut first = Vec::new();
             let want: Vec<(&str, usize)> = drawn.iter().map(|name| (*name, intern(name, &mut first))).collect();
             assert_eq!((list, table), (want, first), "{text}");
+        }
+    }
+
+    /// **look** for 20000 random texts of `l`, `e`, `t` and `(`, `parse` reads the `Word` the predicates pick, or none
+    #[test]
+    fn look() {
+        let mut seed = 0x510E_527F_ADE6_82D1_u64;
+        for _ in 0..20000 {
+            let signs = ['l', 'e', 't', '('];
+            let text: String = (0..roll(&mut seed, 6)).map(|_| signs[roll(&mut seed, 4) as usize]).collect();
+            let size = text.bytes().take_while(u8::is_ascii_lowercase).count();
+            let (name, rest) = text.split_at(size);
+            let want = match (name, rest) {
+                ("let", _) => rest.is_empty().then_some(Word::Key),
+                ("", _) => None,
+                (_, "(") => Some(Word::Fun(name)),
+                (_, "") => Some(Word::Var(name)),
+                _ => None,
+            };
+            assert_eq!(parse::<Word, ()>(&text, &mut ()).ok(), want, "{text:?}");
         }
     }
 }

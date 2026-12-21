@@ -36,7 +36,7 @@ None of these occurs in the workload.
 
 ### Lookahead
 
-SQLite's tokenizer looks at the token after `WINDOW` and `OVER` to decide whether each is a keyword. It also reads a number or a word up to its last identifier character. peggen's regexes have no lookahead.
+SQLite's tokenizer looks at the token after `WINDOW` and `OVER` to decide whether each is a keyword. It also reads a number or a word up to its last identifier character. peggen's regexes have no lookahead, and the bench grammar uses no predicates.
 - `SELECT a window FROM t`: SQLite reads `window` as an alias. peggen rejects it.
 - `SELECT 1 FROM (SELECT 1) over LEFT JOIN t`: SQLite reads `over` as the keyword and fails. peggen reads it as an alias and accepts.
 - `select$a` and `SELECT 1é`: SQLite reads `select$a` and `1é` as one token each and fails. peggen reads two tokens and accepts.
