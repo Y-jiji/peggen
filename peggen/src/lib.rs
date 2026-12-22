@@ -2,7 +2,7 @@
 pub use peggen_core::{Assemble, Assembler, CallInfo, CallPredictor, Failable, GroupAnalysis, GroupPredictor, Matcher, Pattern, PatternInfo, Regex, TypeAnalysis, TypeInfo, VariantAnalysis, VariantInfo, VariantPredictor, call0, call1, call10, call11, call12, call13, call2, call3, call4, call5, call6, call7, call8, call9, parse};
 /// **peggen** the macro; a call `Ty@{…}` that reaches `Ty` before eating input, naming a variant outside it, fails
 /// ```compile_fail,E0080
-/// #[peggen::peggen]
+/// #[peggen::peggen(root)]
 /// enum Bad {
 ///     #[parse(Bad "+" r"[0-9]")]
 ///     Add,
@@ -41,7 +41,7 @@ mod correct {
     /// - `List` `[a, b, …]`: a `*` with a `","` separator
     /// - `Bag` `{a; b; …}`: a `+` with no separator, each item ending in `;`
     /// - `Opt` `?a!` or `?!`: a `?`
-    #[peggen(space = r"[ \n]*")]
+    #[peggen(root, space = r"[ \n]*")]
     #[derive(Debug, PartialEq)]
     enum Expr<'a> {
         #[parse("(" _0 = (Expr ; Box::new) "," _1 = (Expr ; Box::new) ")")]
@@ -97,7 +97,7 @@ mod correct {
     /// - `'a` the input's lifetime
     /// - `head` the `Head`
     /// - `tail` the `Tail`
-    #[peggen]
+    #[peggen(root)]
     #[parse("[" head tail "]")]
     struct Edge<'a> {
         head: Head<'a>,
@@ -108,7 +108,7 @@ mod correct {
     /// - `'a` the input's lifetime
     /// - `More` a name, its place, then the rest, read by a group closure; built by an end-of-rule closure
     /// - `Last` the last name and its place, built by an end-of-rule closure
-    #[peggen(space = r" *", extra = Vec<&'a str>)]
+    #[peggen(root, space = r" *", extra = Vec<&'a str>)]
     enum Seq<'a> {
         #[parse(
             Name "," (Seq ; |rest, _| Box::new(rest))
@@ -122,7 +122,7 @@ mod correct {
     /// **Tab** `$x, $y, …`: names folded first to last, each with its place in the extra table, which holds each once
     /// - `'a` the input's lifetime
     /// - `0` each name and its place
-    #[peggen(space = r" *", extra = Vec<&'a str>)]
+    #[peggen(root, space = r" *", extra = Vec<&'a str>)]
     #[parse(_0 = (
         Name ; |_| Vec::new() ; |list, name: Name<'a>, table| list.push((name.0, intern(name.0, table)))
     ) "," +)]
@@ -133,7 +133,7 @@ mod correct {
     /// - `Set` `$x = 1` or `= 1`: a leading `?`
     /// - `Seq` `$x, $y #` or `#`: a leading `*` with a separator
     /// - `Run` `$x @ @ ;`: a leading `+` whose item starts with a `?`
-    #[peggen(space = r" *")]
+    #[peggen(root, space = r" *")]
     #[derive(Debug, PartialEq)]
     enum Lead<'a> {
         #[parse(_0 = (Name ; |found| found)? "=" _1 = (r"[0-9]" ; |digit: &str| digit.parse::<u8>().unwrap()))]
@@ -158,7 +158,7 @@ mod correct {
     /// **Row** `$x, $y $z`: names with `,` or nothing between two, as `(",")?`, a `sep` that leaves no record
     /// - `'a` the input's lifetime
     /// - `0` the names
-    #[peggen(space = r" *")]
+    #[peggen(root, space = r" *")]
     #[derive(Debug, PartialEq)]
     #[parse(_0 = (Name ; Vec::new() ; |list, name| list.push(name)) (",")? +)]
     struct Row<'a>(Vec<Name<'a>>);
@@ -166,7 +166,7 @@ mod correct {
     /// **Cut** `$x;$y,$z`: names with `,` or `;` between two, as `r"[,;]"`, a `sep` whose text is dropped
     /// - `'a` the input's lifetime
     /// - `0` the names
-    #[peggen(space = r" *")]
+    #[peggen(root, space = r" *")]
     #[derive(Debug, PartialEq)]
     #[parse(_0 = (Name ; Vec::new() ; |list, name| list.push(name)) r"[,;]" +)]
     struct Cut<'a>(Vec<Name<'a>>);
@@ -189,7 +189,7 @@ mod correct {
     /// **Hard** a `Gap` or a `Held`, then `!`, with no space of its own
     /// - `Lean` `a b_c !`: the `Gap`, whose call needs space after it
     /// - `Firm` ` <x>!`: the `Held`
-    #[peggen]
+    #[peggen(root)]
     #[derive(Debug, PartialEq)]
     enum Hard {
         #[parse(_0 = (Gap) "!")]
@@ -496,7 +496,8 @@ mod correct {
     #[test]
     fn leading() {
         const FOUND: (usize, [u8; 32], [u8; 32]) = {
-            let found = TypeInfo::of::<Lead<'static>>().all().analyze();
+            let mut found = TypeInfo::of::<Lead<'static>>().all();
+            found.analyze();
             (found.pairsize, found.leadbyte, found.pairlist[0].tailbyte)
         };
         assert_eq!(FOUND, (1, bits(b" #$=@"), bits(b" #,=@")));
@@ -526,19 +527,24 @@ mod correct {
     #[test]
     fn reach() {
         const FOUND: (usize, [&str; 2], [u8; 32], [[u8; 32]; 2]) = {
-            let found = TypeInfo::of::<Sum>().select(&["Add", "Num"]).analyze();
+            let mut found = TypeInfo::of::<Sum>().select(&["Add", "Num"]);
+            found.analyze();
             let (one, two) = (&found.pairlist[0], &found.pairlist[1]);
             (found.pairsize, [one.pairinfo.name, two.pairinfo.name], found.leadbyte, [one.nextbyte, two.nextbyte])
         };
         assert_eq!(FOUND, (2, ["Add", "Num"], bits(b" 0123456789"), [bits(b" +"), [0; 32]]));
-        const PIN: [u8; 32] = TypeInfo::of::<Pin>().all().analyze().leadbyte;
+        const PIN: [u8; 32] = { let mut found = TypeInfo::of::<Pin>().all(); found.analyze(); found.leadbyte };
         assert_eq!(PIN, bits(b" <"));
     }
 
     /// **first** for 20000 random expressions, written with random space, their first byte is in `leadbyte`
     #[test]
     fn first() {
-        const LEAD: [u8; 32] = TypeInfo::of::<Expr<'static>>().all().analyze().leadbyte;
+        const LEAD: [u8; 32] = {
+            let mut found = TypeInfo::of::<Expr<'static>>().all();
+            found.analyze();
+            found.leadbyte
+        };
         let mut seed = 0x1F83_D9AB_FB41_BD6B_u64;
         for _ in 0..20000 {
             let expr = draw(&mut seed, 0);
@@ -575,8 +581,9 @@ mod correct {
     #[test]
     fn strict() {
         const FOUND: (usize, [u8; 32], [u8; 32], [u8; 32], usize) = {
-            let (hard, held) = (TypeInfo::of::<Hard>().all().analyze(), TypeInfo::of::<Held>().all().analyze());
-            let late = TypeInfo::of::<Late>().all().analyze();
+            let (mut hard, mut held) = (TypeInfo::of::<Hard>().all(), TypeInfo::of::<Held>().all());
+            let mut late = TypeInfo::of::<Late>().all();
+            (hard.analyze(), held.analyze(), late.analyze());
             (hard.pairsize, hard.leadbyte, hard.pairlist[0].tailbyte, held.leadbyte, late.pairsize)
         };
         assert_eq!(FOUND, (1, bits(b" a"), bits(b" "), bits(b" "), 0));
