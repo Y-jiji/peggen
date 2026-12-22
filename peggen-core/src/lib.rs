@@ -2,7 +2,7 @@
 
 extern crate alloc;
 mod rpn;
-mod grammar;    pub use grammar::{Match, TypeInfo, GroupInfo, VariantInfo};
+mod grammar;    pub use grammar::{Match, TypeInfo, GroupInfo, GroupAnalysis, VariantInfo, VariantAnalysis, CallInfo};
 mod dfa;        pub use dfa::Regex;
 mod matcher;    pub use matcher::{Matcher, Failable};
 mod assembler;  pub use assembler::{Assemble, Assembler, call0, call1, call10, call11, call12, call13, call2, call3, call4, call5, call6, call7, call8, call9};

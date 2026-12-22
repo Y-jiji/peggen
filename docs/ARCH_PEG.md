@@ -6,7 +6,7 @@ Ford's PEG takes following as expression:
 - **Sequence** `e1 e2` (parse `e1`, then parse `e2`)
 - **Choice** `e1 / e2` (try parse `e1` or `e2`)
 - **Repetition** `e*` (parse `e` until you cannot take more)
-- **Predicate** `&e` and `!e`, the and-predicate and the not-predicate (peggen writes `(e)&` and `(e)!`; neither takes input or records anything)
+- **Predicate** `&e` and `!e`, the and-predicate and the not-predicate; peggen has none
 
 In paper, it does not support left recursion. WLOG, every non-terminal is a multi-choice of sequence. 
 

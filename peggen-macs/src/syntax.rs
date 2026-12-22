@@ -89,33 +89,23 @@ pub struct Group {
 /// - `Close` `(… ; f)`: calls `f` on them
 /// - `Maybe` `(… ; f)?`, or `(…)?` if bare: matches the sequence at most once; `f` gets `Some` of its values or `None`
 /// - `Folds` `(… ; init ; fold) sep *` or `+`: matches the sequence as items and folds them first to last
-/// - `Looks` `(…)&` or `(…)!`: a predicate, inside which no group takes a closure; true for `&`, where it must match
-/// - `Given` a `(… ; f)?` an elaborated variant takes: matches as a plain group; `f` gets `Some` of its values
-/// - `Lacks` a `(… ; f)?` an elaborated variant lacks: matches as `(…)!`; `f` gets `None`
-/// - `Zeros` a `(… ; init ; fold) sep *` an elaborated variant lacks: matches as `(…)!`; gives `init`
 #[derive(Clone)]
 pub enum Apply {
     Plain,
     Close(Expr),
     Maybe(Option<Expr>),
     Folds(Fold),
-    Looks(bool),
-    Given(Option<Expr>),
-    Lacks(Option<Expr>),
-    Zeros(Fold),
 }
 
 /// **Fold** a repetition's `init` and `fold`, `sep` and fewest items
 /// - `close` `init`, a closure on the extra value under `extra`, and `fold`, on `&mut` it and an item; none if bare
 /// - `delim` `sep`: one element between two items, with space skipped around it; its values are dropped
 /// - `least` the fewest items: 0 for `*`, 1 for `+`
-/// - `first` in an elaborated variant, the item's elaboration that the first item matches; later items match the item
 #[derive(Clone)]
 pub struct Fold {
     pub close: Option<(Expr, Expr)>,
     pub delim: Option<Box<Elem>>,
     pub least: usize,
-    pub first: Option<Vec<Elem>>,
 }
 
 /// **grammar** reads `#[peggen]`'s enum or struct and takes the `#[parse(…)]` attributes off it
@@ -209,7 +199,7 @@ impl Parse for Body {
 
 /// **element** reads one element
 /// - `input` the tokens from the element on
-/// - `bare` whether it stands in a predicate or a `sep`, where no group takes a closure
+/// - `bare` whether it stands in a `sep`, where no group takes a closure
 /// - `@return` the element
 fn element(input: ParseStream, bare: bool) -> syn::Result<Elem> {
     if input.peek(LitStr) {
@@ -248,7 +238,7 @@ fn element(input: ParseStream, bare: bool) -> syn::Result<Elem> {
 
 /// **sequence** reads elements up to `;`, a closure or the end
 /// - `input` the tokens from the first element on
-/// - `bare` whether it stands in a predicate or a `sep`
+/// - `bare` whether it stands in a `sep`
 /// - `@return` the elements
 fn sequence(input: ParseStream, bare: bool) -> syn::Result<Vec<Elem>> {
     let mut elems = Vec::new();
@@ -258,9 +248,9 @@ fn sequence(input: ParseStream, bare: bool) -> syn::Result<Vec<Elem>> {
     Ok(elems)
 }
 
-/// **group** reads `(…)`, then its operator, then what is inside, which is bare in a predicate or a `sep`
+/// **group** reads `(…)`, then its operator, then what is inside, which is bare in a `sep`
 /// - `input` the tokens from the `(` on
-/// - `bare` whether it stands in a predicate or a `sep`
+/// - `bare` whether it stands in a `sep`
 /// - `sep` whether it is a `sep`, which leaves the `*` or `+` after it to the repetition it separates
 /// - `@return` the group
 fn group(input: ParseStream, bare: bool, sep: bool) -> syn::Result<Group> {
@@ -268,12 +258,11 @@ fn group(input: ParseStream, bare: bool, sep: bool) -> syn::Result<Group> {
     let paren = syn::parenthesized!(content in input);
     let folds = !sep && repeats(input, &content, bare);
     let apply = suffix(input, bare, folds)?;
-    let bare = bare || matches!(apply, Apply::Looks(_));
     let inner = sequence(&content, bare)?;
     let mut exprs = Vec::new();
     while content.peek(Token![;]) && exprs.len() < 2 {
         if bare {
-            return Err(content.error("no closure in a predicate or a `sep`: nothing in it is built"));
+            return Err(content.error("no closure in a `sep`: nothing in it is built"));
         }
         content.parse::<Token![;]>()?;
         exprs.push(content.parse::<Expr>()?);
@@ -287,7 +276,7 @@ fn group(input: ParseStream, bare: bool, sep: bool) -> syn::Result<Group> {
         (Apply::Plain, Some(close), None) => Apply::Close(close),
         (Apply::Maybe(None), Some(close), None) => Apply::Maybe(Some(close)),
         (Apply::Folds(fold), Some(start), Some(merge)) => Apply::Folds(Fold { close: Some((start, merge)), ..fold }),
-        (apply @ (Apply::Plain | Apply::Looks(_)), None, _) => apply,
+        (Apply::Plain, None, _) => Apply::Plain,
         (apply, None, _) if bare => apply,
         (Apply::Maybe(_), ..) => return fail("an option takes one closure: `(… ; f)?`"),
         _ => return fail("a repetition takes two closures: `(… ; init ; fold)`"),
@@ -295,9 +284,9 @@ fn group(input: ParseStream, bare: bool, sep: bool) -> syn::Result<Group> {
     Ok(Group { inner, apply })
 }
 
-/// **suffix** reads what follows a group's `)`: `&`, `!`, `?`, or an optional `sep` then `*` or `+`; else nothing
+/// **suffix** reads what follows a group's `)`: `?`, or an optional `sep` then `*` or `+`; else nothing
 /// - `input` the tokens after the `)`
-/// - `bare` whether the group stands in a predicate or a `sep`
+/// - `bare` whether the group stands in a `sep`
 /// - `folds` whether the group is a repetition: then it reads `sep`, bare, if one stands before `*` or `+`
 /// - `@return` what the group does, with no closure yet
 fn suffix(input: ParseStream, bare: bool, folds: bool) -> syn::Result<Apply> {
@@ -313,18 +302,10 @@ fn suffix(input: ParseStream, bare: bool, folds: bool) -> syn::Result<Apply> {
             (_, true) => input.parse::<Token![+]>().map(|_| 1)?,
             _ => return Err(input.error("expected `*` or `+` after a repetition and its `sep`")),
         };
-        return Ok(Apply::Folds(Fold { close: None, delim, least, first: None }));
+        return Ok(Apply::Folds(Fold { close: None, delim, least }));
     }
     if ahead && !bare {
         return Err(input.error("a repetition needs `(… ; init ; fold)`"));
-    }
-    if input.peek(Token![&]) {
-        input.parse::<Token![&]>()?;
-        return Ok(Apply::Looks(true));
-    }
-    if input.peek(Token![!]) {
-        input.parse::<Token![!]>()?;
-        return Ok(Apply::Looks(false));
     }
     if input.peek(Token![?]) {
         input.parse::<Token![?]>()?;
@@ -336,7 +317,7 @@ fn suffix(input: ParseStream, bare: bool, folds: bool) -> syn::Result<Apply> {
 /// **repeats** whether a group is a repetition, by lookahead, before what is inside is read
 /// - `input` the tokens after the `)`
 /// - `content` the tokens inside the brackets
-/// - `bare` whether the group stands in a predicate or a `sep`
+/// - `bare` whether the group stands in a `sep`
 /// - `@return` with closures: whether the inside has two `;`; bare: whether `*` or `+` follows, maybe after an element
 fn repeats(input: ParseStream, content: ParseStream, bare: bool) -> bool {
     if !bare {

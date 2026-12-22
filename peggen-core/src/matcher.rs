@@ -1,5 +1,5 @@
 use crate::assembler::Assembler;
-use crate::grammar::{GroupInfo, Match};
+use crate::grammar::{GroupInfo, Match, TypeInfo};
 use crate::rpn::RPNList;
 use crate::Regex;
 
@@ -17,7 +17,7 @@ pub struct Matcher<'a> {
 /// **Tag** one matched element, read after the elements inside it
 /// - `'a` the input's lifetime
 /// - `Text` a regex match: the matched text
-/// - `Case` a variant match: its elaborated variant's `numb`; its type follows from where it is read
+/// - `Case` a variant match: its variant's `numb`; its type follows from where it is read
 /// - `Many` how many items an option or a repetition matched; read before its items, which come first to last
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Tag<'a> {
@@ -42,7 +42,7 @@ impl<'a> Matcher<'a> {
     /// - `@return` what matched, to assemble; or the input left where the match ended, all of it if `Ty` missed
     pub(crate) fn run<Ty: Match>(input: &'a str) -> Result<Assembler<'a>, &'a str> {
         let mut m = Matcher { inp: input, pos: 0, rpn: RPNList::new() };
-        match m.choose(const { &Ty::INFO.all() }) {
+        match m.choose(const { &TypeInfo::of::<Ty>().all() }) {
             Failable::Pass if m.pos == input.len() => Ok(Assembler::new(m.rpn.finalize())),
             _ => Err(&input[m.pos..]),
         }
@@ -71,40 +71,49 @@ impl<'a> Matcher<'a> {
         Failable::Pass
     }
 
-    /// **skip** takes the space `rx` matches at the front of the input, if any; records nothing
+    /// **skip** takes the space `rx` matches at the front of the input; records nothing
     /// - `rx` the space regex
-    pub fn skip(&mut self, rx: &Regex) {
-        if let Some(end) = rx.find(&self.inp[self.pos..]) {
-            self.pos += end;
-        }
+    /// - `@return` `Miss` if `rx` can't match there, not even the empty string; then it takes nothing
+    pub fn skip(&mut self, rx: &Regex) -> Failable {
+        let Some(end) = rx.find(&self.inp[self.pos..]) else {
+            return Failable::Miss;
+        };
+        self.pos += end;
+        Failable::Pass
     }
 
     /// **choose** matches the first variant of `group` that matches and records it, skipping space as `group` says
-    /// - `group` the call's group
-    /// - `@return` whether a variant matched; if none did, nothing it took is kept, the space before included
+    /// - `group` the call's group; if the skip after the first variant that matches misses, the call misses
+    /// - `@return` whether the call matched, as `(A / B) S` in PEG; if not, nothing it took is kept, space included
     #[inline]
     pub fn choose(&mut self, group: &'static GroupInfo) -> Failable {
         let start = self.pos;
-        if let (true, Some(rx)) = (group.trimhead, group.space) {
-            self.skip(rx);
+        if let (true, Some(rx)) = (group.trimhead, group.space)
+            && self.skip(rx) == Failable::Miss
+        {
+            return Failable::Miss;
         }
-        let pos = self.pos;
+        let (pos, mut tail) = (self.pos, Failable::Pass);
         let done = group.each(|item| {
             self.rpn.open();
             let done = (item.func)(self);
-            self.rpn.close(done == Failable::Miss);
-            match done {
-                Failable::Pass => self.rpn.push(Tag::Case(item.numb)),
-                Failable::Miss => self.pos = pos,
+            if let (Failable::Pass, true, Some(rx)) = (done, group.trimtail, group.space) {
+                tail = self.skip(rx);
+            }
+            let kept = done == Failable::Pass && tail == Failable::Pass;
+            self.rpn.close(!kept);
+            if kept {
+                self.rpn.push(Tag::Case(item.numb));
+            } else {
+                self.pos = pos;
             }
             done
         });
-        match (done, group.trimtail, group.space) {
-            (Failable::Pass, true, Some(rx)) => self.skip(rx),
-            (Failable::Miss, _, _) => self.pos = start,
-            _ => {}
+        if done == Failable::Pass && tail == Failable::Pass {
+            return Failable::Pass;
         }
-        done
+        self.pos = start;
+        Failable::Miss
     }
 
     /// **maybe** matches `item` at most once, then records how many times: 1 or 0
@@ -161,19 +170,5 @@ impl<'a> Matcher<'a> {
         }
         self.rpn.push(Tag::Many(count));
         Failable::Pass
-    }
-
-    /// **look** matches `item`, then undoes it: a predicate, which takes no input and records nothing
-    /// - `Fx` the type of `item`
-    /// - `want` whether `item` must match, for `(…)&`, or must not, for `(…)!`
-    /// - `item` matches the predicate's group; what it took may stay, and `look` undoes it
-    /// - `@return` `Pass` if `item` matched as `want` says, else `Miss`; the Matcher is as before the call either way
-    pub fn look<Fx: FnOnce(&mut Self) -> Failable>(&mut self, want: bool, item: Fx) -> Failable {
-        let pos = self.pos;
-        self.rpn.open();
-        let found = item(self) == Failable::Pass;
-        self.rpn.close(true);
-        self.pos = pos;
-        if found == want { Failable::Pass } else { Failable::Miss }
     }
 }

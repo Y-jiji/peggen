@@ -14,28 +14,11 @@ const DFALIMIT: usize = 1 << 22;
 /// - `text` the regex; an error at it if it does not parse, has a Unicode word boundary, or its DFA passes `DFALIMIT`
 /// - `@return` the expression
 pub fn compile(text: &LitStr) -> syn::Result<TokenStream> {
-    let pattern = text.value();
-    let fail = |message: String| syn::Error::new(text.span(), message);
-    let hir = regex_syntax::parse(&pattern).map_err(|error| fail(error.to_string()))?;
-    if hir.properties().look_set().contains_word_unicode() {
-        return Err(fail(String::from(
-            "a peggen regex is a DFA, which cannot match a Unicode word boundary \
-             (`\\b`, `\\B`, `\\b{…}`, `\\<`, `\\>`); write `(?-u:\\b)` for an ASCII one",
-        )));
-    }
-    let config = dense::Config::new()
-        .start_kind(StartKind::Anchored)
-        .match_kind(MatchKind::LeftmostFirst)
-        .minimize(true)
-        .dfa_size_limit(Some(DFALIMIT))
-        .determinize_size_limit(Some(DFALIMIT));
-    let dfa = dense::Builder::new().configure(config).build(&pattern)
-        .map_err(|error| fail(format!("peggen cannot build this regex's DFA: {error}")))?;
-    let first = dfa.start_state(&start::Config::new().anchored(Anchored::Yes))
-        .map_err(|error| fail(format!("peggen cannot start this regex's DFA: {error}")))?;
+    let (dfa, first) = build(text)?;
     let order = states(&dfa, first);
     if order.iter().any(|&id| dfa.is_quit_state(id)) {
-        return Err(fail(String::from("peggen cannot build this regex's DFA: it gives up on some input")));
+        let message = "peggen cannot build this regex's DFA: it gives up on some input";
+        return Err(syn::Error::new(text.span(), message));
     }
     let number: HashMap<StateID, u32> = order.iter().enumerate().map(|(place, &id)| (id, place as u32 + 1)).collect();
     let index = |id: StateID| if dfa.is_dead_state(id) { 0 } else { number[&id] };
@@ -55,6 +38,65 @@ pub fn compile(text: &LitStr) -> syn::Result<TokenStream> {
     }
     let (width, start) = (Literal::usize_unsuffixed(width), index(first));
     Ok(quote!(::peggen::Regex::new(&[#(#class),*], &[#(#table),*], #width, #start, &[#(#marks),*])))
+}
+
+/// **leadbyte** each byte that a match of `text`, other than an empty one, can start with
+/// - `text` the regex
+/// - `@return` byte `b` at bit `b % 8` of `[b / 8]`; an error as `compile` gives
+pub fn leadbyte(text: &LitStr) -> syn::Result<[u8; 32]> {
+    let (dfa, first) = build(text)?;
+    let (mut back, mut good) = (HashMap::<StateID, Vec<StateID>>::new(), Vec::new());
+    for id in states(&dfa, first) {
+        let next: Vec<StateID> = (0..=255u8).map(|byte| dfa.next_state(id, byte)).collect();
+        // [1] matches show one byte late
+        if next.iter().chain([&dfa.next_eoi_state(id)]).any(|&to| dfa.is_match_state(to)) {
+            good.push(id);
+        }
+        next.into_iter().for_each(|to| back.entry(to).or_default().push(id));
+    }
+    let mut seen: HashSet<StateID> = good.iter().copied().collect();
+    while let Some(id) = good.pop() {
+        good.extend(back.get(&id).into_iter().flatten().filter(|&&from| seen.insert(from)));
+    }
+    let mut bytes = [0; 32];
+    for byte in (0..=255u8).filter(|&byte| seen.contains(&dfa.next_state(first, byte))) {
+        bytes[usize::from(byte / 8)] |= 1 << (byte % 8);
+    }
+    Ok(bytes)
+}
+
+/// **nullable** whether `text` can match the empty string
+/// - `text` the regex
+/// - `@return` whether its shortest match is empty; an error at `text` if it does not parse
+pub fn nullable(text: &LitStr) -> syn::Result<bool> {
+    let hir = regex_syntax::parse(&text.value()).map_err(|error| syn::Error::new(text.span(), error))?;
+    Ok(hir.properties().minimum_len() == Some(0))
+}
+
+/// **build** the DFA of `text` and its start state, as `compile` describes them
+/// - `text` the regex
+/// - `@return` the DFA and its anchored start state; an error at `text` as `compile` gives
+fn build(text: &LitStr) -> syn::Result<(dense::DFA<Vec<u32>>, StateID)> {
+    let pattern = text.value();
+    let fail = |message: String| syn::Error::new(text.span(), message);
+    let hir = regex_syntax::parse(&pattern).map_err(|error| fail(error.to_string()))?;
+    if hir.properties().look_set().contains_word_unicode() {
+        return Err(fail(String::from(
+            "a peggen regex is a DFA, which cannot match a Unicode word boundary \
+             (`\\b`, `\\B`, `\\b{…}`, `\\<`, `\\>`); write `(?-u:\\b)` for an ASCII one",
+        )));
+    }
+    let config = dense::Config::new()
+        .start_kind(StartKind::Anchored)
+        .match_kind(MatchKind::LeftmostFirst)
+        .minimize(true)
+        .dfa_size_limit(Some(DFALIMIT))
+        .determinize_size_limit(Some(DFALIMIT));
+    let dfa = dense::Builder::new().configure(config).build(&pattern)
+        .map_err(|error| fail(format!("peggen cannot build this regex's DFA: {error}")))?;
+    let first = dfa.start_state(&start::Config::new().anchored(Anchored::Yes))
+        .map_err(|error| fail(format!("peggen cannot start this regex's DFA: {error}")))?;
+    Ok((dfa, first))
 }
 
 /// **states** the live states of `dfa` reachable from `start`, breadth first, `start` first

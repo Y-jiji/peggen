@@ -1,5 +1,18 @@
 #![no_std]
 pub use peggen_core::*;
+/// **peggen** the macro; a call `Ty@{…}` that reaches `Ty` before eating input, naming a variant outside it, fails
+/// ```compile_fail,E0080
+/// #[peggen::peggen]
+/// enum Bad {
+///     #[parse(Bad "+" r"[0-9]")]
+///     Add,
+///     #[parse(r"[0-9]")]
+///     Num,
+///     #[parse("(" Bad@{Add} ")")]
+///     Paren,
+/// }
+/// fn main() {}
+/// ```
 pub use peggen_macs::peggen;
 
 #[cfg(test)]
@@ -9,7 +22,7 @@ extern crate alloc;
 
 #[cfg(test)]
 mod correct {
-    use crate::{parse, peggen};
+    use crate::{TypeInfo, parse, peggen};
     use alloc::boxed::Box;
     use alloc::format;
     use alloc::string::String;
@@ -74,6 +87,11 @@ mod correct {
     #[parse("<" _ _0 = (r"[a-z]+") _ ">")]
     struct Tail<'a>(&'a str);
 
+    /// **Pin** `<x>!`: a call of `Head`, which skips space before it, then `!`; only the analysis reads it
+    #[peggen]
+    #[parse(Head "!")]
+    struct Pin;
+
     /// **Edge** `[<x><y>]`, a `Head` then a `Tail`, with no space of its own
     /// - `'a` the input's lifetime
     /// - `head` the `Head`
@@ -109,23 +127,7 @@ mod correct {
     ) "," +)]
     struct Tab<'a>(Vec<(&'a str, usize)>);
 
-    /// **Word** a word, which predicates tell apart; their insides use `?`, `*` and `+` with no closure
-    /// - `'a` the input's lifetime
-    /// - `Key` `let`, which no letter may follow: a `!` over a `+`
-    /// - `Fun` a name, then `(`, which an `&` checks, through a `?`, a `*` and a regex, and leaves for `"("` to take
-    /// - `Var` a name, which no `(` may follow: a `!` over a `+` with a `","` separator
-    #[peggen]
-    #[derive(Debug, PartialEq)]
-    enum Word<'a> {
-        #[parse("let" ((r"[a-z]") +)!)]
-        Key,
-        #[parse(_0 = (r"[a-z]+") (("e")? ("t") * r"[(]")& "(")]
-        Fun(&'a str),
-        #[parse(_0 = (r"[a-z]+") ((r"[(]") "," +)!)]
-        Var(&'a str),
-    }
-
-    /// **Lead** rules that start with `?`, `*` or `+`, which the macro splits into 6 elaborated variants
+    /// **Lead** rules that start with `?`, `*` or `+`, whose leading calls the macro lists
     /// - `'a` the input's lifetime
     /// - `Set` `$x = 1` or `= 1`: a leading `?`
     /// - `Seq` `$x, $y #` or `#`: a leading `*` with a separator
@@ -139,6 +141,55 @@ mod correct {
         Seq(Vec<Name<'a>>),
         #[parse(_0 = ((Name ; |found| found)? "@" ; Vec::new() ; |list, found| list.push(found)) + ";")]
         Run(Vec<Option<Name<'a>>>),
+    }
+
+    /// **Sum** `1 + 2 + 3`, left-recursive; only the compile-time analysis reads it, as `choose` cannot grow it yet
+    /// - `Add` `Sum@{Add, Num} "+" r"[0-9]"`, whose call skips the space before it, as `Sum` trims both ends
+    /// - `Num` `r"[0-9]"`
+    #[peggen(space = r" *")]
+    enum Sum {
+        #[parse(Sum@{Add, Num} "+" r"[0-9]")]
+        Add,
+        #[parse(r"[0-9]")]
+        Num,
+    }
+
+    /// **Gap** `a b b_c` or ` b_c`, where `space = r" +"` can't match the empty string, so each skip must eat space
+    /// - `0` whether `a` came; a skip comes after the `?` either way
+    /// - `1` how many `b`s came, each after a skip
+    #[peggen(space = r" +", trim = end)]
+    #[derive(Debug, PartialEq)]
+    #[parse(
+        _0 = (r"a" ; |found: Option<&str>| found.is_some())? _1 = (r"b" ; 0 ; |count: &mut u8, _| *count += 1) + _ "c"
+    )]
+    struct Gap(bool, u8);
+
+    /// **Held** `<x>`, where `space = r" +"`: a call needs space before it; `_` keeps its own space out
+    #[peggen(space = r" +", trim = start)]
+    #[parse("<" _ r"[a-z]+" _ ">")]
+    struct Held;
+
+    /// **Hard** a `Gap` or a `Held`, then `!`, with no space of its own
+    /// - `Lean` `a b_c !`: the `Gap`, whose call needs space after it
+    /// - `Firm` ` <x>!`: the `Held`
+    #[peggen]
+    #[derive(Debug, PartialEq)]
+    enum Hard {
+        #[parse(_0 = (Gap) "!")]
+        Lean(Gap),
+        #[parse(Held "!")]
+        Firm,
+    }
+
+    /// **Late** `Pin` after `?`s, where `space = r" +"`: a skip that must eat comes first, so `Pin` does not lead
+    /// - `One` `(a)? Pin`: a skip stands right before the call; only the analysis reads it
+    /// - `Two` `(a)? (a)? _ Pin`: a skip stands between the two `?`s; only the analysis reads it
+    #[peggen(space = r" +", trim = end)]
+    enum Late {
+        #[parse((r"a" ; |found| found)? Pin)]
+        One,
+        #[parse((r"a" ; |found| found)? (r"a" ; |found| found)? _ Pin)]
+        Two,
     }
 
     /// **intern** the place of `name` in `table`, which gets it if missing
@@ -393,26 +444,6 @@ mod correct {
         }
     }
 
-    /// **look** for 20000 random texts of `l`, `e`, `t` and `(`, `parse` reads the `Word` the predicates pick, or none
-    #[test]
-    fn look() {
-        let mut seed = 0x510E_527F_ADE6_82D1_u64;
-        for _ in 0..20000 {
-            let signs = ['l', 'e', 't', '('];
-            let text: String = (0..roll(&mut seed, 6)).map(|_| signs[roll(&mut seed, 4) as usize]).collect();
-            let size = text.bytes().take_while(u8::is_ascii_lowercase).count();
-            let (name, rest) = text.split_at(size);
-            let want = match (name, rest) {
-                ("let", _) => rest.is_empty().then_some(Word::Key),
-                ("", _) => None,
-                (_, "(") => Some(Word::Fun(name)),
-                (_, "") => Some(Word::Var(name)),
-                _ => None,
-            };
-            assert_eq!(parse::<Word, ()>(&text, &mut ()).ok(), want, "{text:?}");
-        }
-    }
-
     /// **spell** writes a `Lead` as it reads
     /// - `lead` the value
     /// - `out` gets the text
@@ -444,9 +475,15 @@ mod correct {
         }
     }
 
-    /// **elaborate** for 20000 random `Lead`s, written with random space, `parse` reads each one back
+    /// **leading** for 20000 random `Lead`s with random space, `parse` reads each back; `analyze` foresees their bytes
     #[test]
-    fn elaborate() {
+    fn leading() {
+        const FOUND: (usize, [u8; 32], [u8; 32]) = {
+            let found = TypeInfo::of::<Lead<'static>>().all().analyze();
+            (found.pairsize, found.leadbyte, found.pairlist[0].tailbyte)
+        };
+        assert_eq!(FOUND, (1, bits(b" #$=@"), bits(b" #,=@")));
+        let (_, head, tail) = FOUND;
         let mut seed = 0x9B05_688C_2B3E_6C1F_u64;
         let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
         let pick = |seed: &mut u64| (roll(seed, 2) == 0).then(|| Name(word(seed)));
@@ -458,7 +495,82 @@ mod correct {
             };
             let mut text = String::new();
             spell(&lead, &mut text, &mut |out: &mut String| out.push_str(&" "[..roll(&mut seed, 2) as usize]));
+            let rest = text.trim_start().as_bytes();
+            assert_eq!(head[usize::from(rest[0] / 8)] >> (rest[0] % 8) & 1, 1, "{text:?}");
+            if rest[0] == b'$' {
+                let next = rest[1 + rest[1..].iter().take_while(|byte| byte.is_ascii_lowercase()).count()];
+                assert_eq!(tail[usize::from(next / 8)] >> (next % 8) & 1, 1, "{text:?}");
+            }
             assert_eq!(parse::<Lead, ()>(&text, &mut ()), Ok(lead), "{text:?}");
         }
+    }
+
+    /// **reach** at compile time, what `Sum@{Add, Num}` and `Pin` start with, and what `Add` takes after its call
+    #[test]
+    fn reach() {
+        const FOUND: (usize, [&str; 2], [u8; 32], [[u8; 32]; 2]) = {
+            let found = TypeInfo::of::<Sum>().select(&["Add", "Num"]).analyze();
+            let (one, two) = (&found.pairlist[0], &found.pairlist[1]);
+            (found.pairsize, [one.pairinfo.name, two.pairinfo.name], found.leadbyte, [one.nextbyte, two.nextbyte])
+        };
+        assert_eq!(FOUND, (2, ["Add", "Num"], bits(b" 0123456789"), [bits(b" +"), [0; 32]]));
+        const PIN: [u8; 32] = TypeInfo::of::<Pin>().all().analyze().leadbyte;
+        assert_eq!(PIN, bits(b" <"));
+    }
+
+    /// **first** for 20000 random expressions, written with random space, their first byte is in `leadbyte`
+    #[test]
+    fn first() {
+        const LEAD: [u8; 32] = TypeInfo::of::<Expr<'static>>().all().analyze().leadbyte;
+        let mut seed = 0x1F83_D9AB_FB41_BD6B_u64;
+        for _ in 0..20000 {
+            let expr = draw(&mut seed, 0);
+            let mut text = String::new();
+            show(&expr, &mut text, &mut |out: &mut String| out.push_str(&" \n"[..roll(&mut seed, 3) as usize]));
+            let byte = text.as_bytes()[0];
+            assert_eq!(LEAD[usize::from(byte / 8)] >> (byte % 8) & 1, 1, "{text:?}");
+        }
+    }
+
+    /// **strict** for 20000 random `Hard`s, `parse` wants space just at each skip; `analyze` sees only space past one
+    #[test]
+    fn strict() {
+        const FOUND: (usize, [u8; 32], [u8; 32], [u8; 32], usize) = {
+            let (hard, held) = (TypeInfo::of::<Hard>().all().analyze(), TypeInfo::of::<Held>().all().analyze());
+            let late = TypeInfo::of::<Late>().all().analyze();
+            (hard.pairsize, hard.leadbyte, hard.pairlist[0].tailbyte, held.leadbyte, late.pairsize)
+        };
+        assert_eq!(FOUND, (1, bits(b" a"), bits(b" "), bits(b" "), 0));
+        let mut seed = 0x510E_527F_ADE6_82D1_u64;
+        for _ in 0..20000 {
+            let mut parts: Vec<(bool, &str)> = Vec::new();
+            let want = if roll(&mut seed, 2) == 0 {
+                parts.extend([(true, "<"), (false, "x"), (false, ">"), (false, "!")]);
+                Hard::Firm
+            } else {
+                let (came, count) = (roll(&mut seed, 2) == 0, roll(&mut seed, 3) as u8 + 1);
+                parts.extend(came.then_some((false, "a")));
+                parts.extend((0..count).map(|_| (true, "b")));
+                parts.extend([(false, "c"), (true, "!")]);
+                Hard::Lean(Gap(came, count))
+            };
+            let (mut text, mut fits) = (String::new(), true);
+            for (skip, part) in parts {
+                let count = roll(&mut seed, 3) as usize;
+                fits &= (count > 0) == skip;
+                text.push_str(&"  "[..count]);
+                text.push_str(part);
+            }
+            assert_eq!(parse::<Hard, ()>(&text, &mut ()).ok(), fits.then_some(want), "{text:?}");
+        }
+    }
+
+    /// **bits** the byte set of `bytes`, as `VariantInfo::leadbyte`
+    /// - `bytes` the bytes
+    /// - `@return` the set
+    fn bits(bytes: &[u8]) -> [u8; 32] {
+        let mut set = [0; 32];
+        bytes.iter().for_each(|byte| set[usize::from(byte / 8)] |= 1 << (byte % 8));
+        set
     }
 }

@@ -1,4 +1,4 @@
-use crate::syntax::{Apply, Case, Elem, Grammar, Group};
+use crate::syntax::{Apply, Case, Elem, Grammar};
 use syn::{Ident, LitStr};
 
 /// **check** turns field names into `Elem::Field` and rejects, with a spanned error, what peggen cannot run
@@ -30,14 +30,11 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
 /// **resolve** checks one sequence of a rule and turns its field names into `Elem::Field`
 /// - `grammar` the grammar
 /// - `case` the rule's case, by place
-/// - `elems` the sequence; rejected for an empty literal or item, a bad regex, an unknown `@{…}` name, or `var = (…)&`
+/// - `elems` the sequence; rejected for an empty literal or item, a bad regex, or an unknown `@{…}` name
 /// - `top` whether it is the rule's own sequence; inside a group or a fold's `sep`, `var = (…)` is rejected
 /// - `@return` nothing, or the first error
 fn resolve(grammar: &Grammar, case: usize, elems: &mut [Elem], top: bool) -> syn::Result<()> {
     for elem in elems.iter_mut() {
-        if let Elem::Bound(name, Group { apply: Apply::Looks(_), .. }) = &*elem {
-            return Err(syn::Error::new(name.span(), "`var = (…)&` or `(…)!` binds nothing: a predicate has no value"));
-        }
         if let (false, Elem::Bound(name, _)) = (top, &*elem) {
             return Err(syn::Error::new(name.span(), "`var = (…)` belongs at the top of a rule, not inside a group"));
         }
@@ -58,7 +55,7 @@ fn resolve(grammar: &Grammar, case: usize, elems: &mut [Elem], top: bool) -> syn
             }
             Elem::Bound(_, group) | Elem::Group(group) => {
                 resolve(grammar, case, &mut group.inner, false)?;
-                if matches!(group.apply, Apply::Maybe(_) | Apply::Folds(_)) && empty(&group.inner) {
+                if matches!(group.apply, Apply::Maybe(_) | Apply::Folds(_)) && empty(&group.inner, true) {
                     let text = "the item of a `?`, `*` or `+` must eat input; this one can match nothing";
                     return Err(syn::Error::new(grammar.cases[case].title.span(), text));
                 }
@@ -100,8 +97,7 @@ fn field(case: &Case, elem: &Elem) -> syn::Result<Option<Elem>> {
 /// - `@return` nothing, or the error
 fn regex(text: &LitStr) -> syn::Result<()> {
     crate::automaton::compile(text)?;
-    let hir = regex_syntax::parse(&text.value()).map_err(|error| syn::Error::new(text.span(), error))?;
-    if hir.properties().minimum_len() == Some(0) {
+    if crate::automaton::nullable(text)? {
         return Err(syn::Error::new(text.span(), "a peggen regex must eat input; this one can match nothing"));
     }
     Ok(())
@@ -115,7 +111,7 @@ fn rule(case: &Case) -> syn::Result<()> {
     if matches!(body.items.first(), Some(Elem::Glued)) || matches!(body.items.last(), Some(Elem::Glued)) {
         return Err(syn::Error::new(case.title.span(), "`_` at a rule's start or end: a call's edges follow `trim`"));
     }
-    if empty(&body.items) {
+    if empty(&body.items, true) {
         return Err(syn::Error::new(case.title.span(), "a peggen rule must eat input; this one can match nothing"));
     }
     let bound: Vec<&Ident> = body.items.iter()
@@ -147,14 +143,16 @@ fn rule(case: &Case) -> syn::Result<()> {
 
 /// **empty** whether a sequence can match nothing
 /// - `elems` the sequence
-/// - `@return` true if no element eats input: only `_`, `?`, `*`, `&`, `!`, a lacked `?` or `*`, and such groups
-fn empty(elems: &[Elem]) -> bool {
-    elems.iter().all(|elem| match elem {
+/// - `none` whether a skip can eat nothing; if not, two elements with no `_` between make the sequence eat input
+/// - `@return` true if no element eats input: only `_`, `?`, `*`, and such groups, and no skip that must eat
+pub fn empty(elems: &[Elem], none: bool) -> bool {
+    let gaps = none || elems.windows(2).all(|pair| matches!(pair, [Elem::Glued, _] | [_, Elem::Glued]));
+    gaps && elems.iter().all(|elem| match elem {
         Elem::Plain(_) | Elem::Regex(_) | Elem::Typed(..) | Elem::Field(..) => false,
         Elem::Bound(_, group) | Elem::Group(group) => match &group.apply {
-            Apply::Maybe(_) | Apply::Looks(_) | Apply::Lacks(_) | Apply::Zeros(_) => true,
+            Apply::Maybe(_) => true,
             Apply::Folds(fold) if fold.least == 0 => true,
-            _ => empty(&group.inner),
+            _ => empty(&group.inner, none),
         },
         Elem::Glued => true,
     })
