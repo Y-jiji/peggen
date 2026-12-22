@@ -6,11 +6,20 @@
 use crate::matcher::{Failable, Matcher};
 use crate::Regex;
 
+/// **WALKCAP** the most groups a `TypeAnalysis` lists
+const WALKCAP: usize = 1024;
+
 /// **GROUPCAP** the most variants a group lists
 const GROUPCAP: usize = 128;
 
 /// **REACHCAP** the most variants a `GroupAnalysis` lists
 const REACHCAP: usize = 1024;
+
+/// **NOGROUP** an empty group of no type, which `all`, `select` and `TypeAnalysis::groups` fill in
+const NOGROUP: GroupAnalysis = GroupAnalysis {
+    path: "", list: [NOVARIANT.pairinfo; GROUPCAP], size: 0, space: None, trimhead: false, trimtail: false,
+    skipbyte: [0; 32], skipnone: true, pairlist: [NOVARIANT; REACHCAP], pairsize: 0, leadbyte: [0; 32],
+};
 
 /// **FILLER** an empty variant of an empty type, for the unused places of a `GroupAnalysis`
 const NOVARIANT: VariantAnalysis = VariantAnalysis {
@@ -24,14 +33,17 @@ const NOVARIANT: VariantAnalysis = VariantAnalysis {
     tailbyte: [0; 32],
 };
 
-/// **NOGROUP** an empty group of no type, which `all`, `select` and `TypeAnalysis::groups` fill in
-const NOGROUP: GroupAnalysis = GroupAnalysis {
-    path: "", list: [NOVARIANT.pairinfo; GROUPCAP], size: 0, space: None, trimhead: false, trimtail: false,
-    skipbyte: [0; 32], skipnone: true, pairlist: [NOVARIANT; REACHCAP], pairsize: 0, leadbyte: [0; 32],
-};
-
-/// **WALKCAP** the most groups a `TypeAnalysis` lists
-const WALKCAP: usize = 1024;
+/// **PatternInfo** what only `#[peggen]` knows of a peggen type
+/// - `INFO` facts filled in by macro, in a static the impl keeps alive; a pointer, so types can point at each other
+pub unsafe trait PatternInfo {
+    const INFO: *const TypeInfo;
+    /// **variant** matches the variant `numb` of the type at the front of the input, as `VariantInfo::func` did
+    /// - `P` the root type, which `m` reads `GROUP` from
+    /// - `m` the matcher
+    /// - `numb` the variant's `numb`; on Miss, what it took may stay, and `choose` undoes it
+    /// - `@return` whether it matched
+    fn variant<P: Pattern>(m: &mut Matcher<'_, P>, numb: u8) -> Failable;
+}
 
 /// **Pattern** what `#[peggen(root)]` generates for a type fed into `parse`: each group a bare call of it reaches
 /// - `GROUP` per group of `HELPERTYPE`, in order: its predictor; a call finds its own with `TypeAnalysis::place`
@@ -45,18 +57,6 @@ pub trait Pattern: PatternInfo {
     const VARIANT: &'static [VariantPredictor];
     const HELPERTYPE: &'static TypeAnalysis = &TypeInfo::of::<Self>().gather();
     const HELPERGROUP: &'static [GroupAnalysis];
-}
-
-/// **PatternInfo** what only `#[peggen]` knows of a peggen type
-/// - `INFO` facts filled in by macro, in a static the impl keeps alive; a pointer, so types can point at each other
-pub unsafe trait PatternInfo {
-    const INFO: *const TypeInfo;
-    /// **variant** matches the variant `numb` of the type at the front of the input, as `VariantInfo::func` did
-    /// - `P` the root type, which `m` reads `GROUP` from
-    /// - `m` the matcher
-    /// - `numb` the variant's `numb`; on Miss, what it took may stay, and `choose` undoes it
-    /// - `@return` whether it matched
-    fn variant<P: Pattern>(m: &mut Matcher<'_, P>, numb: u8) -> Failable;
 }
 
 /// **TypeInfo** the static facts of a peggen type
@@ -91,9 +91,6 @@ pub struct VariantInfo {
     pub rulecall: &'static [(*const TypeInfo, &'static [&'static str])],
 }
 
-/// **Sync** a `VariantInfo` sits in a static; it points at statics that nothing writes
-unsafe impl Sync for VariantInfo {}
-
 /// **CallInfo** one call a variant can run before it eats input, and what can come right after it
 /// - `calltype` the called type's `INFO`
 /// - `callname` the call's `@{…}` names, empty for all
@@ -112,8 +109,17 @@ pub struct CallInfo {
     pub nextnone: bool,
 }
 
-/// **Sync** a `CallInfo` sits in a static; it points at statics that nothing writes
-unsafe impl Sync for CallInfo {}
+/// **TypeAnalysis** each group a bare call of a root type reaches, through any call in any rule; compile time only
+/// - `grouplist` per group, its type and `@{…}` names, in the first `groupsize` places, the root's bare group first
+/// - `groupsize` how many groups it lists: the length of `Pattern::GROUP`
+/// - `groupvars` how many variants its groups list in all: the length of `Pattern::VARIANT`
+/// - `groupcall` how many calls with `callhead` those variants hold: the length of `Pattern::CALL`
+pub struct TypeAnalysis {
+    pub grouplist: [(&'static TypeInfo, &'static [&'static str]); WALKCAP],
+    pub groupsize: usize,
+    pub groupvars: usize,
+    pub groupcall: usize,
+}
 
 /// **GroupAnalysis** a call's group, built by `all` or `select`, and what it reaches before it eats input, in place
 /// - `path` the called type's `path`, which tells the group's own variants apart from the pairs
@@ -139,18 +145,6 @@ pub struct GroupAnalysis {
     pub pairlist: [VariantAnalysis; REACHCAP],
     pub pairsize: usize,
     pub leadbyte: [u8; 32],
-}
-
-/// **TypeAnalysis** each group a bare call of a root type reaches, through any call in any rule; compile time only
-/// - `grouplist` per group, its type and `@{…}` names, in the first `groupsize` places, the root's bare group first
-/// - `groupsize` how many groups it lists: the length of `Pattern::GROUP`
-/// - `groupvars` how many variants its groups list in all: the length of `Pattern::VARIANT`
-/// - `groupcall` how many calls with `callhead` those variants hold: the length of `Pattern::CALL`
-pub struct TypeAnalysis {
-    pub grouplist: [(&'static TypeInfo, &'static [&'static str]); WALKCAP],
-    pub groupsize: usize,
-    pub groupvars: usize,
-    pub groupcall: usize,
 }
 
 /// **VariantAnalysis** what a group's analysis finds for one variant it reaches through calls
@@ -257,6 +251,12 @@ impl TypeInfo {
         found
     }
 }
+
+/// **Sync** a `VariantInfo` sits in a static; it points at statics that nothing writes
+unsafe impl Sync for VariantInfo {}
+
+/// **Sync** a `CallInfo` sits in a static; it points at statics that nothing writes
+unsafe impl Sync for CallInfo {}
 
 impl TypeAnalysis {
     /// **place** where a call `ty@{names}` finds its group in `grouplist`, at compile time
@@ -467,96 +467,6 @@ impl GroupAnalysis {
     }
 }
 
-/// **after** each byte that can come right after `call`: its `nextbyte`, and what each `nextnont` call starts with
-/// - `call` the call
-/// - `@return` those bytes; each `nextnont` call's group as `all` or `select` gives it
-const fn after(call: &CallInfo) -> [u8; 32] {
-    let mut bytes = call.nextbyte;
-    let mut place = 0;
-    while place < call.nextnont.len() {
-        let (ty, names) = call.nextnont[place];
-        // [1] the impl's static
-        let ty: &'static TypeInfo = unsafe { &*ty };
-        let group = if names.is_empty() { ty.all() } else { ty.select(names) };
-        merge(&mut bytes, &group.leadbyte);
-        place += 1;
-    }
-    bytes
-}
-
-/// **alike** whether two calls `ty@{names}` try the same variants, in order, at compile time
-/// - `one` a call's type and `@{…}` names, empty for all
-/// - `two` the other call's
-/// - `@return` whether their types have the same `path` and their names, spelled out, are the same
-const fn alike(one: (&TypeInfo, &[&str]), two: (&TypeInfo, &[&str])) -> bool {
-    let ((onetype, onename), (twotype, twoname)) = (one, two);
-    let size = if onename.is_empty() { onetype.vars.len() } else { onename.len() };
-    let more = if twoname.is_empty() { twotype.vars.len() } else { twoname.len() };
-    if !same(onetype.path, twotype.path) || size != more {
-        return false;
-    }
-    let mut place = 0;
-    while place < size {
-        let left = if onename.is_empty() { onetype.vars[place].name } else { onename[place] };
-        let right = if twoname.is_empty() { twotype.vars[place].name } else { twoname[place] };
-        if !same(left, right) {
-            return false;
-        }
-        place += 1;
-    }
-    true
-}
-
-/// **has** whether `names` holds `name`, at compile time
-/// - `names` the names
-/// - `name` the name to look for
-/// - `@return` whether one of `names` is the same as `name`
-const fn has(names: &[&str], name: &str) -> bool {
-    let mut place = 0;
-    while place < names.len() {
-        if same(names[place], name) {
-            return true;
-        }
-        place += 1;
-    }
-    false
-}
-
-/// **merge** adds each byte of `from` to `into`, at compile time
-/// - `into` the byte set that grows
-/// - `from` the byte set to add
-/// - `@return` whether `into` grew
-const fn merge(into: &mut [u8; 32], from: &[u8; 32]) -> bool {
-    let mut grew = false;
-    let mut place = 0;
-    while place < 32 {
-        grew |= (from[place] & !into[place]) != 0;
-        into[place] |= from[place];
-        place += 1;
-    }
-    grew
-}
-
-/// **same** whether two names are equal, at compile time
-/// - `a` one name
-/// - `b` the other
-/// - `@return` whether they have the same bytes
-const fn same(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut place = 0;
-    while place < a.len() {
-        if a[place] != b[place] {
-            return false;
-        }
-        place += 1;
-    }
-    true
-}
-
-
 impl GroupPredictor {
     /// **pool** the predictor of each group of `P::HELPERGROUP`, in order, at compile time
     /// - `P` the root type, whose `VARIANT` holds each group's `list` in turn
@@ -650,4 +560,93 @@ impl CallPredictor {
         assert!(N == item, "peggen: `CallPredictor::pool` takes `groupcall` as its length");
         found
     }
+}
+
+/// **after** each byte that can come right after `call`: its `nextbyte`, and what each `nextnont` call starts with
+/// - `call` the call
+/// - `@return` those bytes; each `nextnont` call's group as `all` or `select` gives it
+const fn after(call: &CallInfo) -> [u8; 32] {
+    let mut bytes = call.nextbyte;
+    let mut place = 0;
+    while place < call.nextnont.len() {
+        let (ty, names) = call.nextnont[place];
+        // [1] the impl's static
+        let ty: &'static TypeInfo = unsafe { &*ty };
+        let group = if names.is_empty() { ty.all() } else { ty.select(names) };
+        merge(&mut bytes, &group.leadbyte);
+        place += 1;
+    }
+    bytes
+}
+
+/// **alike** whether two calls `ty@{names}` try the same variants, in order, at compile time
+/// - `one` a call's type and `@{…}` names, empty for all
+/// - `two` the other call's
+/// - `@return` whether their types have the same `path` and their names, spelled out, are the same
+const fn alike(one: (&TypeInfo, &[&str]), two: (&TypeInfo, &[&str])) -> bool {
+    let ((onetype, onename), (twotype, twoname)) = (one, two);
+    let size = if onename.is_empty() { onetype.vars.len() } else { onename.len() };
+    let more = if twoname.is_empty() { twotype.vars.len() } else { twoname.len() };
+    if !same(onetype.path, twotype.path) || size != more {
+        return false;
+    }
+    let mut place = 0;
+    while place < size {
+        let left = if onename.is_empty() { onetype.vars[place].name } else { onename[place] };
+        let right = if twoname.is_empty() { twotype.vars[place].name } else { twoname[place] };
+        if !same(left, right) {
+            return false;
+        }
+        place += 1;
+    }
+    true
+}
+
+/// **has** whether `names` holds `name`, at compile time
+/// - `names` the names
+/// - `name` the name to look for
+/// - `@return` whether one of `names` is the same as `name`
+const fn has(names: &[&str], name: &str) -> bool {
+    let mut place = 0;
+    while place < names.len() {
+        if same(names[place], name) {
+            return true;
+        }
+        place += 1;
+    }
+    false
+}
+
+/// **merge** adds each byte of `from` to `into`, at compile time
+/// - `into` the byte set that grows
+/// - `from` the byte set to add
+/// - `@return` whether `into` grew
+const fn merge(into: &mut [u8; 32], from: &[u8; 32]) -> bool {
+    let mut grew = false;
+    let mut place = 0;
+    while place < 32 {
+        grew |= (from[place] & !into[place]) != 0;
+        into[place] |= from[place];
+        place += 1;
+    }
+    grew
+}
+
+/// **same** whether two names are equal, at compile time
+/// - `a` one name
+/// - `b` the other
+/// - `@return` whether they have the same bytes
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut place = 0;
+    while place < a.len() {
+        if a[place] != b[place] {
+            return false;
+        }
+        place += 1;
+    }
+    true
 }
