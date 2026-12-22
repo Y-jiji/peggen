@@ -162,6 +162,14 @@ mod correct {
     #[parse(_0 = (Name ; Vec::new() ; |list, name| list.push(name)) (",")? +)]
     struct Row<'a>(Vec<Name<'a>>);
 
+    /// **Cut** `$x;$y,$z`: names with `,` or `;` between two, as `r"[,;]"`, a `sep` whose text is dropped
+    /// - `'a` the input's lifetime
+    /// - `0` the names
+    #[peggen(space = r" *")]
+    #[derive(Debug, PartialEq)]
+    #[parse(_0 = (Name ; Vec::new() ; |list, name| list.push(name)) r"[,;]" +)]
+    struct Cut<'a>(Vec<Name<'a>>);
+
     /// **Gap** `a b b_c` or ` b_c`, where `space = r" +"` can't match the empty string, so each skip must eat space
     /// - `0` whether `a` came; a skip comes after the `?` either way
     /// - `1` how many `b`s came, each after a skip
@@ -540,22 +548,25 @@ mod correct {
         }
     }
 
-    /// **row** for 2000 random `Row`s, with `,`, space, or nothing between two names, `parse` gives the names back
+    /// **row** for 2000 random lists of names, `Row` and `Cut` read them back, whatever each `sep` takes
     #[test]
     fn row() {
         let mut seed = 0x5BE0_CD19_137E_2179_u64;
         let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
         for _ in 0..2000 {
             let drawn: Vec<&str> = (0..=roll(&mut seed, 5)).map(|_| word(&mut seed)).collect();
-            let mut text = String::new();
+            let (mut text, mut cut) = (String::new(), String::new());
             for (place, name) in drawn.iter().enumerate() {
                 if place > 0 {
                     text.push_str(["", " ", ",", " , "][roll(&mut seed, 4) as usize]);
+                    cut.push_str([",", ";", " ; ", ", "][roll(&mut seed, 4) as usize]);
                 }
                 text.push_str(&format!("${name}"));
+                cut.push_str(&format!("${name}"));
             }
-            let want = Row(drawn.iter().map(|name| Name(name)).collect());
-            assert_eq!(parse::<Row, ()>(&text, &mut ()), Ok(want), "{text}");
+            let names = || drawn.iter().map(|name| Name(name)).collect();
+            assert_eq!(parse::<Row, ()>(&text, &mut ()), Ok(Row(names())), "{text}");
+            assert_eq!(parse::<Cut, ()>(&cut, &mut ()), Ok(Cut(names())), "{cut}");
         }
     }
 
