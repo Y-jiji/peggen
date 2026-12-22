@@ -1,17 +1,21 @@
 use crate::assembler::Assembler;
-use crate::grammar::{GroupInfo, Match, TypeInfo};
+use crate::grammar::{Pattern, PatternInfo, TypeInfo};
 use crate::rpn::RPNWriter;
 use crate::Regex;
+use core::marker::PhantomData;
 
 /// **Matcher** phase 1: matches the input from its front and records what matched
 /// - `'a` the input's lifetime
+/// - `P` the root type, whose `Pattern::GROUP` each call reads
 /// - `inp` the input
 /// - `pos` how much of the input is matched
 /// - `rpn` what matched so far, each element after the elements inside it
-pub struct Matcher<'a> {
+/// - `pat` the root type, of which it holds no value
+pub struct Matcher<'a, P> {
     inp: &'a str,
     pos: usize,
     rpn: RPNWriter<Tag<'a>>,
+    pat: PhantomData<P>,
 }
 
 /// **Tag** one matched element, read after the elements inside it
@@ -35,14 +39,13 @@ pub enum Failable {
     Miss,
 }
 
-impl<'a> Matcher<'a> {
-    /// **run** matches all of `input` as one `Ty`
-    /// - `Ty` the type
+impl<'a, P: Pattern> Matcher<'a, P> {
+    /// **run** matches all of `input` as one `P`, by a bare call of it: the first place of `P::GROUP`
     /// - `input` the text
-    /// - `@return` what matched, to assemble; or the input left where the match ended, all of it if `Ty` missed
-    pub(crate) fn run<Ty: Match>(input: &'a str) -> Result<Assembler<'a>, &'a str> {
-        let mut m = Matcher { inp: input, pos: 0, rpn: RPNWriter::new() };
-        match m.choose(const { &TypeInfo::of::<Ty>().all() }) {
+    /// - `@return` what matched, to assemble; or the input left where the match ended, all of it if `P` missed
+    pub(crate) fn run(input: &'a str) -> Result<Assembler<'a>, &'a str> {
+        let mut m = Self { inp: input, pos: 0, rpn: RPNWriter::new(), pat: PhantomData };
+        match m.choose::<P>(0) {
             Failable::Pass if m.pos == input.len() => Ok(Assembler::new(m.rpn.finalize())),
             _ => Err(&input[m.pos..]),
         }
@@ -97,33 +100,41 @@ impl<'a> Matcher<'a> {
         done
     }
 
-    /// **choose** matches the first variant of `group` that matches and records it, skipping space as `group` says
-    /// - `group` the call's group; if the skip after the first variant that matches misses, the call misses
+    /// **choose** matches the first variant of a call's group that matches and records it, skipping space as `Ty` says
+    /// - `Ty` the called type, whose `space`, `trimhead` and `trimtail` it reads at compile time
+    /// - `slot` the call's group: its place in `P::GROUP`; if the skip after the first variant that matches misses,
+    ///   the call misses
     /// - `@return` whether the call matched, as `(A / B) S` in PEG; if not, nothing it took is kept, space included
     #[inline]
-    pub fn choose(&mut self, group: &'static GroupInfo) -> Failable {
+    pub fn choose<Ty: PatternInfo>(&mut self, slot: usize) -> Failable {
+        let (trimhead, trimtail, space) = const {
+            let ty = TypeInfo::of::<Ty>();
+            (ty.trimhead, ty.trimtail, ty.space)
+        };
         let start = self.pos;
-        if let (true, Some(rx)) = (group.trimhead, group.space)
+        if let (true, Some(rx)) = (trimhead, space)
             && self.space(rx) == Failable::Miss
         {
             return Failable::Miss;
         }
-        let (pos, mut tail) = (self.pos, Failable::Pass);
-        let done = group.each(|item| {
+        let (pos, mut tail, mut done) = (self.pos, Failable::Pass, Failable::Miss);
+        for item in P::GROUP[slot].list {
             let token = self.rpn.open(false);
-            let done = (item.func)(self);
-            if let (Failable::Pass, true, Some(rx)) = (done, group.trimtail, group.space) {
+            done = Ty::variant::<P>(self, item.casenumb);
+            if let (Failable::Pass, true, Some(rx)) = (done, trimtail, space) {
                 tail = self.space(rx);
             }
             let kept = done == Failable::Pass && tail == Failable::Pass;
             self.rpn.close(token, !kept);
             if kept {
-                self.rpn.push(Tag::Case(item.numb));
+                self.rpn.push(Tag::Case(item.casenumb));
             } else {
                 self.pos = pos;
             }
-            done
-        });
+            if done == Failable::Pass {
+                break;
+            }
+        }
         if done == Failable::Pass && tail == Failable::Pass {
             return Failable::Pass;
         }

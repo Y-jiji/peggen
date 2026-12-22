@@ -15,16 +15,19 @@ type Skip = ([u8; 32], bool);
 /// - `byte` each byte a terminal there, or the space before it, starts with; as `VariantInfo::leadbyte`
 /// - `call` each call that can run there
 /// - `last` whether the rule can end there
+/// - `skip` whether a skip stands right at that point, every way through
 #[derive(Clone, Default)]
 struct Next {
     byte: [u8; 32],
     call: Vec<Callee>,
     last: bool,
+    skip: bool,
 }
 
 /// **emit** phase 1 of the grammar
 /// - `grammar` the checked grammar
-/// - `@return` `static PEGGEN_SPACE` if `space` is set, `static PEGGEN_INFO`, and `unsafe impl Match` pointing at it
+/// - `@return` `static PEGGEN_SPACE` if `space` is set, `static PEGGEN_INFO`, `unsafe impl PatternInfo`, and `pattern`
+/// SHAME(TALLFUNC)
 pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
     let title = &grammar.title;
     let (ig, tg, wc) = grammar.param.split_for_impl();
@@ -38,23 +41,32 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         }
         None => (TokenStream::new(), quote!(::core::option::Option::None), ([0; 32], true)),
     };
-    let mut vars = Vec::new();
+    let (own, mut vars, mut arms) = (own(grammar).to_string(), Vec::new(), Vec::new());
     for (numb, case) in grammar.cases.iter().enumerate() {
         let (numb, name) = (Literal::u8_unsuffixed(numb as u8), case.title.to_string());
         let steps = sequence(grammar, &case.parse.items);
-        let (end, mut found) = (Next { last: true, ..Next::default() }, Vec::new());
-        let leadbyte = walk(grammar, &skip, &case.parse.items, &end, Some(&mut found))?.byte;
-        let leadnont = found.iter().map(|(callee, next)| callinfo(callee, next));
+        let (end, mut found, mut every) = (Next { last: true, ..Next::default() }, Vec::new(), Vec::new());
+        let front = walk(grammar, &skip, &case.parse.items, &end, Some(&mut found))?;
+        // [1] own calls start every way
+        let mine = front.call.iter().all(|(ty, _)| ty.to_string() == own);
+        let head = front.byte == [0; 32] && !front.call.is_empty() && mine;
+        let leadcall = found.iter().map(|(callee, next)| callinfo(grammar, callee, next, head));
+        calls(grammar, &case.parse.items, &mut every);
+        let rulecall = every.iter().map(|(ty, names)| {
+            quote!((<#ty as ::peggen::PatternInfo>::INFO, &[#(#names),*] as &[&str]))
+        });
+        let leadbyte = front.byte;
         vars.push(quote!(::peggen::VariantInfo {
             numb: #numb,
             name: #name,
-            func: |m| { #steps ::peggen::Failable::Pass },
-            leadnont: &[#(#leadnont),*],
+            leadcall: &[#(#leadcall),*],
             leadbyte: [#(#leadbyte),*],
+            rulecall: &[#(#rulecall),*],
         }));
+        arms.push(quote!(#numb => { #steps ::peggen::Failable::Pass }));
     }
     let (name, trimhead, trimtail) = (title.to_string(), setup.start, setup.trail);
-    let (skipbyte, skipnone) = skip;
+    let ((skipbyte, skipnone), pattern) = (skip, pattern(grammar));
     Ok(quote! {
         #decl
         static PEGGEN_INFO: ::peggen::TypeInfo = ::peggen::TypeInfo {
@@ -66,24 +78,64 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
             skipbyte: [#(#skipbyte),*],
             skipnone: #skipnone,
         };
-        unsafe impl #ig ::peggen::Match for #title #tg #wc {
+        unsafe impl #ig ::peggen::PatternInfo for #title #tg #wc {
             const INFO: *const ::peggen::TypeInfo = &raw const PEGGEN_INFO;
+            fn variant<PeggenRoot: ::peggen::Pattern>(
+                m: &mut ::peggen::Matcher<'_, PeggenRoot>, numb: u8,
+            ) -> ::peggen::Failable {
+                match numb {
+                    #(#arms)*
+                    _ => ::core::unreachable!("peggen: a variant `numb` past the type's variants"),
+                }
+            }
         }
+        #pattern
     })
 }
 
+/// **pattern** with `root`, `impl Pattern`, its lengths read from the type's `TypeAnalysis`, and a use of its `GROUP`,
+/// which builds it at compile time, so a bad call fails there; else nothing
+/// - `grammar` the checked grammar
+/// - `@return` the items and the statement
+fn pattern(grammar: &Grammar) -> TokenStream {
+    if !grammar.setup.entry {
+        return TokenStream::new();
+    }
+    let (title, own) = (&grammar.title, own(grammar));
+    let (ig, tg, wc) = grammar.param.split_for_impl();
+    let size = |field: &str| {
+        let field = Ident::new(field, title.span());
+        quote!({ <#own as ::peggen::Pattern>::HELPERTYPE.#field })
+    };
+    let (groups, vars, calls) = (size("groupsize"), size("groupvars"), size("groupcall"));
+    quote! {
+        impl #ig ::peggen::Pattern for #title #tg #wc {
+            const GROUP: &'static [::peggen::GroupPredictor] = &::peggen::GroupPredictor::pool::<Self, #groups>();
+            const CALL: &'static [::peggen::CallPredictor] = &::peggen::CallPredictor::pool::<Self, #calls>();
+            const VARIANT: &'static [::peggen::VariantPredictor] = &::peggen::VariantPredictor::pool::<Self, #vars>();
+            const HELPERGROUP: &'static [::peggen::GroupAnalysis] = &Self::HELPERTYPE.groups::<#groups>();
+        }
+        let _ = <#own as ::peggen::Pattern>::GROUP;
+    }
+}
+
 /// **callinfo** the `CallInfo` of one leading call
+/// - `grammar` the checked grammar
 /// - `callee` the call
-/// - `next` what can come right after it
+/// - `next` what can come right after it; `callglue` holds unless a skip stands there every way through
+/// - `head` whether each leading call of its variant is of the type itself, and they start each way it eats input
 /// - `@return` the expression
-fn callinfo(callee: &Callee, next: &Next) -> TokenStream {
+fn callinfo(grammar: &Grammar, callee: &Callee, next: &Next, head: bool) -> TokenStream {
     let ((ty, names), byte, last) = (callee, next.byte, next.last);
+    let (callhead, callglue) = (head && ty.to_string() == own(grammar).to_string(), !next.skip);
     let nextnont = next.call.iter().map(|(ty, names)| {
-        quote!((<#ty as ::peggen::Match>::INFO, &[#(#names),*] as &[&str]))
+        quote!((<#ty as ::peggen::PatternInfo>::INFO, &[#(#names),*] as &[&str]))
     });
     quote!(::peggen::CallInfo {
-        calltype: <#ty as ::peggen::Match>::INFO,
+        calltype: <#ty as ::peggen::PatternInfo>::INFO,
         callname: &[#(#names),*],
+        callhead: #callhead,
+        callglue: #callglue,
         nextnont: &[#(#nextnont),*],
         nextbyte: [#(#byte),*],
         nextnone: #last,
@@ -116,16 +168,15 @@ fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
 
 /// **express** the expression that matches one element
 /// - `grammar` the checked grammar
-/// - `elem` the element; a call's group comes from `all` or `select` in a `const` block spanned at its type
+/// - `elem` the element; a call's group is its place in the root's `GROUP`, by `TypeAnalysis::place` in a `const`
+///   block spanned at its type; the root is `variant`'s type parameter `PeggenRoot`
 /// - `@return` a `literal`, `regex` or `choose` call, or what `grouped` gives for a group, giving its `Failable`
 fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
     if let Some((ty, names)) = callee(grammar, elem) {
-        let info = quote!(::peggen::TypeInfo::of::<#ty>());
-        let group = match names.is_empty() {
-            true => quote_spanned!(ty.span()=> const { &#info.all() }),
-            false => quote_spanned!(ty.span()=> const { &#info.select(&[#(#names),*]) }),
-        };
-        return quote!(m.choose(#group));
+        let slot = quote_spanned!(ty.span()=> const {
+            <PeggenRoot as ::peggen::Pattern>::HELPERTYPE.place(::peggen::TypeInfo::of::<#ty>(), &[#(#names),*])
+        });
+        return quote!(m.choose::<#ty>(#slot));
     }
     match elem {
         Elem::Plain(text) => quote!(m.literal(#text)),
@@ -169,21 +220,51 @@ fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
     quote!(m.repeat(#least, #sep, #item))
 }
 
+/// **own** the type as its calls write it: each lifetime `'static`, as a static needs
+/// - `grammar` the checked grammar
+/// - `@return` the type
+fn own(grammar: &Grammar) -> TokenStream {
+    let (title, statics) = (&grammar.title, grammar.param.lifetimes().map(|_| quote!('static)));
+    let statics: Vec<TokenStream> = statics.collect();
+    if statics.is_empty() { quote!(#title) } else { quote!(#title<#(#statics),*>) }
+}
+
 /// **callee** the type and names of a call, as the static `TypeInfo` writes them
-/// - `grammar` the checked grammar; its own type is written with each lifetime `'static`, not as `Self`
+/// - `grammar` the checked grammar; its own type is written as `own` gives it, not as `Self`
 /// - `elem` the element
 /// - `@return` the callee if `elem` is a call or a field, else none
 fn callee(grammar: &Grammar, elem: &Elem) -> Option<Callee> {
     let (ty, names) = match elem {
-        Elem::Typed(path, names) => {
-            let statics: Vec<TokenStream> = grammar.param.lifetimes().map(|_| quote!('static)).collect();
-            let own = path.is_ident(&grammar.title) && !statics.is_empty();
-            (if own { quote!(#path<#(#statics),*>) } else { quote!(#path) }, names.as_slice())
-        }
+        Elem::Typed(path, names) if path.is_ident(&grammar.title) => (own(grammar), names.as_slice()),
+        Elem::Typed(path, names) => (quote!(#path), names.as_slice()),
         Elem::Field(_, ty) => (quote!(#ty), &[][..]),
         _ => return None,
     };
     Some((erase(ty), names.iter().map(Ident::to_string).collect()))
+}
+
+/// **calls** each call in `elems`, anywhere, as `VariantInfo::rulecall` lists them
+/// - `grammar` the checked grammar
+/// - `elems` a sequence
+/// - `out` takes each call it does not hold yet: in the sequence, its groups' items, and their `sep`s
+fn calls(grammar: &Grammar, elems: &[Elem], out: &mut Vec<Callee>) {
+    for elem in elems {
+        if let Some(found) = callee(grammar, elem) {
+            if !out.iter().any(|(ty, names)| ty.to_string() == found.0.to_string() && *names == found.1) {
+                out.push(found);
+            }
+            continue;
+        }
+        let (Elem::Bound(_, group) | Elem::Group(group)) = elem else {
+            continue;
+        };
+        calls(grammar, &group.inner, out);
+        if let Apply::Folds(fold) = &group.apply
+            && let Some(delim) = &fold.delim
+        {
+            calls(grammar, core::slice::from_ref(&**delim), out);
+        }
+    }
 }
 
 /// **erase** a type with each lifetime made `'static`, as a static needs
@@ -287,7 +368,7 @@ fn front(
 }
 
 impl Next {
-    /// **join** adds what `other` holds
+    /// **join** adds what `other` holds; `skip` holds only where both hold it
     /// - `other` the other
     fn join(&mut self, other: &Next) {
         self.byte.iter_mut().zip(other.byte).for_each(|(into, from)| *into |= from);
@@ -297,15 +378,17 @@ impl Next {
             }
         }
         self.last |= other.last;
+        self.skip &= other.skip;
     }
 
     /// **skipped** what can come where a skip stands right before what `self` holds
-    /// - `skip` the skip; unless it can eat nothing, only its bytes can come there
+    /// - `skip` the skip; unless it can eat nothing, only its bytes can come there; then `self.skip` holds
     fn skipped(&mut self, skip: &Skip) {
         let &(byte, none) = skip;
         if !none {
             *self = Next::default();
         }
         self.byte.iter_mut().zip(byte).for_each(|(into, from)| *into |= from);
+        self.skip = true;
     }
 }

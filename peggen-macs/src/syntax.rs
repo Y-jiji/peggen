@@ -7,11 +7,13 @@ use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitStr, P
 /// - `start` whether a call of the type skips `space` before it: with `space`, unless `trim = end`
 /// - `trail` whether a call of the type skips `space` after it matched: with `space`, unless `trim = start`
 /// - `extra` `extra = T`: the extra value's type; each closure gets `&mut T` after its values
+/// - `entry` `root`: whether `parse` can take the type, so that it implements `Pattern`
 pub struct Setup {
     pub space: Option<LitStr>,
     pub start: bool,
     pub trail: bool,
     pub extra: Option<Type>,
+    pub entry: bool,
 }
 
 /// **Grammar** the annotated enum or struct
@@ -143,14 +145,24 @@ pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
 }
 
 impl Parse for Setup {
-    /// **parse** reads `space = r"…"`, at most one `trim = start` or `trim = end`, and `extra = T`, in any order
+    /// **parse** reads `space = r"…"`, one `trim = start` or `trim = end` at most, `extra = T`, `root`, in any order
     /// - `input` the arguments
     /// - `@return` the setup; `trim` without `space`, a key given twice, or an unknown key or value is an error
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let (mut space, mut trim): (Option<LitStr>, Option<(Ident, Ident)>) = (None, None);
-        let mut extra: Option<Type> = None;
+        let (mut extra, mut entry): (Option<Type>, bool) = (None, false);
         while !input.is_empty() {
             let key: Ident = input.parse()?;
+            if key == "root" {
+                if entry {
+                    return Err(syn::Error::new(key.span(), "`root` given twice"));
+                }
+                entry = true;
+                if !input.is_empty() {
+                    input.parse::<Token![,]>()?;
+                }
+                continue;
+            }
             input.parse::<Token![=]>()?;
             match key.to_string().as_str() {
                 "space" if space.is_none() => space = Some(input.parse()?),
@@ -167,7 +179,7 @@ impl Parse for Setup {
                 }
                 "extra" if extra.is_none() => extra = Some(input.parse()?),
                 "extra" => return Err(syn::Error::new(key.span(), "`extra` given twice")),
-                _ => return Err(syn::Error::new(key.span(), "expected `space`, `trim` or `extra`")),
+                _ => return Err(syn::Error::new(key.span(), "expected `space`, `trim`, `extra` or `root`")),
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
@@ -179,7 +191,7 @@ impl Parse for Setup {
             (Some(_), None) => (true, true),
             (Some(_), Some((_, side))) => (side == "start", side == "end"),
         };
-        Ok(Setup { space, start, trail, extra })
+        Ok(Setup { space, start, trail, extra, entry })
     }
 }
 

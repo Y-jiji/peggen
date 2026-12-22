@@ -2,7 +2,6 @@
 //! - `Info` suffix on type name => every field generated from macro expansion time
 //! - `Analysis` suffix on type name => contains fields generated using compile-time constants
 //! - `Predictor` suffix on type name => can directly be used to skip branches
-//! - `Stub` suffix on trait name => as a way to access `Predictor`
 
 use crate::matcher::{Failable, Matcher};
 use crate::Regex;
@@ -14,7 +13,7 @@ const GROUPCAP: usize = 128;
 const REACHCAP: usize = 1024;
 
 /// **FILLER** an empty variant of an empty type, for the unused places of a `GroupAnalysis`
-const FILLER: VariantAnalysis = VariantAnalysis {
+const NOVARIANT: VariantAnalysis = VariantAnalysis {
     pairtype: &TypeInfo {
         path: "", vars: &[], space: None, trimhead: false, trimtail: false, skipbyte: [0; 32], skipnone: true,
     },
@@ -27,8 +26,8 @@ const FILLER: VariantAnalysis = VariantAnalysis {
 
 /// **NOGROUP** an empty group of no type, which `all`, `select` and `TypeAnalysis::groups` fill in
 const NOGROUP: GroupAnalysis = GroupAnalysis {
-    path: "", list: [FILLER.pairinfo; GROUPCAP], size: 0, space: None, trimhead: false, trimtail: false,
-    skipbyte: [0; 32], skipnone: true, pairlist: [FILLER; REACHCAP], pairsize: 0, leadbyte: [0; 32],
+    path: "", list: [NOVARIANT.pairinfo; GROUPCAP], size: 0, space: None, trimhead: false, trimtail: false,
+    skipbyte: [0; 32], skipnone: true, pairlist: [NOVARIANT; REACHCAP], pairsize: 0, leadbyte: [0; 32],
 };
 
 /// **WALKCAP** the most groups a `TypeAnalysis` lists
@@ -83,7 +82,7 @@ pub struct TypeInfo {
 /// - `name` its name
 /// - `leadcall` each call it can run before it eats input, with what can come right after each
 /// - `leadbyte` each byte its leading terminals or the space among them start with: `b` at bit `b % 8` of `[b / 8]`
-/// - `rulecall` each call in its rule, anywhere: its `calltype` and `callname`; `Pattern`'s walk follows them
+/// - `rulecall` each call in its rule, anywhere: its `calltype` and `callname`; `TypeAnalysis::passcall` follows them
 pub struct VariantInfo {
     pub numb: u8,
     pub name: &'static str,
@@ -557,3 +556,98 @@ const fn same(a: &str, b: &str) -> bool {
     true
 }
 
+
+impl GroupPredictor {
+    /// **pool** the predictor of each group of `P::HELPERGROUP`, in order, at compile time
+    /// - `P` the root type, whose `VARIANT` holds each group's `list` in turn
+    /// - `N` how many: `HELPERTYPE.groupsize`; else it panics
+    /// - `@return` per group, its `kind`, its `grow` as it `reaches` its own `path`, and its `list`
+    pub const fn pool<P: Pattern, const N: usize>() -> [GroupPredictor; N] {
+        let (groups, vars) = (P::HELPERGROUP, P::VARIANT);
+        assert!(N == groups.len(), "peggen: `GroupPredictor::pool` takes `groupsize` as its length");
+        let mut found = [const { GroupPredictor { kind: 0, grow: false, list: &[] } }; N];
+        let (mut place, mut done) = (0, 0);
+        while place < N {
+            let group = &groups[place];
+            let mut kind = 0;
+            while !same(groups[kind].path, group.path) {
+                kind += 1;
+            }
+            let list = vars.split_at(done).1.split_at(group.size).0;
+            found[place] = GroupPredictor { kind, grow: group.reaches(group.path), list };
+            (place, done) = (place + 1, done + group.size);
+        }
+        found
+    }
+}
+
+impl VariantPredictor {
+    /// **pool** the predictor of each variant of each group of `P::HELPERGROUP`, in order, at compile time
+    /// - `P` the root type, whose `CALL` holds each variant's `leadcall` in turn
+    /// - `N` how many: `HELPERTYPE.groupvars`; else it panics
+    /// - `@return` per variant, its `leadbyte` with that of each `leadcall`'s group in `HELPERGROUP`
+    pub const fn pool<P: Pattern, const N: usize>() -> [VariantPredictor; N] {
+        let (groups, calls, reach) = (P::HELPERGROUP, P::CALL, P::HELPERTYPE);
+        let mut found = [const { VariantPredictor { casenumb: 0, leadbyte: [0; 32], leadcall: &[] } }; N];
+        let (mut place, mut item, mut done) = (0, 0, 0);
+        while place < groups.len() {
+            let group = &groups[place];
+            let mut slot = 0;
+            while slot < group.size {
+                let var = group.list[slot];
+                let (mut leadbyte, mut held, mut call) = (var.leadbyte, 0, 0);
+                while call < var.leadcall.len() {
+                    let lead = &var.leadcall[call];
+                    // [1] the impl's static
+                    let ty: &'static TypeInfo = unsafe { &*lead.calltype };
+                    merge(&mut leadbyte, &groups[reach.place(ty, lead.callname)].leadbyte);
+                    held += lead.callhead as usize;
+                    call += 1;
+                }
+                let leadcall = calls.split_at(done).1.split_at(held).0;
+                found[item] = VariantPredictor { casenumb: var.numb, leadbyte, leadcall };
+                (slot, item, done) = (slot + 1, item + 1, done + held);
+            }
+            place += 1;
+        }
+        assert!(N == item, "peggen: `VariantPredictor::pool` takes `groupvars` as its length");
+        found
+    }
+}
+
+impl CallPredictor {
+    /// **pool** the predictor of each call with `callhead`, per variant of `P::HELPERGROUP`, in order, at compile time
+    /// - `P` the root type
+    /// - `N` how many: `HELPERTYPE.groupcall`; else it panics
+    /// - `@return` per call, its `callslot` by `TypeAnalysis::place`, and its `gluetrim` and `nextbyte` as documented
+    pub const fn pool<P: Pattern, const N: usize>() -> [CallPredictor; N] {
+        let (groups, reach) = (P::HELPERGROUP, P::HELPERTYPE);
+        let mut found = [const { CallPredictor { callslot: 0, gluetrim: false, nextbyte: [0; 32] } }; N];
+        let (mut place, mut item) = (0, 0);
+        while place < groups.len() {
+            let group = &groups[place];
+            let mut slot = 0;
+            while slot < group.size {
+                let var = group.list[slot];
+                let mut call = 0;
+                while call < var.leadcall.len() {
+                    let lead = &var.leadcall[call];
+                    call += 1;
+                    if !lead.callhead {
+                        continue;
+                    }
+                    // [1] the impl's static
+                    let ty: &'static TypeInfo = unsafe { &*lead.calltype };
+                    let nextbyte = if lead.nextnone { [u8::MAX; 32] } else { after(lead) };
+                    let (callslot, gluetrim) = (reach.place(ty, lead.callname), !lead.callglue && group.skipnone);
+                    found[item] = CallPredictor { callslot, gluetrim, nextbyte };
+                    item += 1;
+                }
+                slot += 1;
+            }
+            place += 1;
+        }
+        assert!(N == item, "peggen: `CallPredictor::pool` takes `groupcall` as its length");
+        found
+    }
+}
