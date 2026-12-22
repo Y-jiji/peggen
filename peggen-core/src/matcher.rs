@@ -1,6 +1,6 @@
 use crate::assembler::Assembler;
 use crate::grammar::{GroupInfo, Match, TypeInfo};
-use crate::rpn::RPNList;
+use crate::rpn::RPNWriter;
 use crate::Regex;
 
 /// **Matcher** phase 1: matches the input from its front and records what matched
@@ -11,7 +11,7 @@ use crate::Regex;
 pub struct Matcher<'a> {
     inp: &'a str,
     pos: usize,
-    rpn: RPNList<Tag<'a>>,
+    rpn: RPNWriter<Tag<'a>>,
 }
 
 /// **Tag** one matched element, read after the elements inside it
@@ -41,7 +41,7 @@ impl<'a> Matcher<'a> {
     /// - `input` the text
     /// - `@return` what matched, to assemble; or the input left where the match ended, all of it if `Ty` missed
     pub(crate) fn run<Ty: Match>(input: &'a str) -> Result<Assembler<'a>, &'a str> {
-        let mut m = Matcher { inp: input, pos: 0, rpn: RPNList::new() };
+        let mut m = Matcher { inp: input, pos: 0, rpn: RPNWriter::new() };
         match m.choose(const { &TypeInfo::of::<Ty>().all() }) {
             Failable::Pass if m.pos == input.len() => Ok(Assembler::new(m.rpn.finalize())),
             _ => Err(&input[m.pos..]),
@@ -85,12 +85,12 @@ impl<'a> Matcher<'a> {
     /// **skip** matches `item` but keeps no record of it, as for a `sep`, whose values are dropped
     /// - `Fx` the type of `item`
     /// - `item` matches what is skipped; on Miss, what it took may stay, and `skip` undoes it
-    /// - `@return` whether `item` matched; if so, `pos` stays past it, and `rpn` is as before
+    /// - `@return` whether `item` matched; if so, `pos` stays past it; `rpn` is sealed meanwhile, so it takes nothing
     pub fn skip<Fx: FnOnce(&mut Self) -> Failable>(&mut self, item: Fx) -> Failable {
         let pos = self.pos;
-        self.rpn.open();
+        let token = self.rpn.open(true);
         let done = item(self);
-        self.rpn.close(true);
+        self.rpn.close(token, true);
         if done == Failable::Miss {
             self.pos = pos;
         }
@@ -110,13 +110,13 @@ impl<'a> Matcher<'a> {
         }
         let (pos, mut tail) = (self.pos, Failable::Pass);
         let done = group.each(|item| {
-            self.rpn.open();
+            let token = self.rpn.open(false);
             let done = (item.func)(self);
             if let (Failable::Pass, true, Some(rx)) = (done, group.trimtail, group.space) {
                 tail = self.space(rx);
             }
             let kept = done == Failable::Pass && tail == Failable::Pass;
-            self.rpn.close(!kept);
+            self.rpn.close(token, !kept);
             if kept {
                 self.rpn.push(Tag::Case(item.numb));
             } else {
@@ -137,9 +137,9 @@ impl<'a> Matcher<'a> {
     /// - `@return` `Pass`, as an option always matches
     pub fn maybe<Fx: FnOnce(&mut Self) -> Failable>(&mut self, item: Fx) -> Failable {
         let pos = self.pos;
-        self.rpn.open();
+        let token = self.rpn.open(false);
         let done = item(self);
-        self.rpn.close(done == Failable::Miss);
+        self.rpn.close(token, done == Failable::Miss);
         let count = match done {
             Failable::Pass => 1,
             Failable::Miss => {
@@ -164,13 +164,13 @@ impl<'a> Matcher<'a> {
         Ix: FnMut(&mut Self) -> Failable,
     {
         let (start, mut count) = (self.pos, 0);
-        self.rpn.open();
+        let whole = self.rpn.open(false);
         loop {
             let pos = self.pos;
-            self.rpn.open();
+            let round = self.rpn.open(false);
             self.rpn.rewind();
             let done = (count == 0 || sep(self) == Failable::Pass) && item(self) == Failable::Pass && self.pos != pos;
-            self.rpn.close(!done);
+            self.rpn.close(round, !done);
             if !done {
                 self.pos = pos;
                 break;
@@ -178,7 +178,7 @@ impl<'a> Matcher<'a> {
             count += 1;
         }
         let short = count < least;
-        self.rpn.close(short);
+        self.rpn.close(whole, short);
         if short {
             self.pos = start;
             return Failable::Miss;
