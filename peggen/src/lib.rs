@@ -154,6 +154,14 @@ mod correct {
         Num,
     }
 
+    /// **Row** `$x, $y $z`: names with `,` or nothing between two, as `(",")?`, a `sep` that leaves no record
+    /// - `'a` the input's lifetime
+    /// - `0` the names
+    #[peggen(space = r" *")]
+    #[derive(Debug, PartialEq)]
+    #[parse(_0 = (Name ; Vec::new() ; |list, name| list.push(name)) (",")? +)]
+    struct Row<'a>(Vec<Name<'a>>);
+
     /// **Gap** `a b b_c` or ` b_c`, where `space = r" +"` can't match the empty string, so each skip must eat space
     /// - `0` whether `a` came; a skip comes after the `?` either way
     /// - `1` how many `b`s came, each after a skip
@@ -529,6 +537,25 @@ mod correct {
             show(&expr, &mut text, &mut |out: &mut String| out.push_str(&" \n"[..roll(&mut seed, 3) as usize]));
             let byte = text.as_bytes()[0];
             assert_eq!(LEAD[usize::from(byte / 8)] >> (byte % 8) & 1, 1, "{text:?}");
+        }
+    }
+
+    /// **row** for 2000 random `Row`s, with `,`, space, or nothing between two names, `parse` gives the names back
+    #[test]
+    fn row() {
+        let mut seed = 0x5BE0_CD19_137E_2179_u64;
+        let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
+        for _ in 0..2000 {
+            let drawn: Vec<&str> = (0..=roll(&mut seed, 5)).map(|_| word(&mut seed)).collect();
+            let mut text = String::new();
+            for (place, name) in drawn.iter().enumerate() {
+                if place > 0 {
+                    text.push_str(["", " ", ",", " , "][roll(&mut seed, 4) as usize]);
+                }
+                text.push_str(&format!("${name}"));
+            }
+            let want = Row(drawn.iter().map(|name| Name(name)).collect());
+            assert_eq!(parse::<Row, ()>(&text, &mut ()), Ok(want), "{text}");
         }
     }
 

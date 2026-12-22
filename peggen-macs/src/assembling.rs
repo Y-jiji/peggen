@@ -190,7 +190,6 @@ fn folded(grammar: &Grammar, group: &Group, input: &Lifetime) -> Option<TokenStr
     let (start, merge) = fold.close.as_ref()?;
     let mut local = Vec::new();
     let reads = backward(grammar, &group.inner, true, input, &mut local);
-    let delim = fold.delim.as_deref().map(|delim| element(grammar, delim, true, input, &mut Vec::new()));
     let start = match grammar.setup.extra {
         Some(_) => apply::<TokenStream>(grammar, start, &[]),
         None => start.to_token_stream(),
@@ -200,10 +199,9 @@ fn folded(grammar: &Grammar, group: &Group, input: &Lifetime) -> Option<TokenStr
     let call = apply(grammar, merge, &args);
     Some(quote!({
         let mut peggen_acc = #start;
-        for peggen_nth in 0..assembler.many() {
+        for _ in 0..assembler.many() {
             #reads
             #call;
-            if peggen_nth > 0 { #delim }
         }
         peggen_acc
     }))

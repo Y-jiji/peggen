@@ -93,10 +93,10 @@ fn callinfo(callee: &Callee, next: &Next) -> TokenStream {
 /// **sequence** statements that match a sequence
 /// - `grammar` the checked grammar
 /// - `elems` the sequence
-/// - `@return` per element, a statement returning `Miss` if it misses; between two, the same for `m.skip` unless `_`
+/// - `@return` per element, a statement returning `Miss` if it misses; between two, the same for `m.space` unless `_`
 fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
     let skip = grammar.setup.space.as_ref().map(|_| {
-        quote!(if let ::peggen::Failable::Miss = m.skip(&PEGGEN_SPACE) { return ::peggen::Failable::Miss; })
+        quote!(if let ::peggen::Failable::Miss = m.space(&PEGGEN_SPACE) { return ::peggen::Failable::Miss; })
     });
     let (mut glued, mut steps) = (true, TokenStream::new());
     for elem in elems {
@@ -143,7 +143,7 @@ fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
 
 /// **grouped** the expression that matches a group
 /// - `grammar` the checked grammar
-/// - `group` the group: `?` to `m.maybe`; `*`, `+` to `m.repeat`
+/// - `group` the group: `?` to `m.maybe`; `*`, `+` to `m.repeat`, with its `sep` inside `m.skip`
 /// - `@return` a block, or a `maybe` or `repeat` call on closures that each match an item, giving its `Failable`
 fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
     let inner = sequence(grammar, &group.inner);
@@ -154,7 +154,7 @@ fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
         Apply::Folds(fold) => fold,
     };
     let skip = grammar.setup.space.as_ref().map(|_| {
-        quote!(if let ::peggen::Failable::Miss = m.skip(&PEGGEN_SPACE) { return ::peggen::Failable::Miss; })
+        quote!(if let ::peggen::Failable::Miss = m.space(&PEGGEN_SPACE) { return ::peggen::Failable::Miss; })
     });
     let sep = match (&fold.delim, &skip) {
         (None, None) => quote!(|_| ::peggen::Failable::Pass),
@@ -162,7 +162,7 @@ fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
         (Some(delim), _) => {
             let step = express(grammar, delim);
             let step = quote!(if let ::peggen::Failable::Miss = #step { return ::peggen::Failable::Miss; });
-            quote!(|m| { #skip #step #skip ::peggen::Failable::Pass })
+            quote!(|m| m.skip(|m| { #skip #step #skip ::peggen::Failable::Pass }))
         }
     };
     let least = fold.least;

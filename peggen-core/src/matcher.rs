@@ -71,15 +71,30 @@ impl<'a> Matcher<'a> {
         Failable::Pass
     }
 
-    /// **skip** takes the space `rx` matches at the front of the input; records nothing
+    /// **space** takes the space `rx` matches at the front of the input; records nothing
     /// - `rx` the space regex
     /// - `@return` `Miss` if `rx` can't match there, not even the empty string; then it takes nothing
-    pub fn skip(&mut self, rx: &Regex) -> Failable {
+    pub fn space(&mut self, rx: &Regex) -> Failable {
         let Some(end) = rx.find(&self.inp[self.pos..]) else {
             return Failable::Miss;
         };
         self.pos += end;
         Failable::Pass
+    }
+
+    /// **skip** matches `item` but keeps no record of it, as for a `sep`, whose values are dropped
+    /// - `Fx` the type of `item`
+    /// - `item` matches what is skipped; on Miss, what it took may stay, and `skip` undoes it
+    /// - `@return` whether `item` matched; if so, `pos` stays past it, and `rpn` is as before
+    pub fn skip<Fx: FnOnce(&mut Self) -> Failable>(&mut self, item: Fx) -> Failable {
+        let pos = self.pos;
+        self.rpn.open();
+        let done = item(self);
+        self.rpn.close(true);
+        if done == Failable::Miss {
+            self.pos = pos;
+        }
+        done
     }
 
     /// **choose** matches the first variant of `group` that matches and records it, skipping space as `group` says
@@ -89,7 +104,7 @@ impl<'a> Matcher<'a> {
     pub fn choose(&mut self, group: &'static GroupInfo) -> Failable {
         let start = self.pos;
         if let (true, Some(rx)) = (group.trimhead, group.space)
-            && self.skip(rx) == Failable::Miss
+            && self.space(rx) == Failable::Miss
         {
             return Failable::Miss;
         }
@@ -98,7 +113,7 @@ impl<'a> Matcher<'a> {
             self.rpn.open();
             let done = (item.func)(self);
             if let (Failable::Pass, true, Some(rx)) = (done, group.trimtail, group.space) {
-                tail = self.skip(rx);
+                tail = self.space(rx);
             }
             let kept = done == Failable::Pass && tail == Failable::Pass;
             self.rpn.close(!kept);
