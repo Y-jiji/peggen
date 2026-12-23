@@ -10,7 +10,7 @@ Ford's PEG takes following as expression:
 
 In paper, it does not support left recursion. WLOG, every non-terminal is a multi-choice of sequence. 
 
-If we ignore repetition, then it simply parses the input string's prefix as the earliest match in the search tree. And repetition just try to match the longest possible prefix at its position. 
+If we ignore repetition, then each non-terminal takes its earliest choice that matches, and its caller never asks it for another one. And repetition takes `e` again and again until `e` fails, and never gives one back. 
 
 Additionally, we do not accept empty string in any non-terminal: the macro rejects a rule that can match nothing.
 According to the paper, removing predicate operator makes PEG weaker only if original PEG accepts empty string. 

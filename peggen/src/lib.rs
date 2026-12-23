@@ -144,7 +144,7 @@ mod correct {
         Run(Vec<Option<Name<'a>>>),
     }
 
-    /// **Sum** `1 + 2 + 3`, left-recursive; only the compile-time analysis reads it, as `choose` cannot grow it yet
+    /// **Sum** `1 + 2 + 3`, left-recursive; only the compile-time analysis reads it
     /// - `Add` `Sum@{Add, Num} "+" r"[0-9]"`, whose call skips the space before it, as `Sum` trims both ends
     /// - `Num` `r"[0-9]"`
     #[peggen(space = r" *")]
