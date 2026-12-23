@@ -1,23 +1,15 @@
 use peggen::peggen;
 
 /// `"a" "b"`, spaces skipped before and after a call.
-#[peggen(space = r" *", trim = true)]
+#[peggen(root, space = r" *")]
 #[derive(Debug, PartialEq)]
 pub enum Both {
     #[parse("a" "b")]
     Pair,
 }
 
-/// `"a" "b"`, no spaces skipped around a call.
-#[peggen(space = r" *", trim = false)]
-#[derive(Debug, PartialEq)]
-pub enum Bare {
-    #[parse("a" "b")]
-    Pair,
-}
-
 /// `"a" "b"`, spaces skipped only before a call.
-#[peggen(space = r" *", trim = start)]
+#[peggen(root, space = r" *", trim = start)]
 #[derive(Debug, PartialEq)]
 pub enum Head {
     #[parse("a" "b")]
@@ -25,7 +17,7 @@ pub enum Head {
 }
 
 /// `"a" "b"`, spaces skipped only after a call.
-#[peggen(space = r" *", trim = end)]
+#[peggen(root, space = r" *", trim = end)]
 #[derive(Debug, PartialEq)]
 pub enum Tail {
     #[parse("a" "b")]
@@ -48,8 +40,7 @@ mod correct {
             let [front, between, after] = [seed % 3, seed / 3 % 3, seed / 9 % 3].map(|count| count as usize);
             let text = format!("{}a{}b{}", " ".repeat(front), " ".repeat(between), " ".repeat(after));
             let input = text.as_str();
-            assert_eq!(peggen::parse::<Both, ()>(input, &mut ()).ok().map(|(both, _)| both), Some(Both::Pair));
-            assert_eq!(peggen::parse::<Bare, ()>(input, &mut ()).is_ok(), front == 0 && after == 0, "{input:?}");
+            assert_eq!(peggen::parse::<Both, ()>(input, &mut ()).ok(), Some(Both::Pair));
             assert_eq!(peggen::parse::<Head, ()>(input, &mut ()).is_ok(), after == 0, "{input:?}");
             assert_eq!(peggen::parse::<Tail, ()>(input, &mut ()).is_ok(), front == 0, "{input:?}");
         }
