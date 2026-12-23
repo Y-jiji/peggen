@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$(git rev-parse --show-toplevel 2>/dev/null || pwd)/.codex/hooks/lintimports.py\"",
+            "timeout": 10,
+            "additionalContextLimit": 8192
+          }
+        ]
+      }
+    ]
+  }
+}

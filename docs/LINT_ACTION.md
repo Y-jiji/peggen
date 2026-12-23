@@ -2,7 +2,7 @@
 
 Confirmation is needed before a critical action:
 + a command **known or estimated** to be longer than 5 seconds
-+ apply edit git tracked code in the same folder that contains **this** CLAUDE.md file
++ apply edit git tracked code in the same folder that contains **this** AGENTS.md file
 
 To get such confirmation, present your change skeleton and instructions to run, then literally present 'Say `sanction` to act'. 
 Present markdown for skeleton directly in your response. 
