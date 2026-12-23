@@ -39,8 +39,11 @@ leaves the matcher as it was:
 - **Variant Filter** [VFILTER](./ARCH_VFILTER.md)
 - **Reach** [REACH](./ARCH_REACH.md)
 
-Not built yet; each gets its doc when it is: commit `%` with `#[error]` recovery, memorization, and FIRST sets,
-whose bytes the core finds at compile time but `choose` does not read.
+### Optimizations
+
+- **FIRST Set** [FIRST](./ARCH_FIRST.md)
+
+Not built yet; each gets its doc when it is: commit `%` with `#[error]` recovery, and memorization.
 
 ## Assemble
 
