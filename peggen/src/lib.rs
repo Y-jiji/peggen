@@ -492,16 +492,15 @@ mod correct {
         }
     }
 
-    /// **leading** for 20000 random `Lead`s with random space, `parse` reads each back; `analyze` foresees their bytes
+    /// **leading** for 20000 random `Lead`s with random space, `parse` reads each back; `all` foresees each first byte
     #[test]
     fn leading() {
-        const FOUND: (usize, [u8; 32], [u8; 32]) = {
-            let mut found = TypeInfo::of::<Lead<'static>>().all();
-            found.analyze();
-            (found.pairsize, found.leadbyte, found.pairlist[0].tailbyte)
+        const FOUND: (usize, [u8; 32]) = {
+            let found = TypeInfo::of::<Lead<'static>>().all();
+            (found.pairsize, found.leadbyte)
         };
-        assert_eq!(FOUND, (1, bits(b" #$=@"), bits(b" #,=@")));
-        let (_, head, tail) = FOUND;
+        assert_eq!(FOUND, (1, bits(b" #$=@")));
+        let (_, head) = FOUND;
         let mut seed = 0x9B05_688C_2B3E_6C1F_u64;
         let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
         let pick = |seed: &mut u64| (roll(seed, 2) == 0).then(|| Name(word(seed)));
@@ -515,36 +514,27 @@ mod correct {
             spell(&lead, &mut text, &mut |out: &mut String| out.push_str(&" "[..roll(&mut seed, 2) as usize]));
             let rest = text.trim_start().as_bytes();
             assert_eq!(head[usize::from(rest[0] / 8)] >> (rest[0] % 8) & 1, 1, "{text:?}");
-            if rest[0] == b'$' {
-                let next = rest[1 + rest[1..].iter().take_while(|byte| byte.is_ascii_lowercase()).count()];
-                assert_eq!(tail[usize::from(next / 8)] >> (next % 8) & 1, 1, "{text:?}");
-            }
             assert_eq!(parse::<Lead, ()>(&text, &mut ()), Ok(lead), "{text:?}");
         }
     }
 
-    /// **reach** at compile time, what `Sum@{Add, Num}` and `Pin` start with, and what `Add` takes after its call
+    /// **reach** at compile time, what `Sum@{Add, Num}` and `Pin` start with
     #[test]
     fn reach() {
-        const FOUND: (usize, [&str; 2], [u8; 32], [[u8; 32]; 2]) = {
-            let mut found = TypeInfo::of::<Sum>().select(&["Add", "Num"]);
-            found.analyze();
+        const FOUND: (usize, [&str; 2], [u8; 32]) = {
+            let found = TypeInfo::of::<Sum>().select(&["Add", "Num"]);
             let (one, two) = (&found.pairlist[0], &found.pairlist[1]);
-            (found.pairsize, [one.pairinfo.name, two.pairinfo.name], found.leadbyte, [one.nextbyte, two.nextbyte])
+            (found.pairsize, [one.pairinfo.name, two.pairinfo.name], found.leadbyte)
         };
-        assert_eq!(FOUND, (2, ["Add", "Num"], bits(b" 0123456789"), [bits(b" +"), [0; 32]]));
-        const PIN: [u8; 32] = { let mut found = TypeInfo::of::<Pin>().all(); found.analyze(); found.leadbyte };
+        assert_eq!(FOUND, (2, ["Add", "Num"], bits(b" 0123456789")));
+        const PIN: [u8; 32] = TypeInfo::of::<Pin>().all().leadbyte;
         assert_eq!(PIN, bits(b" <"));
     }
 
     /// **first** for 20000 random expressions, written with random space, their first byte is in `leadbyte`
     #[test]
     fn first() {
-        const LEAD: [u8; 32] = {
-            let mut found = TypeInfo::of::<Expr<'static>>().all();
-            found.analyze();
-            found.leadbyte
-        };
+        const LEAD: [u8; 32] = TypeInfo::of::<Expr<'static>>().all().leadbyte;
         let mut seed = 0x1F83_D9AB_FB41_BD6B_u64;
         for _ in 0..20000 {
             let expr = draw(&mut seed, 0);
@@ -577,16 +567,14 @@ mod correct {
         }
     }
 
-    /// **strict** for 20000 random `Hard`s, `parse` wants space just at each skip; `analyze` sees only space past one
+    /// **strict** for 20000 random `Hard`s, `parse` wants space just at each skip; `all` sees only space past one
     #[test]
     fn strict() {
-        const FOUND: (usize, [u8; 32], [u8; 32], [u8; 32], usize) = {
-            let (mut hard, mut held) = (TypeInfo::of::<Hard>().all(), TypeInfo::of::<Held>().all());
-            let mut late = TypeInfo::of::<Late>().all();
-            (hard.analyze(), held.analyze(), late.analyze());
-            (hard.pairsize, hard.leadbyte, hard.pairlist[0].tailbyte, held.leadbyte, late.pairsize)
+        const FOUND: (usize, [u8; 32], [u8; 32], usize) = {
+            let (hard, held) = (TypeInfo::of::<Hard>().all(), TypeInfo::of::<Held>().all());
+            (hard.pairsize, hard.leadbyte, held.leadbyte, TypeInfo::of::<Late>().all().pairsize)
         };
-        assert_eq!(FOUND, (1, bits(b" a"), bits(b" "), bits(b" "), 0));
+        assert_eq!(FOUND, (1, bits(b" a"), bits(b" "), 0));
         let mut seed = 0x510E_527F_ADE6_82D1_u64;
         for _ in 0..20000 {
             let mut parts: Vec<(bool, &str)> = Vec::new();

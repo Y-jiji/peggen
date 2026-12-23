@@ -17,8 +17,8 @@ const REACHCAP: usize = 1024;
 
 /// **NOGROUP** an empty group of no type, which `all`, `select` and `TypeAnalysis::groups` fill in
 const NOGROUP: GroupAnalysis = GroupAnalysis {
-    path: "", list: [NOVARIANT.pairinfo; GROUPCAP], size: 0, space: None, trimhead: false, trimtail: false,
-    skipbyte: [0; 32], skipnone: true, pairlist: [NOVARIANT; REACHCAP], pairsize: 0, leadbyte: [0; 32],
+    r#type: NOVARIANT.pairtype, list: [NOVARIANT.pairinfo; GROUPCAP], size: 0, pairlist: [NOVARIANT; REACHCAP],
+    pairsize: 0, leadbyte: [0; 32],
 };
 
 /// **FILLER** an empty variant of an empty type, for the unused places of a `GroupAnalysis`
@@ -29,8 +29,6 @@ const NOVARIANT: VariantAnalysis = VariantAnalysis {
     pairinfo: &VariantInfo {
         numb: 0, name: "", leadcall: &[], leadbyte: [0; 32], rulecall: &[],
     },
-    nextbyte: [0; 32],
-    tailbyte: [0; 32],
 };
 
 /// **PatternInfo** what only `#[peggen]` knows of a peggen type
@@ -122,26 +120,16 @@ pub struct TypeAnalysis {
 }
 
 /// **GroupAnalysis** a call's group, built by `all` or `select`, and what it reaches before it eats input, in place
-/// - `path` the called type's `path`, which tells the group's own variants apart from the pairs
+/// - `r#type` the called type: its `path` tells the group's own variants from the pairs; it starts with its head skip
 /// - `list` the variants the call tries, in order, in its first `size` places; the rest hold a filler
 /// - `size` how many variants the call tries
-/// - `space` the called type's `space`
-/// - `trimhead` the called type's `trimhead`
-/// - `trimtail` the called type's `trimtail`
-/// - `skipbyte` the called type's `skipbyte`
-/// - `skipnone` the called type's `skipnone`
 /// - `pairlist` the variants reached through calls, in the first `pairsize` places; then `FILLER`
 /// - `pairsize` how many pairs it holds
 /// - `leadbyte` each byte the group can start with, with the space the call skips first; as `VariantInfo::leadbyte`
 pub struct GroupAnalysis {
-    pub path: &'static str,
+    pub r#type: &'static TypeInfo,
     pub list: [&'static VariantInfo; GROUPCAP],
     pub size: usize,
-    pub space: Option<&'static Regex>,
-    pub trimhead: bool,
-    pub trimtail: bool,
-    pub skipbyte: [u8; 32],
-    pub skipnone: bool,
     pub pairlist: [VariantAnalysis; REACHCAP],
     pub pairsize: usize,
     pub leadbyte: [u8; 32],
@@ -150,13 +138,9 @@ pub struct GroupAnalysis {
 /// **VariantAnalysis** what a group's analysis finds for one variant it reaches through calls
 /// - `pairtype` the variant's type
 /// - `pairinfo` the variant
-/// - `nextbyte` each byte it accepts right after a leading call; `tailbyte` too where it can end there
-/// - `tailbyte` each byte that can come right after it ends; every byte for the group's own variants
 pub struct VariantAnalysis {
     pub pairtype: &'static TypeInfo,
     pub pairinfo: &'static VariantInfo,
-    pub nextbyte: [u8; 32],
-    pub tailbyte: [u8; 32],
 }
 
 /// **GroupPredictor** what `choose` reads of one group of `Pattern::GROUP`
@@ -199,8 +183,8 @@ impl TypeInfo {
     }
 
     /// **all** a bare call `Ty`'s group, at compile time; panics unless it has 1 to `GROUPCAP` variants
-    /// - `@return` every variant, with `pass1reach` run on it in place, without `deep`
-    pub const fn all(&self) -> GroupAnalysis {
+    /// - `@return` every variant, with `pass1reach` run on it in place
+    pub const fn all(&'static self) -> GroupAnalysis {
         let (vars, size) = (self.vars, self.vars.len());
         assert!(size >= 1 && size <= GROUPCAP, "peggen: a peggen type has 1 to GROUPCAP variants");
         let mut list = [&vars[0]; GROUPCAP];
@@ -209,17 +193,15 @@ impl TypeInfo {
             list[place] = &vars[place];
             place += 1;
         }
-        let (path, space, trimhead, trimtail) = (self.path, self.space, self.trimhead, self.trimtail);
-        let (skipbyte, skipnone) = (self.skipbyte, self.skipnone);
-        let mut group = GroupAnalysis { path, list, size, space, trimhead, trimtail, skipbyte, skipnone, ..NOGROUP };
-        group.pass1reach(false);
+        let mut group = GroupAnalysis { r#type: self, list, size, ..NOGROUP };
+        group.pass1reach();
         group
     }
 
     /// **select** the group of a call `Ty@{names}`, at compile time
     /// - `names` variants of the type, in declaration order, each once; else it panics
     /// - `@return` those variants, as `all`; panics past `GROUPCAP`, or if `pass1reach` gets to this type's others
-    pub const fn select(&self, names: &[&str]) -> GroupAnalysis {
+    pub const fn select(&'static self, names: &[&str]) -> GroupAnalysis {
         let vars = self.vars;
         let mut list = [&vars[0]; GROUPCAP];
         let (mut size, mut next, mut item) = (0, 0, 0);
@@ -233,10 +215,8 @@ impl TypeInfo {
             list[size] = &vars[place];
             (size, next, item) = (size + 1, place + 1, item + 1);
         }
-        let (path, space, trimhead, trimtail) = (self.path, self.space, self.trimhead, self.trimtail);
-        let (skipbyte, skipnone) = (self.skipbyte, self.skipnone);
-        let mut group = GroupAnalysis { path, list, size, space, trimhead, trimtail, skipbyte, skipnone, ..NOGROUP };
-        group.pass1reach(false);
+        let mut group = GroupAnalysis { r#type: self, list, size, ..NOGROUP };
+        group.pass1reach();
         let fits = group.inside(self, names);
         assert!(fits, "peggen: a call `Ty@…` reaches `Ty` before eating input, naming a variant outside its own");
         group
@@ -330,12 +310,6 @@ impl TypeAnalysis {
 }
 
 impl GroupAnalysis {
-    /// **analyze** runs `pass1reach` with `deep`, then `pass2tail`, in place, at compile time
-    pub const fn analyze(&mut self) {
-        self.pass1reach(true);
-        self.pass2tail();
-    }
-
     /// **inside** whether each pair of type `ty` names one of `names`, at compile time
     /// - `ty` the type, told apart by `path`
     /// - `names` variant names of `ty`
@@ -366,14 +340,12 @@ impl GroupAnalysis {
         false
     }
 
-    // I think currently fusing the shallow version (iterate once) and the deep version (actually to
-    // fixed point is not a wise choice)
-    /// **pass1reach** pass 1 of `analyze`, in place: clears the pairs, then lists what its `leadcall`s reach
-    /// - `deep` whether to add what comes right after each call to `nextbyte` and `tailbyte`; `all` skips it
-    const fn pass1reach(&mut self, deep: bool) {
+    /// **pass1reach** clears the pairs, then lists what its `leadcall`s reach, and unions their `leadbyte`, in place
+    const fn pass1reach(&mut self) {
+        let ty = self.r#type;
         self.pairsize = 0;
-        self.leadbyte = if self.trimhead { self.skipbyte } else { [0; 32] };
-        if self.trimhead && !self.skipnone {
+        self.leadbyte = if ty.trimhead { ty.skipbyte } else { [0; 32] };
+        if ty.trimhead && !ty.skipnone {
             return;
         }
         let mut place = 0;
@@ -382,59 +354,24 @@ impl GroupAnalysis {
             merge(&mut self.leadbyte, &var.leadbyte);
             let mut call = 0;
             while call < var.leadcall.len() {
-                let next = if deep { after(&var.leadcall[call]) } else { [0; 32] };
-                self.follow(&var.leadcall[call], &next);
-                if place >= self.size {
-                    merge(&mut self.pairlist[place - self.size].nextbyte, &next);
-                }
+                self.follow(&var.leadcall[call]);
                 call += 1;
             }
             place += 1;
         }
     }
 
-    /// **pass2tail** pass 2 of `analyze`: each call that can end its caller adds its `tailbyte` to those it calls
-    const fn pass2tail(&mut self) {
-        let mut grew = true;
-        while grew {
-            grew = false;
-            let mut place = 0;
-            while place < self.size + self.pairsize {
-                let (var, tail) = if place < self.size {
-                    (self.list[place], [u8::MAX; 32])
-                } else {
-                    let pair = &self.pairlist[place - self.size];
-                    (pair.pairinfo, pair.tailbyte)
-                };
-                let mut call = 0;
-                while call < var.leadcall.len() {
-                    if var.leadcall[call].nextnone {
-                        grew |= self.follow(&var.leadcall[call], &tail);
-                        if place >= self.size {
-                            merge(&mut self.pairlist[place - self.size].nextbyte, &tail);
-                        }
-                    }
-                    call += 1;
-                }
-                place += 1;
-            }
-        }
-    }
-
-    /// **follow** lists the variants `call` names, adds `bytes` to their `tailbyte`, and adds `skipbyte` if `trimhead`
-    /// - `call` the call; a head skip that must eat lists nothing; a tail skip that must eat keeps `bytes` out
-    /// - `bytes` what comes right after the call; a variant of the group's own type starts with every byte instead
-    /// - `@return` whether a `tailbyte` grew; panics past `REACHCAP` variants
-    const fn follow(&mut self, call: &CallInfo, bytes: &[u8; 32]) -> bool {
+    /// **follow** lists the variants `call` names, and adds `skipbyte` if `trimhead`
+    /// - `call` the call; a head skip that must eat lists nothing; panics past `REACHCAP` variants
+    const fn follow(&mut self, call: &CallInfo) {
         // [1] the impl's static
         let ty: &'static TypeInfo = unsafe { &*call.calltype };
         if ty.trimhead {
             merge(&mut self.leadbyte, &ty.skipbyte);
         }
         if ty.trimhead && !ty.skipnone {
-            return false;
+            return;
         }
-        let mut grew = false;
         let mut place = 0;
         while place < ty.vars.len() {
             let var = &ty.vars[place];
@@ -449,21 +386,12 @@ impl GroupAnalysis {
                 }
                 if held == self.pairsize {
                     assert!(self.pairsize < REACHCAP, "peggen: a group reaches at most REACHCAP variants");
-                    let tailbyte = match (same(ty.path, self.path), ty.trimtail) {
-                        (true, _) => [u8::MAX; 32],
-                        (false, true) => ty.skipbyte,
-                        (false, false) => [0; 32],
-                    };
-                    self.pairlist[held] = VariantAnalysis { pairtype: ty, pairinfo: var, nextbyte: [0; 32], tailbyte };
+                    self.pairlist[held] = VariantAnalysis { pairtype: ty, pairinfo: var };
                     self.pairsize += 1;
-                }
-                if ty.skipnone || !ty.trimtail {
-                    grew |= merge(&mut self.pairlist[held].tailbyte, bytes);
                 }
             }
             place += 1;
         }
-        grew
     }
 }
 
@@ -480,11 +408,11 @@ impl GroupPredictor {
         while place < N {
             let group = &groups[place];
             let mut kind = 0;
-            while !same(groups[kind].path, group.path) {
+            while !same(groups[kind].r#type.path, group.r#type.path) {
                 kind += 1;
             }
             let list = vars.split_at(done).1.split_at(group.size).0;
-            found[place] = GroupPredictor { kind, grow: group.reaches(group.path), list };
+            found[place] = GroupPredictor { kind, grow: group.reaches(group.r#type.path), list };
             (place, done) = (place + 1, done + group.size);
         }
         found
@@ -549,7 +477,8 @@ impl CallPredictor {
                     // [1] the impl's static
                     let ty: &'static TypeInfo = unsafe { &*lead.calltype };
                     let nextbyte = if lead.nextnone { [u8::MAX; 32] } else { after(lead) };
-                    let (callslot, gluetrim) = (reach.place(ty, lead.callname), !lead.callglue && group.skipnone);
+                    let gluetrim = !lead.callglue && group.r#type.skipnone;
+                    let callslot = reach.place(ty, lead.callname);
                     found[item] = CallPredictor { callslot, gluetrim, nextbyte };
                     item += 1;
                 }
@@ -620,16 +549,12 @@ const fn has(names: &[&str], name: &str) -> bool {
 /// **merge** adds each byte of `from` to `into`, at compile time
 /// - `into` the byte set that grows
 /// - `from` the byte set to add
-/// - `@return` whether `into` grew
-const fn merge(into: &mut [u8; 32], from: &[u8; 32]) -> bool {
-    let mut grew = false;
+const fn merge(into: &mut [u8; 32], from: &[u8; 32]) {
     let mut place = 0;
     while place < 32 {
-        grew |= (from[place] & !into[place]) != 0;
         into[place] |= from[place];
         place += 1;
     }
-    grew
 }
 
 /// **same** whether two names are equal, at compile time
