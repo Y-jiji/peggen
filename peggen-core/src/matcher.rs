@@ -1,7 +1,8 @@
 use crate::assembler::Assembler;
 use crate::grammar::{Pattern, PatternInfo, TypeInfo};
-use crate::rpn::RPNWriter;
+use crate::rpn::{RPNStash, RPNWriter};
 use crate::Regex;
+use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 /// **Matcher** phase 1: matches the input from its front and records what matched
@@ -10,12 +11,28 @@ use core::marker::PhantomData;
 /// - `inp` the input
 /// - `pos` how much of the input is matched
 /// - `rpn` what matched so far, each element after the elements inside it
+/// - `stk` each call that grows and has not returned, innermost last; those at one position are on top together
 /// - `pat` the root type, of which it holds no value
 pub struct Matcher<'a, P> {
     inp: &'a str,
     pos: usize,
     rpn: RPNWriter<Tag<'a>>,
+    stk: Vec<Frame>,
     pat: PhantomData<P>,
+}
+
+/// **Frame** a call that grows, on `Matcher::stk`
+/// - `kind` its group's `GroupPredictor::kind`
+/// - `slot` its group's place in `Pattern::GROUP`
+/// - `head` where its variants start: past its head skip
+/// - `seed` its seed once a round grew: the variant's `numb`, and where it ended, before the tail skip
+/// - `hold` during a round, the stash of the seed's records, which a seed read attaches
+struct Frame {
+    kind: usize,
+    slot: usize,
+    head: usize,
+    seed: Option<(u8, usize)>,
+    hold: Option<RPNStash>,
 }
 
 /// **Tag** one matched element, read after the elements inside it
@@ -44,7 +61,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// - `input` the text
     /// - `@return` what matched, to assemble; or the input left where the match ended, all of it if `P` missed
     pub(crate) fn run(input: &'a str) -> Result<Assembler<'a>, &'a str> {
-        let mut m = Self { inp: input, pos: 0, rpn: RPNWriter::new(), pat: PhantomData };
+        let mut m = Self { inp: input, pos: 0, rpn: RPNWriter::new(), stk: Vec::new(), pat: PhantomData };
         match m.choose::<P>(0) {
             Failable::Pass if m.pos == input.len() => Ok(Assembler::new(m.rpn.finalize())),
             _ => Err(&input[m.pos..]),
@@ -100,10 +117,11 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         done
     }
 
-    /// **choose** matches the first variant of a call's group that matches and records it, skipping space as `Ty` says
+    /// **choose** matches a call and records it, skipping space as `Ty` says: where a call of `Ty` grows at the same
+    /// place, it reads that call's seed if `slot` lists the seed's variant, else misses if `slot` is its group;
+    /// otherwise it grows if the group's `grow` holds, else it runs `once`
     /// - `Ty` the called type, whose `space`, `trimhead` and `trimtail` it reads at compile time
-    /// - `slot` the call's group: its place in `P::GROUP`; if the skip after the first variant that matches misses,
-    ///   the call misses
+    /// - `slot` the call's group: its place in `P::GROUP`; if the tail skip after a match misses, the call misses
     /// - `@return` whether the call matched, as `(A / B) S` in PEG; if not, nothing it took is kept, space included
     #[inline]
     pub fn choose<Ty: PatternInfo>(&mut self, slot: usize) -> Failable {
@@ -117,29 +135,32 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         {
             return Failable::Miss;
         }
-        let (pos, mut tail, mut done) = (self.pos, Failable::Pass, Failable::Miss);
-        for item in P::GROUP[slot].list {
-            let token = self.rpn.open(false);
-            done = Ty::variant::<P>(self, item.casenumb);
-            if let (Failable::Pass, true, Some(rx)) = (done, trimtail, space) {
-                tail = self.space(rx);
+        let (head, group, call) = (self.pos, &P::GROUP[slot], self.rpn.open(false));
+        // [1] the innermost call of this type growing here
+        let frames = self.stk.iter().enumerate().rev().take_while(|(_, frame)| frame.head == head);
+        let found = frames.into_iter().find(|(_, frame)| frame.kind == group.kind);
+        let mut done = match found.map(|(place, frame)| (place, frame.slot, frame.seed)) {
+            Some((place, _, Some((numb, end)))) if group.list.iter().any(|item| item.casenumb == numb) => {
+                let hold = self.stk[place].hold.as_ref().expect("peggen: a seed is read only during a round");
+                self.rpn.attach(hold);
+                self.pos = end;
+                Failable::Pass
             }
-            let kept = done == Failable::Pass && tail == Failable::Pass;
-            self.rpn.close(token, !kept);
-            if kept {
-                self.rpn.push(Tag::Case(item.casenumb));
-            } else {
-                self.pos = pos;
-            }
-            if done == Failable::Pass {
-                break;
-            }
+            Some((_, found, _)) if found == slot => Failable::Miss,
+            _ if group.grow => self.grow::<Ty>(slot, head),
+            _ => match self.once::<Ty>(slot, head) {
+                Some(_) => Failable::Pass,
+                None => Failable::Miss,
+            },
+        };
+        if let (Failable::Pass, true, Some(rx)) = (done, trimtail, space) {
+            done = self.space(rx);
         }
-        if done == Failable::Pass && tail == Failable::Pass {
-            return Failable::Pass;
+        self.rpn.close(call, done == Failable::Miss);
+        if done == Failable::Miss {
+            self.pos = start;
         }
-        self.pos = start;
-        Failable::Miss
+        done
     }
 
     /// **maybe** matches `item` at most once, then records how many times: 1 or 0
@@ -196,5 +217,58 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         }
         self.rpn.push(Tag::Many(count));
         Failable::Pass
+    }
+
+    /// **once** records the first variant of the call's group that matches at `head`
+    /// - `Ty` the called type
+    /// - `slot` the call's group, in `P::GROUP`
+    /// - `head` where its variants start
+    /// - `@return` that variant's `numb`, with `pos` past it; none if none matched, with `pos` at `head`
+    fn once<Ty: PatternInfo>(&mut self, slot: usize, head: usize) -> Option<u8> {
+        for item in P::GROUP[slot].list {
+            let token = self.rpn.open(false);
+            let done = Ty::variant::<P>(self, item.casenumb);
+            self.rpn.close(token, done == Failable::Miss);
+            if done == Failable::Pass {
+                self.rpn.push(Tag::Case(item.casenumb));
+                return Some(item.casenumb);
+            }
+            self.pos = head;
+        }
+        None
+    }
+
+    /// **grow** grows a seed at `head`: each round stashes the last round's records, runs `once` and settles; it stops
+    /// at the first round that misses or does not end past the seed, which then goes back in
+    /// - `Ty` the called type
+    /// - `slot` the call's group, in `P::GROUP`
+    /// - `head` where its variants start
+    /// - `@return` whether round 1 matched; then `pos` is past the seed, which is all `rpn` keeps of the call
+    fn grow<Ty: PatternInfo>(&mut self, slot: usize, head: usize) -> Failable {
+        let (place, kind) = (self.stk.len(), P::GROUP[slot].kind);
+        self.stk.push(Frame { kind, slot, head, seed: None, hold: None });
+        let mut grow = self.rpn.open(false);
+        loop {
+            self.stk[place].hold = Some(self.rpn.stash(grow));
+            let round = self.rpn.open(false);
+            let (won, end) = (self.once::<Ty>(slot, head), self.pos);
+            let grew = won.is_some() && self.stk[place].seed.is_none_or(|(_, last)| end > last);
+            let hold = self.stk[place].hold.take().expect("peggen: a round holds its stash");
+            grow = self.rpn.settle(round, hold, grew);
+            self.pos = head;
+            match won {
+                Some(numb) if grew => self.stk[place].seed = Some((numb, end)),
+                _ => break,
+            }
+        }
+        let frame = self.stk.pop().expect("peggen: `grow` pushed its frame");
+        self.rpn.close(grow, frame.seed.is_none());
+        match frame.seed {
+            Some((_, end)) => {
+                self.pos = end;
+                Failable::Pass
+            }
+            None => Failable::Miss,
+        }
     }
 }
