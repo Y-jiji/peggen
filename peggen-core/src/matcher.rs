@@ -21,15 +21,13 @@ pub struct Matcher<'a, P> {
     pat: PhantomData<P>,
 }
 
-/// **Frame** a call that grows, on `Matcher::stk`
+/// **Frame** a call that grows, on `Matcher::stk`; at most one per type and position
 /// - `kind` its group's `GroupPredictor::kind`
-/// - `slot` its group's place in `Pattern::GROUP`
 /// - `head` where its variants start: past its head skip
 /// - `seed` its seed once a round grew: the variant's `numb`, and where it ended, before the tail skip
 /// - `hold` during a round, the stash of the seed's records, which a seed read attaches
 struct Frame {
     kind: usize,
-    slot: usize,
     head: usize,
     seed: Option<(u8, usize)>,
     hold: Option<RPNStash>,
@@ -118,8 +116,8 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     }
 
     /// **choose** matches a call and records it, skipping space as `Ty` says: where a call of `Ty` grows at the same
-    /// place, it reads that call's seed if `slot` lists the seed's variant, else misses if `slot` is its group;
-    /// otherwise it grows if the group's `grow` holds, else it runs `once`
+    /// place, it reads that call's seed if `slot` lists the seed's variant, else misses, as it does before that call
+    /// has a seed; otherwise it grows if the group's `grow` holds, else it runs `once`
     /// - `Ty` the called type, whose `space`, `trimhead` and `trimtail` it reads at compile time
     /// - `slot` the call's group: its place in `P::GROUP`; if the tail skip after a match misses, the call misses
     /// - `@return` whether the call matched, as `(A / B) S` in PEG; if not, nothing it took is kept, space included
@@ -139,16 +137,16 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         // [1] the innermost call of this type growing here
         let frames = self.stk.iter().enumerate().rev().take_while(|(_, frame)| frame.head == head);
         let found = frames.into_iter().find(|(_, frame)| frame.kind == group.kind);
-        let mut done = match found.map(|(place, frame)| (place, frame.slot, frame.seed)) {
-            Some((place, _, Some((numb, end)))) if group.list.iter().any(|item| item.casenumb == numb) => {
+        let mut done = match found.map(|(place, frame)| (place, frame.seed)) {
+            Some((place, Some((numb, end)))) if group.list.iter().any(|item| item.casenumb == numb) => {
                 let hold = self.stk[place].hold.as_ref().expect("peggen: a seed is read only during a round");
                 self.rpn.attach(hold);
                 self.pos = end;
                 Failable::Pass
             }
-            Some((_, found, _)) if found == slot => Failable::Miss,
-            _ if group.grow => self.grow::<Ty>(slot, head),
-            _ => match self.once::<Ty>(slot, head) {
+            Some(_) => Failable::Miss,
+            None if group.grow => self.grow::<Ty>(slot, head),
+            None => match self.once::<Ty>(slot, head) {
                 Some(_) => Failable::Pass,
                 None => Failable::Miss,
             },
@@ -246,7 +244,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// - `@return` whether round 1 matched; then `pos` is past the seed, which is all `rpn` keeps of the call
     fn grow<Ty: PatternInfo>(&mut self, slot: usize, head: usize) -> Failable {
         let (place, kind) = (self.stk.len(), P::GROUP[slot].kind);
-        self.stk.push(Frame { kind, slot, head, seed: None, hold: None });
+        self.stk.push(Frame { kind, head, seed: None, hold: None });
         let mut grow = self.rpn.open(false);
         loop {
             self.stk[place].hold = Some(self.rpn.stash(grow));

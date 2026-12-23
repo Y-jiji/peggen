@@ -54,8 +54,8 @@ pub enum Path<'a> {
 #[parse(_0 = (Path ; Box::new))]
 pub struct Step<'a>(pub Box<Path<'a>>);
 
-/// Where the branch-first meaning and one seed per position part: on `aq`, round 2's `X` reads the seed `a` and
-/// misses, and `V`'s call `Lend@{B}` grows its own seed while the outer call still holds `X`'s.
+/// An inner call only takes the outer seed: on `aq`, round 2's `X` reads the seed `a` and misses, and `V`'s call
+/// `Lend@{B}` misses, as the seed's variant `X` is outside `{B}`.
 #[peggen(root)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lend {
@@ -65,6 +65,35 @@ pub enum Lend {
     V(Box<Lend>),
     #[parse(_0 = (Lend@{B} "q" ; |found| found.map(Box::new))? "a")]
     B(Option<Box<Lend>>),
+}
+
+/// A call that misses lets a later variant take the seed: on `aqz`, round 2's `X` and `V` miss, and `W` takes `a`.
+#[peggen(root)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Take {
+    #[parse(_0 = (Take "q" ; |found| found.map(Box::new))? "a")]
+    X(Option<Box<Take>>),
+    #[parse(_0 = (Take@{B} ; Box::new) "q")]
+    V(Box<Take>),
+    #[parse(_0 = (Take ; Box::new) "q" "z")]
+    W(Box<Take>),
+    #[parse("a")]
+    B,
+}
+
+/// The outer group's order decides each inner seed: on `by!`, round 2's first match is `W`, so `V`'s call
+/// `Shadow@{Y, B}` never sees `Y(B)`.
+#[peggen(root)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shadow {
+    #[parse(_0 = (Shadow@{Y, B} ; Box::new) "!")]
+    V(Box<Shadow>),
+    #[parse(_0 = (Shadow ; Box::new) "y")]
+    W(Box<Shadow>),
+    #[parse(_0 = (Shadow@{Y, B} ; Box::new) "y")]
+    Y(Box<Shadow>),
+    #[parse("b")]
+    B,
 }
 
 #[cfg(test)]
@@ -134,13 +163,28 @@ mod correct {
         }
     }
 
-    /// `parse` reads `aq` as `V(B(None))` and `aqa` as `X(X(None))`, and rejects `aqq`, as the branch-first meaning
-    /// says: on `aq` an inner call grows its own seed while the outer one holds another.
+    /// `parse` reads `aqa` as `X(X(None))` and `a` as `X(None)`, and rejects `aq` and `aqq`
     #[test]
     fn lend() {
-        assert_eq!(peggen::parse::<Lend, ()>("aq", &mut ()).ok(), Some(Lend::V(Box::new(Lend::B(None)))));
         assert_eq!(peggen::parse::<Lend, ()>("aqa", &mut ()).ok(), Some(Lend::X(Some(Box::new(Lend::X(None))))));
+        assert_eq!(peggen::parse::<Lend, ()>("a", &mut ()).ok(), Some(Lend::X(None)));
+        assert!(peggen::parse::<Lend, ()>("aq", &mut ()).is_err());
         assert!(peggen::parse::<Lend, ()>("aqq", &mut ()).is_err());
+    }
+
+    /// `parse` reads `aqz` as `W(X(None))`
+    #[test]
+    fn take() {
+        assert_eq!(peggen::parse::<Take, ()>("aqz", &mut ()).ok(), Some(Take::W(Box::new(Take::X(None)))));
+    }
+
+    /// `parse` reads `b!` as `V(B)` and `byy` as `W(W(B))`, and rejects `by!`
+    #[test]
+    fn shadow() {
+        let twice = Shadow::W(Box::new(Shadow::W(Box::new(Shadow::B))));
+        assert_eq!(peggen::parse::<Shadow, ()>("b!", &mut ()).ok(), Some(Shadow::V(Box::new(Shadow::B))));
+        assert_eq!(peggen::parse::<Shadow, ()>("byy", &mut ()).ok(), Some(twice));
+        assert!(peggen::parse::<Shadow, ()>("by!", &mut ()).is_err());
     }
 
     /// A pseudo-random `Access` at most `depth` deep and its text; `Times` only if `times`, as the groups allow.
