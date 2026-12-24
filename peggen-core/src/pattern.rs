@@ -91,7 +91,7 @@ pub struct TypeInfo {
 /// - `numb` its place in declaration order including error handlers
 /// - `name` its name
 /// - `leadcall` each call it can run before it eats input, with what can come right after each
-/// - `leadbyte` each byte its leading terminals or the space among them start with: `b` at bit `b % 8` of `[b / 8]`
+/// - `leadbyte` possible first bytes, with `b` at bit `b % 8` of `[b / 8]` and `0xFF` reserved for EOF
 /// - `rulecall` each call in its rule, anywhere: its `calltype` and `callname`; `TypeAnalysis::passcall` follows them
 pub struct VariantInfo {
     pub numb: u8,
@@ -182,7 +182,7 @@ pub struct VariantPredictor {
 /// **CallPredictor** predicts whether a variant needs to be accessed given a seed
 /// - `callslot`: the call's group, its place in `Pattern::GROUP`: it reads a seed of a variant listed there
 /// - `gluetrim`: after this call, whether `choose` skips space before the next byte: no `_`, skip can eat nothing
-/// - `nextbyte`: a set of all possible next bytes right after a seed; every byte if its variant can end there
+/// - `nextbyte` possible bytes after the seed, including EOF at `0xFF` if the variant can end or escalate there
 pub struct CallPredictor {
     pub callslot: usize,
     pub gluetrim: bool,

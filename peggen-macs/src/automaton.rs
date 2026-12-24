@@ -42,6 +42,7 @@ pub fn compile(text: &LitStr) -> syn::Result<TokenStream> {
 }
 
 /// **leadbyte** each byte that a match of `text`, other than an empty one, can start with
+/// The prediction reserves `0xFF` for EOF. A regex never consumes it in UTF-8.
 /// - `text` the regex
 /// - `@return` byte `b` at bit `b % 8` of `[b / 8]`; an error as `compile` gives
 pub fn leadbyte(text: &LitStr) -> syn::Result<[u8; 32]> {
@@ -60,7 +61,7 @@ pub fn leadbyte(text: &LitStr) -> syn::Result<[u8; 32]> {
         good.extend(back.get(&id).into_iter().flatten().filter(|&&from| seen.insert(from)));
     }
     let mut bytes = [0; 32];
-    for byte in (0..=255u8).filter(|&byte| seen.contains(&dfa.next_state(first, byte))) {
+    for byte in (0..u8::MAX).filter(|&byte| seen.contains(&dfa.next_state(first, byte))) {
         bytes[usize::from(byte / 8)] |= 1 << (byte % 8);
     }
     Ok(bytes)

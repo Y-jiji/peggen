@@ -176,7 +176,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     #[inline]
     pub fn choose<Ty: PatternInfo, G: GroupSelector>(&mut self) -> Failable {
         let (slot, group) = const { Self::group::<Ty, G>() };
-        if !holds(&group.lead, self.inp, self.pos) {
+        if !self.matchesat(&group.lead, self.pos) {
             return Failable::Miss;
         }
         let (ty, start) = (const { TypeInfo::of::<Ty>() }, self.pos);
@@ -329,21 +329,21 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             let ty = TypeInfo::of::<Ty>();
             (ty.trimhead, ty.trimtail, ty.space)
         };
-        let (inp, head) = (self.inp, self.pos);
+        let head = self.pos;
         let (_, group) = const { Self::group::<Ty, G>() };
-        let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(inp.as_bytes().get(at..)?));
+        let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(self.inp.as_bytes().get(at..)?));
         // [1] seed readers
         let read = group.grow && (!trimhead || eats(head) == Some(0));
         let seed = self.stk.last().filter(|_| read)
             .and_then(|frame| frame.seed.as_ref()).map(|&(numb, end, _)| (numb, end));
         let past = seed.map(|(_, end)| end);
         let glue = past.and_then(|at| eats(at).map(|size| at + size));
-        let takes = |call: &CallPredictor| {
+        let takes = |m: &Self, call: &CallPredictor| {
             let Some((numb, _)) = seed else { return false };
             let list = P::GROUP[call.callslot].list;
             let next = if call.gluetrim { glue } else { past };
             list.iter().any(|var| var.casenumb == numb)
-                && next.is_some_and(|at| holds(&call.nextbyte, inp, at))
+                && next.is_some_and(|at| m.matchesat(&call.nextbyte, at))
         };
         let run = |m: &mut Self, case| {
             m.pos = head;
@@ -359,8 +359,9 @@ impl<'a, P: Pattern> Matcher<'a, P> {
                 if index < fresh.start && !item.leadself {
                     continue;
                 }
-                let starve = read && !item.leadcall.is_empty() && !item.leadcall.iter().any(takes);
-                if starve || !holds(&item.leadbyte, inp, head) {
+                let starve = read && !item.leadcall.is_empty()
+                    && !item.leadcall.iter().any(|call| takes(self, call));
+                if starve || !self.matchesat(&item.leadbyte, head) {
                     continue;
                 }
                 let done = run(self, item.casenumb);
@@ -383,7 +384,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
                 };
                 if run(self, case) == Failable::Pass {
                     self.err.drain(mark..keep);
-                    self.err.push(ErrorMsg { span: &inp[head..self.pos], text });
+                    self.err.push(ErrorMsg { span: &self.inp[head..self.pos], text });
                     break;
                 }
                 self.err.truncate(keep);
@@ -397,17 +398,14 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         self.rpn.push(Tag::Case(case));
         Ok(Some(item.casenumb))
     }
-}
 
-/// **holds** tests membership in a set of possible first bytes
-/// - `bits` the byte set
-/// - `inp` the input
-/// - `at` the offset to test
-/// - `@return` whether the set holds the byte, or every byte at the end of the input
-#[inline]
-fn holds(bits: &[u8; 32], inp: &str, at: usize) -> bool {
-    match inp.as_bytes().get(at) {
-        Some(&byte) => bits[usize::from(byte / 8)] >> (byte % 8) & 1 == 1,
-        None => *bits == [u8::MAX; 32],
+    /// **matchesat** tests the byte or EOF at a given offset against a prediction
+    /// - `bits` the byte set, with `0xFF` reserved for EOF since it cannot occur in UTF-8
+    /// - `at` the offset to test, up to and including `self.inp.len()`
+    /// - `@return` whether the set contains the byte or EOF at that offset
+    #[inline]
+    fn matchesat(&self, bits: &[u8; 32], at: usize) -> bool {
+        let byte = self.inp.as_bytes().get(at).copied().unwrap_or(u8::MAX);
+        bits[usize::from(byte / 8)] >> (byte % 8) & 1 == 1
     }
 }

@@ -394,7 +394,7 @@ fn walk(
     let (mut next, none) = (then.clone(), skip.1);
     for (place, elem) in elems.iter().enumerate().rev() {
         if let Elem::Point = elem {
-            // [1] escalation on any byte
+            // [1] escalation including EOF
             next.byte = [u8::MAX; 32];
             next.last = true;
             next.skip = false;
