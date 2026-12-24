@@ -4,22 +4,23 @@ use crate::pattern::{CallPredictor, Pattern, PatternInfo, TypeInfo};
 use crate::rpn::{RPNStash, RPNWriter};
 use alloc::vec::Vec;
 use core::marker::PhantomData;
+use core::ops::Range;
 
-/// **PrimitiveMatcher** matches a root pattern and records the matches for assembly
+/// **Matcher** matches a root pattern and records the matches for assembly
 /// - `'a` the input's lifetime
 /// - `P` the root type supplying the groups
 /// - `inp` the input
 /// - `rpn` each matched element after its children
 /// - `stk` active growth frames, innermost last
 /// - `pat` the root type, of which the matcher holds no value
-pub struct PrimitiveMatcher<'a, P> {
+pub struct Matcher<'a, P> {
     inp: &'a str,
     rpn: RPNWriter<Tag<'a>>,
     stk: Vec<Frame>,
     pat: PhantomData<P>,
 }
 
-/// **Frame** a growing call on `PrimitiveMatcher::stk`, unique by type and position
+/// **Frame** a growing call on `Matcher::stk`, unique by type and position
 /// - `kind` its group's `GroupPredictor::kind`
 /// - `head` where its variants start after the head skip
 /// - `seed` absent in round one, then the previous variant, its end after the tail skip and its stashed records
@@ -50,7 +51,7 @@ pub enum Failable {
     Miss(usize),
 }
 
-impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
+impl<'a, P: Pattern> Matcher<'a, P> {
     /// **run** matches all of `input` as one `P`, starting at byte zero
     /// - `input` the text
     /// - `@return` the records for assembly or the unmatched suffix, all of `input` if `P` missed
@@ -143,9 +144,10 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
         if group.grow {
             self.stk.push(Frame { kind: group.kind, head, seed: None });
         }
+        let mut fresh = 0..group.list.len();
         let mut token = self.rpn.open(false);
         let done = loop {
-            let (won, end) = self.round::<Ty>(head, slot);
+            let (won, end) = self.round::<Ty>(head, slot, &mut fresh);
             if group.grow && let Some((_, last, hold)) = self.stk[place].seed.take() {
                 let grew = won.is_some() && end > last;
                 token = self.rpn.settle(token, hold, grew);
@@ -154,7 +156,7 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
                 }
             }
             let Some(numb) = won else { break Failable::Miss(pos) };
-            if !group.grow {
+            if !group.grow || fresh.end == 0 {
                 break Failable::Pass(end);
             }
             self.stk[place].seed = Some((numb, end, self.rpn.stash(token)));
@@ -228,8 +230,9 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
     /// - `Ty` the called type
     /// - `head` the byte after the head skip
     /// - `slot` the call's group in `P::GROUP`
+    /// - `fresh` the untried range, after known independent misses and before any independent winner
     /// - `@return` the variant and its end on success, or `(None, head)` on a miss
-    fn round<Ty: PatternInfo>(&mut self, head: usize, slot: usize) -> (Option<u8>, usize) {
+    fn round<Ty: PatternInfo>(&mut self, head: usize, slot: usize, fresh: &mut Range<usize>) -> (Option<u8>, usize) {
         let (trimhead, trimtail, space) = const {
             let ty = TypeInfo::of::<Ty>();
             (ty.trimhead, ty.trimtail, ty.space)
@@ -243,12 +246,8 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
         };
         // [2] seed readers
         let read = group.grow && (!trimhead || eats(head) == Some(0));
-        let seed = self
-            .stk
-            .last()
-            .filter(|_| read)
-            .and_then(|frame| frame.seed.as_ref())
-            .map(|&(numb, end, _)| (numb, end));
+        let seed = self.stk.last().filter(|_| read)
+            .and_then(|frame| frame.seed.as_ref()).map(|&(numb, end, _)| (numb, end));
         let past = seed.map(|(_, end)| end);
         let glue = past.and_then(|at| eats(at).map(|size| at + size));
         let takes = |call: &CallPredictor| {
@@ -258,7 +257,10 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
             list.iter().any(|var| var.casenumb == numb)
                 && next.is_some_and(|at| holds(&call.nextbyte, at))
         };
-        for item in group.list {
+        for (index, item) in group.list[..fresh.end].iter().enumerate() {
+            if index < fresh.start && !item.leadself {
+                continue;
+            }
             let starve = read && !item.leadcall.is_empty() && !item.leadcall.iter().any(takes);
             if starve || !holds(&item.leadbyte, head) {
                 continue;
@@ -271,6 +273,7 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
                     let Failable::Pass(tail) = self.space(end, rx) else { return (None, head) };
                     end = tail;
                 }
+                *fresh = if item.leadself { fresh.start.max(index + 1)..fresh.end } else { index..index };
                 self.rpn.push(Tag::Case(item.casenumb));
                 return (Some(item.casenumb), end);
             }

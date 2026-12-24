@@ -3,7 +3,7 @@
 //! - `Analysis` suffix on type name => contains fields generated using compile-time constants
 //! - `Predictor` suffix on type name => can directly be used to skip branches
 
-use crate::matcher::{Failable, PrimitiveMatcher};
+use crate::matcher::{Failable, Matcher};
 use crate::Regex;
 
 /// **WALKCAP** the most groups a `TypeAnalysis` lists
@@ -41,7 +41,7 @@ pub unsafe trait PatternInfo {
     /// - `pos` the starting byte
     /// - `numb` the variant number
     /// - `@return` the end position or a miss at `pos` whose records `choose` discards
-    fn variant<P: Pattern>(m: &mut PrimitiveMatcher<'_, P>, pos: usize, numb: u8) -> Failable;
+    fn variant<P: Pattern>(m: &mut Matcher<'_, P>, pos: usize, numb: u8) -> Failable;
 }
 
 /// **Pattern** what `#[peggen(root)]` generates for a type fed into `parse`: each group a bare call of it reaches
@@ -156,10 +156,12 @@ pub struct GroupPredictor {
 
 /// **VariantPredictor** predicts whether a variant needs to be accessed in choose
 /// - `casenumb` its `numb`, which `choose` passes to `PatternInfo::variant` and records as `Case`
+/// - `leadself` whether leading calls can reach this type before consuming input, directly or indirectly
 /// - `leadbyte`: bitset of all possible first bytes of this variant, right after the call's head skip
 /// - `leadcall`: its calls with `callhead`, in order; empty if it has none
 pub struct VariantPredictor {
     pub casenumb: u8,
+    pub leadself: bool,
     pub leadbyte: [u8; 32],
     pub leadcall: &'static [CallPredictor],
 }
@@ -424,27 +426,34 @@ impl VariantPredictor {
     /// **pool** the predictor of each variant of each group of `P::HELPERGROUP`, in order, at compile time
     /// - `P` the root type, whose `CALL` holds each variant's `leadcall` in turn
     /// - `N` how many: `HELPERTYPE.groupvars`; else it panics
-    /// - `@return` per variant, its `leadbyte` with that of each `leadcall`'s group in `HELPERGROUP`
+    /// - `@return` each variant's seed dependency, initial bytes and direct seed readers
     pub const fn pool<P: Pattern, const N: usize>() -> [VariantPredictor; N] {
         let (groups, calls, reach) = (P::HELPERGROUP, P::CALL, P::HELPERTYPE);
-        let mut found = [const { VariantPredictor { casenumb: 0, leadbyte: [0; 32], leadcall: &[] } }; N];
+        let mut found = [const { Self { casenumb: 0, leadself: false, leadbyte: [0; 32], leadcall: &[] } }; N];
         let (mut place, mut item, mut done) = (0, 0, 0);
         while place < groups.len() {
             let group = &groups[place];
+            let path = group.r#type.path;
+            let grow = group.reaches(path);
             let mut slot = 0;
             while slot < group.size {
                 let var = group.list[slot];
+                let mut leadself = false;
                 let (mut leadbyte, mut held, mut call) = (var.leadbyte, 0, 0);
                 while call < var.leadcall.len() {
                     let lead = &var.leadcall[call];
                     // [1] the impl's static
                     let ty: &'static TypeInfo = unsafe { &*lead.calltype };
-                    merge(&mut leadbyte, &groups[reach.place(ty, lead.callname)].leadbyte);
+                    let target = &groups[reach.place(ty, lead.callname)];
+                    merge(&mut leadbyte, &target.leadbyte);
+                    if grow && !leadself {
+                        leadself = same(ty.path, path) || target.reaches(path);
+                    }
                     held += lead.callhead as usize;
                     call += 1;
                 }
                 let leadcall = calls.split_at(done).1.split_at(held).0;
-                found[item] = VariantPredictor { casenumb: var.numb, leadbyte, leadcall };
+                found[item] = VariantPredictor { casenumb: var.numb, leadself, leadbyte, leadcall };
                 (slot, item, done) = (slot + 1, item + 1, done + held);
             }
             place += 1;

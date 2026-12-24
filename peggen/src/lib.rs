@@ -1,5 +1,9 @@
 #![no_std]
-pub use peggen_core::{Assemble, Assembler, CallInfo, CallPredictor, Failable, GroupAnalysis, GroupPredictor, PrimitiveMatcher, Pattern, PatternInfo, Regex, TypeAnalysis, TypeInfo, VariantAnalysis, VariantInfo, VariantPredictor, call0, call1, call10, call11, call12, call13, call2, call3, call4, call5, call6, call7, call8, call9, parse};
+pub use peggen_core::{
+    Assemble, Assembler, CallInfo, CallPredictor, Failable, GroupAnalysis, GroupPredictor, Matcher, Pattern,
+    PatternInfo, Regex, TypeAnalysis, TypeInfo, VariantAnalysis, VariantInfo, VariantPredictor, call0, call1,
+    call10, call11, call12, call13, call2, call3, call4, call5, call6, call7, call8, call9, parse,
+};
 /// **peggen** the macro; a call `Ty@{…}` that reaches `Ty` before eating input, naming a variant outside it, fails
 /// ```compile_fail,E0080
 /// #[peggen::peggen(root)]

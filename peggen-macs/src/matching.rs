@@ -81,7 +81,7 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         unsafe impl #ig ::peggen::PatternInfo for #title #tg #wc {
             const INFO: *const ::peggen::TypeInfo = &raw const PEGGEN_INFO;
             fn variant<PeggenRoot: ::peggen::Pattern>(
-                m: &mut ::peggen::PrimitiveMatcher<'_, PeggenRoot>, pos: usize, numb: u8,
+                m: &mut ::peggen::Matcher<'_, PeggenRoot>, pos: usize, numb: u8,
             ) -> ::peggen::Failable {
                 let start = pos;
                 match numb {

@@ -31,3 +31,13 @@ def choose(A, input, pos):
 A call `A@g` whose `reach(A, g)` holds no variant of `A` ([REACH](./ARCH_REACH.md)) runs one round and pushes no
 entry: no call inside it reads its seed, and other entries keep their seeds until it returns, so round 2 would give
 round 1's match again.
+
+Within one growing choice, only its own seed changes between rounds. A variant's `leadself` is true
+if its leading calls can reach the same type before consuming input, directly or through other groups.
+A variant with `leadself` false gives the same result in every round of that choice.
+
+The matcher keeps a range of variant indices local to the choice. Before the start of the range it
+retries only seed readers. Every other variant there has already missed. A seed-dependent winner
+advances the start past itself if it was still in the range. A seed-independent winner sets both
+bounds to its index. Only earlier seed readers can now improve the match. If they all miss, the
+matcher keeps the existing seed and its records. No later variant can win in that round.

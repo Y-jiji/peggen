@@ -6,7 +6,7 @@ peggen parses in two stages:
 
 ## Match
 
-`PrimitiveMatcher` matches a root type marked `#[peggen(root)]`. The macro generates
+`Matcher` matches a root type marked `#[peggen(root)]`. The macro generates
 `PatternInfo::variant(m, pos, numb)` to match one variant starting at byte `pos`.
 
 The matcher keeps three pieces of state.
