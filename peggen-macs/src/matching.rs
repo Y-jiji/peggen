@@ -3,12 +3,19 @@ use crate::check;
 use crate::syntax::{Apply, Elem, Grammar, Group};
 use proc_macro2::{Ident, Literal, TokenStream, TokenTree};
 use quote::{format_ident, quote};
+use std::collections::BTreeMap;
 
 /// **Callee** a call's type, each lifetime `'static`, and its `@{…}` names
 type Callee = (TokenStream, Vec<String>);
 
-/// **Selections** a marker type for each distinct list of variant names in one grammar
-type Selections = Vec<(Ident, Vec<String>)>;
+/// **Tables** declarations shared by matching and generation within a grammar
+/// - `groups` the selector of each list of variant names
+/// - `tokens` the name and DFA of each distinct terminal regex
+#[derive(Default)]
+struct Tables {
+    groups: Vec<(Ident, Vec<String>)>,
+    tokens: BTreeMap<String, (Ident, TokenStream)>,
+}
 
 /// **Skip** what a skip can start with, as `VariantInfo::leadbyte`, and whether it can eat nothing
 type Skip = ([u8; 32], bool);
@@ -17,11 +24,13 @@ type Skip = ([u8; 32], bool);
 /// - `Plain` passes escalation through and backtracks on a miss
 /// - `After` escalates a miss after a commit point
 /// - `Error` backtracks on either failure inside a handler
+/// - `Build` emits one derivation, omitting commit points and error handlers
 #[derive(Clone, Copy)]
 enum Mode {
     Plain,
     After,
     Error,
+    Build,
 }
 
 /// **Next** what can come at a point of a rule before more input is eaten
@@ -56,7 +65,7 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         None => (TokenStream::new(), quote!(::core::option::Option::None), ([0; 32], true)),
     };
     let (own, mut vars, mut arms) = (own(grammar).to_string(), Vec::new(), Vec::new());
-    let mut sets = Selections::new();
+    let mut sets = Tables::default();
     for (numb, case) in grammar.cases.iter().enumerate() {
         let number = Literal::u8_unsuffixed(numb as u8);
         let mode = if case.fault.is_some() { Mode::Error } else { Mode::Plain };
@@ -111,7 +120,11 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
     });
     let (name, trimhead, trimtail) = (title.to_string(), setup.start, setup.trail);
     let ((skipbyte, skipnone), pattern) = (skip, pattern(grammar));
-    let selectors = sets.iter().map(|(marker, names)| quote! {
+    let fuzz = if cfg!(feature = "fuzz") { generate(grammar, &mut sets) } else { TokenStream::new() };
+    let terminals = sets.tokens.values().map(|(name, regex)| quote! {
+        static #name: ::peggen::Regex = #regex;
+    });
+    let selectors = sets.groups.iter().map(|(marker, names)| quote! {
         struct #marker;
         impl ::peggen::GroupSelector for #marker {
             const NAMES: &'static [&'static str] = &[#(#names),*];
@@ -119,6 +132,7 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
     });
     Ok(quote! {
         #decl
+        #(#terminals)*
         #(#selectors)*
         static PEGGEN_INFO: ::peggen::TypeInfo = ::peggen::TypeInfo {
             path: ::core::concat!(::core::module_path!(), "::", #name, "@", ::core::line!(), ":", ::core::column!()),
@@ -143,7 +157,36 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
             }
         }
         #pattern
+        #fuzz
     })
+}
+
+/// **generate** implements recursive generation of ordinary variants in declaration order
+/// - `grammar` the checked grammar
+/// - `sets` the same declarations used by the matcher
+/// - `@return` the implementation, including whether this type is an entry
+fn generate(grammar: &Grammar, sets: &mut Tables) -> TokenStream {
+    let (ig, tg, wc) = grammar.param.split_for_impl();
+    let (title, entry) = (&grammar.title, grammar.setup.fuzzy);
+    let arms = grammar.cases.iter().enumerate().filter_map(|(numb, case)| {
+        if case.fault.is_some() {
+            return None;
+        }
+        let number = Literal::u8_unsuffixed(numb as u8);
+        let steps = sequence(grammar, &case.parse.items, Mode::Build, sets);
+        Some(quote!(#number => { #steps }))
+    });
+    quote! {
+        impl #ig ::peggen::Fuzz for #title #tg #wc {
+            const ENTRY: bool = #entry;
+            fn emit(m: &mut ::peggen::Generator<'_>, numb: u8) {
+                match numb {
+                    #(#arms)*
+                    _ => ::core::unreachable!(),
+                }
+            }
+        }
+    }
 }
 
 /// **pattern** with `root`, `impl Pattern`, its lengths read from the type's `TypeAnalysis`, and a use of its `GROUP`,
@@ -204,6 +247,7 @@ fn advance(step: TokenStream, mode: Mode) -> TokenStream {
         Mode::Plain => quote!(failure => return failure,),
         Mode::After => quote!(_ => return ::peggen::Failable::Esca,),
         Mode::Error => quote!(_ => return ::peggen::Failable::Miss,),
+        Mode::Build => return quote!(#step;),
     };
     quote! {
         match #step {
@@ -217,15 +261,15 @@ fn advance(step: TokenStream, mode: Mode) -> TokenStream {
 /// - `names` the selected variants
 /// - `sets` the grammar's selections
 /// - `@return` the marker type, or `()` for a bare call
-fn selection(names: Vec<String>, sets: &mut Selections) -> TokenStream {
+fn selection(names: Vec<String>, sets: &mut Tables) -> TokenStream {
     if names.is_empty() {
         return quote!(());
     }
-    if let Some((marker, _)) = sets.iter().find(|(_, list)| *list == names) {
+    if let Some((marker, _)) = sets.groups.iter().find(|(_, list)| *list == names) {
         return quote!(#marker);
     }
-    let marker = format_ident!("__PeggenSelector{}", sets.len());
-    sets.push((marker.clone(), names));
+    let marker = format_ident!("__PeggenSelector{}", sets.groups.len());
+    sets.groups.push((marker.clone(), names));
     quote!(#marker)
 }
 
@@ -235,7 +279,7 @@ fn selection(names: Vec<String>, sets: &mut Selections) -> TokenStream {
 /// - `mode` the initial mode, changed by `%` only in an ordinary rule
 /// - `sets` the grammar's selections
 /// - `@return` statements that advance the matcher
-fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode, sets: &mut Selections) -> TokenStream {
+fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode, sets: &mut Tables) -> TokenStream {
     let (mut glued, mut steps) = (true, TokenStream::new());
     for elem in elems {
         if let Elem::Point = elem {
@@ -263,19 +307,23 @@ fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode, sets: &mut Select
 /// - `mode` the enclosing sequence's mode
 /// - `sets` the grammar's selections
 /// - `@return` the match expression
-fn express(grammar: &Grammar, elem: &Elem, mode: Mode, sets: &mut Selections) -> TokenStream {
+fn express(grammar: &Grammar, elem: &Elem, mode: Mode, sets: &mut Tables) -> TokenStream {
     if let Some((ty, names)) = callee(grammar, elem) {
+        if matches!(mode, Mode::Build) {
+            return quote!(m.choose::<#ty>(&[#(#names),*]));
+        }
         let selector = selection(names, sets);
         return quote!(m.choose::<#ty, #selector>());
     }
     match elem {
         Elem::Plain(text) => quote!(m.literal(#text)),
         Elem::Regex(text) => {
-            let regex = automaton::compile(text).unwrap_or_else(syn::Error::into_compile_error);
-            quote!({
-                static PEGGEN_REGEX: ::peggen::Regex = #regex;
-                m.regex(&PEGGEN_REGEX)
-            })
+            let next = sets.tokens.len();
+            let (name, _) = sets.tokens.entry(text.value()).or_insert_with(|| {
+                let regex = automaton::compile(text).unwrap_or_else(syn::Error::into_compile_error);
+                (format_ident!("PEGGEN_REGEX_{}", next), regex)
+            });
+            quote!(m.regex(&#name))
         }
         Elem::Bound(_, group) | Elem::Group(group) => grouped(grammar, group, mode, sets),
         _ => quote!(::peggen::Failable::Pass),
@@ -288,29 +336,28 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode, sets: &mut Selections) ->
 /// - `mode` inherited by plain groups, reset for each optional or repeated attempt except in handlers
 /// - `sets` the grammar's selections
 /// - `@return` the group expression with matcher closures for items and separators
-fn grouped(grammar: &Grammar, group: &Group, mode: Mode, sets: &mut Selections) -> TokenStream {
+fn grouped(grammar: &Grammar, group: &Group, mode: Mode, sets: &mut Tables) -> TokenStream {
     let mode = match group.apply {
         Apply::Plain | Apply::Close(_) => mode,
-        _ if matches!(mode, Mode::Error) => Mode::Error,
+        _ if matches!(mode, Mode::Error | Mode::Build) => mode,
         _ => Mode::Plain,
     };
     let inner = sequence(grammar, &group.inner, mode, sets);
-    let item = quote!(|m| { #inner ::peggen::Failable::Pass });
+    let pass = (!matches!(mode, Mode::Build)).then(|| quote!(::peggen::Failable::Pass));
+    let item = quote!(|m| { #inner #pass });
     let fold = match &group.apply {
-        Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass }),
+        Apply::Plain | Apply::Close(_) => return quote!({ #inner #pass }),
         Apply::Maybe(_) => return quote!(m.maybe(#item)),
         Apply::Folds(fold) => fold,
     };
     let sep = match &fold.delim {
         None if grammar.setup.space.is_some() => quote!(|m| m.space(&PEGGEN_SPACE)),
-        None => quote!(|_| ::peggen::Failable::Pass),
+        None => quote!(|_| { #pass }),
         Some(delim) => {
             let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(&PEGGEN_SPACE)), mode));
             let step = advance(express(grammar, delim, mode, sets), mode);
-            quote!(|m| m.skip(|m| {
-                #skip #step #skip
-                ::peggen::Failable::Pass
-            }))
+            let body = quote!(|m| { #skip #step #skip #pass });
+            if matches!(mode, Mode::Build) { body } else { quote!(|m| m.skip(#body)) }
         }
     };
     let least = fold.least;

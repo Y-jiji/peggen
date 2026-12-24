@@ -70,6 +70,35 @@ assert_eq!(errors[0].span, "[x]");
 assert_eq!(errors[0].locate(input), (1, 1));
 ```
 
+## Generating inputs and trees
+
+Enable the `fuzz` feature on `peggen` and supply a `rand` 0.9 RNG. Mark each entry
+with `#[peggen(fuzz)]`. Its children can use plain `#[peggen]`.
+
+```rust
+use peggen::{Generator, parse, peggen};
+
+#[peggen(root, fuzz)]
+#[derive(Debug, PartialEq)]
+enum Token {
+    #[parse("=")]
+    Equal,
+    #[parse("==")]
+    Twice,
+}
+
+let mut rng = rand::rng();
+let mut g = Generator::new(&mut rng, 10);
+let (text, token) = g.generate::<Token, _>(&["Twice"], &mut ());
+assert_eq!((text, token), ("==", Token::Twice));
+assert_eq!(parse::<Token, _>(text, &mut ()).unwrap_err()[0].span, "=");
+```
+
+Generation assembles the chosen variant directly. Here parsing stops after the first
+`=`, exposing a prefix conflict. Pass `&[]` to allow all ordinary variants.
+The second argument to `new` caps each `*` or `+` repetition, inclusive.
+The input and any borrowed fields share the generator's storage.
+
 ## Examples
 
 The JSON and calculator examples call `peggen::parse` and treat any diagnostics as

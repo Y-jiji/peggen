@@ -10,6 +10,9 @@ repository  = "https://github.com/Y-jiji/peggen"
 [lib]
 proc-macro = true
 
+[features]
+fuzz = []
+
 [dependencies]
 proc-macro2 = "1"
 quote = "1"

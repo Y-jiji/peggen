@@ -10,7 +10,7 @@ use crate::Regex;
 const WALKCAP: usize = 1024;
 
 /// **GROUPCAP** the most variants a group lists
-const GROUPCAP: usize = 128;
+pub(crate) const GROUPCAP: usize = 128;
 
 /// **REACHCAP** the most variants a `GroupAnalysis` lists
 const REACHCAP: usize = 1024;

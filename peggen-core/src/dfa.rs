@@ -7,6 +7,7 @@ use crate::ByteSet;
 /// - `start` the row before the first byte
 /// - `marks` the first match row, entered one byte after a match ends, or the table length if none
 /// - `first` the base and mask of bytes requiring a scan, and whether other bytes give an empty match
+/// - `steps` shortest accepting completions per row when sampling is enabled
 pub struct Regex {
     class: &'static [u8; 256],
     table: &'static [u32],
@@ -14,6 +15,8 @@ pub struct Regex {
     start: u32,
     marks: u32,
     first: Option<(u8, u64, bool)>,
+    #[cfg(feature = "fuzz")]
+    steps: &'static [u32],
 }
 
 impl Regex {
@@ -45,7 +48,11 @@ impl Regex {
             assert!(place >= width || row == 0, "peggen: a regex leaves its dead row");
             place += 1;
         }
-        let mut regex = Regex { class, table, width, start, marks, first: None };
+        let mut regex = Regex {
+            class, table, width, start, marks, first: None,
+            #[cfg(feature = "fuzz")]
+            steps: &[],
+        };
         regex.first = regex.first();
         regex
     }
@@ -113,5 +120,67 @@ impl Regex {
             found = text.len();
         }
         (found != usize::MAX).then_some(found)
+    }
+}
+
+#[cfg(feature = "fuzz")]
+impl Regex {
+    /// **paths** attaches the shortest completions computed by the macro
+    /// - `steps` the fewest bytes to a match boundary from each row
+    /// - `@return` the DFA with sampling enabled
+    #[doc(hidden)]
+    pub const fn paths(mut self, steps: &'static [u32]) -> Self {
+        assert!(steps.len() == self.table.len() / self.width);
+        self.steps = steps;
+        self
+    }
+
+    /// **sample** appends a random accepting path, reserving enough bytes to finish at every step
+    /// - `text` the input under construction
+    /// - `rand` the generator's source of randomness
+    /// - `limit` the maximum total input length
+    /// - `@return` whether the terminal could finish within the limit
+    pub(crate) fn sample(&self, text: &mut alloc::string::String, rand: &mut dyn rand::RngCore, limit: usize) -> bool {
+        use rand::Rng;
+        let mut row = self.start as usize;
+        let mut left = limit - text.len();
+        if self.steps.is_empty() || self.steps[row / self.width] as usize > left {
+            return false;
+        }
+        let mut detours = 32;
+        let (mut bytes, mut size) = ([0; 4], 0);
+        loop {
+            let distance = self.steps[row / self.width];
+            let done = distance == 0;
+            if done && (left == 0 || rand.random_bool(0.5)) {
+                return size == 0;
+            }
+            let (mut choices, mut count) = ([0u8; 256], 0);
+            for (byte, &class) in self.class.iter().enumerate() {
+                let next = self.table[row + class as usize] as usize;
+                let need = self.steps[next / self.width];
+                if (need as usize) < left && (detours > 0 || need < distance) {
+                    choices[count] = byte as u8;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                return done && size == 0;
+            }
+            let byte = choices[rand.random_range(0..count)];
+            row = self.table[row + self.class[byte as usize] as usize] as usize;
+            if self.steps[row / self.width] >= distance {
+                detours -= 1;
+            }
+            left -= 1;
+            bytes[size] = byte;
+            size += 1;
+            if let Ok(letter) = core::str::from_utf8(&bytes[..size]) {
+                text.push_str(letter);
+                size = 0;
+            } else if size == bytes.len() {
+                return false;
+            }
+        }
     }
 }

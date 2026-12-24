@@ -1,7 +1,6 @@
 use crate::{ByteSet, Regex};
-use crate::assembler::Assembler;
 use crate::pattern::{CallPredictor, GroupPredictor, GroupSelector, Pattern, PatternInfo, TypeInfo};
-use crate::rpn::{RPNStash, RPNWriter};
+use crate::rpn::{RPNReader, RPNStash, RPNWriter};
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::ops::Range;
@@ -90,7 +89,9 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// **run** matches all of `input` as one `P`, starting at byte zero
     /// - `input` the text
     /// - `@return` the records and recovery messages, or the messages with the stopping point last
-    pub(crate) fn run(input: &'a str) -> Result<(Assembler<'a>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
+    pub(crate) fn run(
+        input: &'a str,
+    ) -> Result<(RPNReader<Tag<'a>>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
         let mut m = Self {
             inp: input,
             pos: 0,
@@ -101,7 +102,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             pat: PhantomData,
         };
         if m.choose::<P, ()>() == Failable::Pass && m.pos == input.len() {
-            Ok((Assembler::new(m.rpn.finalize()), m.err))
+            Ok((m.rpn.finalize(), m.err))
         } else {
             m.err.push(ErrorMsg { span: &input[m.pos..], text: "parsing stops here" });
             Err(m.err)

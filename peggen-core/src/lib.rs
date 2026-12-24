@@ -4,6 +4,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 mod rpn;
+#[cfg(feature = "fuzz")]
+mod fuzz;
+#[cfg(feature = "fuzz")]
+pub use fuzz::{Fuzz, Generator};
 mod pattern;    pub use pattern::{Pattern, PatternInfo, TypeInfo, VariantInfo, CallInfo, GroupSelector, ByteSet};
                 pub use pattern::{TypeAnalysis, GroupAnalysis, VariantAnalysis, GroupPredictor, VariantPredictor, CallPredictor};
 mod dfa;        pub use dfa::Regex;
@@ -21,5 +25,5 @@ pub fn parse<'a, Ty: Pattern + Assemble<'a, Ex>, Ex>(
     input: &'a str, extra: &mut Ex,
 ) -> Result<(Ty, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
     let (mut assembler, errors) = Matcher::<Ty>::run(input)?;
-    Ok((Ty::assemble(&mut assembler, extra), errors))
+    Ok((Ty::assemble(&mut assembler, input, extra), errors))
 }

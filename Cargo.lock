@@ -326,6 +326,9 @@ dependencies = [
 [[package]]
 name = "peggen-core"
 version = "0.6.0"
+dependencies = [
+ "rand",
+]
 
 [[package]]
 name = "peggen-examples"

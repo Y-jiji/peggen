@@ -1,4 +1,6 @@
 #![no_std]
+#[cfg(feature = "fuzz")]
+pub use peggen_core::{Fuzz, Generator};
 pub use peggen_core::{
     Assemble, Assembler, ByteSet, CallInfo, CallPredictor, ErrorMsg, Failable, GroupAnalysis, GroupPredictor,
     GroupSelector, Matcher, Pattern, PatternInfo, Regex, TypeAnalysis, TypeInfo, VariantAnalysis, VariantInfo,

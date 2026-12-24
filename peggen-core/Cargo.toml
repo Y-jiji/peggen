@@ -6,3 +6,9 @@ description = "PEG parsers generated from annotated Rust enums and structs. (run
 license     = "MIT OR Apache-2.0"
 keywords    = ["parser-tools", "parser", "compiler"]
 repository  = "https://github.com/Y-jiji/peggen"
+
+[features]
+fuzz = ["dep:rand"]
+
+[dependencies]
+rand = { version = "0.9", default-features = false, optional = true }

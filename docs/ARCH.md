@@ -56,8 +56,10 @@ A hit restores the position before the skip. Only misses are stored, so no tags 
 
 ## Assemble
 
-`Assembler` reads the tags from the last ([RPN](../peggen-core/src/rpn.rs)). A type's `Assemble::assemble` reads a
-`Case`, then the arm of that variant reads its elements from the last:
+`Assemble::assemble` reads a `Case` through the `Assembler` trait, then reads that variant's elements in reverse order.
+Parsing uses [`RPNReader<Tag>`](../peggen-core/src/rpn.rs), which already holds borrowed text.
+With the `fuzz` feature, [`Generator`](../peggen-core/src/fuzz.rs) uses `Vec<Record>` and stores byte offsets
+while the input grows. Assembly resolves them to slices once the string is complete.
 - **Terminal** a regex gives its text; a literal gives its own text at a rule's top, and nothing inside a group
 - **Choice** a call assembles its type
 - **Group** `(… ; f)` calls `f` with the group's values
@@ -65,5 +67,5 @@ A hit restores the position before the skip. Only misses are stored, so no tags 
 - **Repetition** `(… ; init ; fold) sep *` reads `Many` of `n`, then folds the `n` items, first to last, into
   `init`; `sep` left no record
 
-With `extra = T`, each closure gets the extra value after its values. Assembly runs only after a
-complete match, including any successful recovery.
+With `extra = T`, each closure gets the extra value after its values. Assembly runs once after a
+complete match, a successful recovery or a complete generation.

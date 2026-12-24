@@ -8,6 +8,7 @@ use syn::{Expr, Fields, Ident, Lifetime};
 /// - `@return` `impl Assemble` over the extra type, whose `assemble` takes the variant, then runs its `arm`
 pub fn emit(grammar: &Grammar) -> TokenStream {
     let (ig, tg, input) = header(grammar);
+    let source = Ident::new("peggen_input", Span::mixed_site());
     let extra = extra(grammar);
     let title = &grammar.title;
     let arms = grammar.cases.iter().enumerate().map(|(numb, case)| {
@@ -19,7 +20,9 @@ pub fn emit(grammar: &Grammar) -> TokenStream {
     quote! {
         impl #ig ::peggen::Assemble<#input, #extra> for #title #tg {
             #[allow(unused_variables)]
-            fn assemble(assembler: &mut ::peggen::Assembler<#input>, extra: &mut #extra) -> Self {
+            fn assemble(
+                assembler: &mut impl ::peggen::Assembler<#input>, #source: &#input str, extra: &mut #extra,
+            ) -> Self {
                 let variant = assembler.variant();
                 match variant {
                     #(#arms)*
@@ -113,19 +116,24 @@ fn backward(grammar: &Grammar, elems: &[Elem], group: bool, input: &Lifetime, na
 /// - `@return` the statements
 fn element(grammar: &Grammar, elem: &Elem, group: bool, input: &Lifetime, names: &mut Vec<Ident>) -> TokenStream {
     let fresh = format_ident!("peggen_v{}", names.len());
+    let source = Ident::new("peggen_input", Span::mixed_site());
     let value = match elem {
         Elem::Plain(_) if group => return TokenStream::new(),
         Elem::Glued | Elem::Point => return TokenStream::new(),
         Elem::Plain(text) => quote!(#text),
-        Elem::Regex(_) => quote!(assembler.text()),
+        Elem::Regex(_) => quote!(assembler.text(#source)),
         Elem::Typed(path, _) => {
             let ty = if path.is_ident(&grammar.title) { quote!(Self) } else { quote!(#path) };
             let extra = extra(grammar);
-            quote!(<#ty as ::peggen::Assemble<#input, #extra>>::assemble(assembler, &mut *extra))
+            quote! {
+                <#ty as ::peggen::Assemble<#input, #extra>>::assemble(assembler, #source, &mut *extra)
+            }
         }
         Elem::Field(name, ty) => {
             let extra = extra(grammar);
-            let read = quote!(<#ty as ::peggen::Assemble<#input, #extra>>::assemble(assembler, &mut *extra));
+            let read = quote! {
+                <#ty as ::peggen::Assemble<#input, #extra>>::assemble(assembler, #source, &mut *extra)
+            };
             if !group {
                 return quote! { let #name = #read; };
             }

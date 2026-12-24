@@ -37,8 +37,46 @@ pub fn compile(text: &LitStr) -> syn::Result<TokenStream> {
         table.extend(samples.iter().map(|&byte| index(dfa.next_state(id, byte))));
         table.push(index(dfa.next_eoi_state(id)));
     }
+    let paths = if cfg!(feature = "fuzz") {
+        let steps = distances(&table, width, marks);
+        quote!(.paths(&[#(#steps),*]))
+    } else {
+        TokenStream::new()
+    };
     let (width, start) = (Literal::usize_unsuffixed(width), index(first));
-    Ok(quote!(::peggen::Regex::new(&[#(#class),*], &[#(#table),*], #width, #start, #marks)))
+    Ok(quote!(::peggen::Regex::new(&[#(#class),*], &[#(#table),*], #width, #start, #marks) #paths))
+}
+
+/// **distances** shortest completions for sampling, by breadth-first search along reversed transitions
+/// - `table` row offsets, including the dead row
+/// - `width` columns per row, the last for end of input
+/// - `marks` the first accepting row offset
+/// - `@return` byte counts per row, or `u32::MAX` for rows with no completion
+fn distances(table: &[u32], width: usize, marks: u32) -> Vec<u32> {
+    let mut steps = vec![u32::MAX; table.len() / width];
+    let mut back = vec![Vec::new(); steps.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for (index, row) in table.chunks_exact(width).enumerate() {
+        // [1] lookahead or EOF
+        if row.iter().any(|&next| next >= marks) {
+            steps[index] = 0;
+            queue.push_back(index);
+        }
+        for &next in &row[..width - 1] {
+            if next != 0 {
+                back[next as usize / width].push(index);
+            }
+        }
+    }
+    while let Some(to) = queue.pop_front() {
+        for &from in &back[to] {
+            if steps[from] == u32::MAX {
+                steps[from] = steps[to] + 1;
+                queue.push_back(from);
+            }
+        }
+    }
+    steps
 }
 
 /// **leadbyte** each byte that a match of `text`, other than an empty one, can start with

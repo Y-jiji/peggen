@@ -1,68 +1,49 @@
 use crate::matcher::Tag;
 use crate::rpn::RPNReader;
 
-/// **Assemble** phase 2 of a peggen type: builds its value from what phase 1 matched
+/// **Assemble** builds the value of a peggen type from its recorded derivation
 /// - `'a` the input's lifetime
 /// - `Ex` the extra value's type: `T` under `extra = T`, any type without `extra`
 pub trait Assemble<'a, Ex>: Sized {
     /// **assemble** builds the value of the next matched variant, reading its elements from the last
-    /// - `assembler` what phase 1 matched; the next one must be a variant of this type
+    /// - `assembler` records starting with a variant of this type
+    /// - `input` the complete input from which regex fields borrow
     /// - `extra` the extra value; under `extra = T`, each closure gets it after its values
     /// - `@return` the value
-    fn assemble(assembler: &mut Assembler<'a>, extra: &mut Ex) -> Self;
+    fn assemble(assembler: &mut impl Assembler<'a>, input: &'a str, extra: &mut Ex) -> Self;
 }
 
-/// **Assembler** phase 2: hands out what phase 1 matched, from the last to the first
+/// **Assembler** reads a derivation from the outermost case down to its fields
 /// - `'a` the input's lifetime
-/// - `stack` what is left to hand out
-/// - `place` how many it handed out, for panic messages
-pub struct Assembler<'a> {
-    stack: RPNReader<Tag<'a>>,
-    place: usize,
+pub trait Assembler<'a> {
+    /// **variant** takes the next case
+    /// - `@return` the variant's declaration index
+    fn variant(&mut self) -> u8;
+
+    /// **text** takes the next regex match
+    /// - `input` the complete input for this derivation
+    /// - `@return` the matched slice
+    fn text(&mut self, input: &'a str) -> &'a str;
+
+    /// **many** takes the count of an option or repetition
+    /// - `@return` how many items follow, first to last
+    fn many(&mut self) -> usize;
 }
 
-impl<'a> Assembler<'a> {
-    /// **new** starts handing out at the last match
-    /// - `stack` the matches
-    /// - `@return` the assembler
-    pub(crate) fn new(stack: RPNReader<Tag<'a>>) -> Self {
-        Assembler { stack, place: 0 }
+impl<'a> Assembler<'a> for RPNReader<Tag<'a>> {
+    fn variant(&mut self) -> u8 {
+        let Some(Tag::Case(numb)) = self.next() else { unreachable!() };
+        numb
     }
 
-    /// **variant** takes the next match, a variant; panics if it is not one
-    /// - `@return` the variant's place in declaration order
-    pub fn variant(&mut self) -> u8 {
-        match self.stack.next() {
-            Some(Tag::Case(place)) => {
-                self.place += 1;
-                place
-            }
-            other => panic!("peggen: expected a variant at {}, found {:?}", self.place, other),
-        }
+    fn text(&mut self, _: &'a str) -> &'a str {
+        let Some(Tag::Text(text)) = self.next() else { unreachable!() };
+        text
     }
 
-    /// **text** takes the next match, a regex's; panics if it is not one
-    /// - `@return` the matched text
-    pub fn text(&mut self) -> &'a str {
-        match self.stack.next() {
-            Some(Tag::Text(text)) => {
-                self.place += 1;
-                text
-            }
-            other => panic!("peggen: expected a regex's text at {}, found {:?}", self.place, other),
-        }
-    }
-
-    /// **many** takes the next match, an option's or a repetition's count; panics if it is not one
-    /// - `@return` how many items follow, first to last
-    pub fn many(&mut self) -> usize {
-        match self.stack.next() {
-            Some(Tag::Many(count)) => {
-                self.place += 1;
-                count
-            }
-            other => panic!("peggen: expected a count at {}, found {:?}", self.place, other),
-        }
+    fn many(&mut self) -> usize {
+        let Some(Tag::Many(count)) = self.next() else { unreachable!() };
+        count
     }
 }
 

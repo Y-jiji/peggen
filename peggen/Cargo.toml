@@ -8,6 +8,9 @@ keywords    = ["parser-tools", "parser", "compiler"]
 repository  = "https://github.com/Y-jiji/peggen"
 readme      = "../README.md"
 
+[features]
+fuzz = ["peggen-core/fuzz", "peggen-macs/fuzz"]
+
 [dependencies]
 peggen-core = { path = "../peggen-core", version = "0.6.0" }
 peggen-macs = { path = "../peggen-macs", version = "0.6.0" }

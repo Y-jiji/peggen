@@ -9,6 +9,7 @@ use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitStr, P
 /// - `extra` `extra = T`: the extra value's type; each closure gets `&mut T` after its values
 /// - `entry` `root`: whether `parse` can take the type, so that it implements `Pattern`
 /// - `empty` whether `nullable` permits the root to match empty input
+/// - `fuzzy` whether this type can start a generated derivation
 pub struct Setup {
     pub space: Option<LitStr>,
     pub start: bool,
@@ -16,6 +17,7 @@ pub struct Setup {
     pub extra: Option<Type>,
     pub entry: bool,
     pub empty: bool,
+    pub fuzzy: bool,
 }
 
 /// **Grammar** the annotated enum or struct
@@ -167,19 +169,21 @@ pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
 }
 
 impl Parse for Setup {
-    /// **parse** reads `space`, `trim`, `extra`, `root` and `nullable` in any order
+    /// **parse** reads `space`, `trim`, `extra`, `root`, `fuzz` and `nullable` in any order
     /// - `input` the arguments
     /// - `@return` the setup; `trim` without `space`, a key given twice, or an unknown key or value is an error
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let (mut space, mut trim): (Option<LitStr>, Option<(Ident, Ident)>) = (None, None);
         let (mut extra, mut entry): (Option<Type>, bool) = (None, false);
-        let mut nullable = None;
+        let (mut nullable, mut fuzzy) = (None, false);
         while !input.is_empty() {
             let key: Ident = input.parse()?;
-            if key != "root" && key != "nullable" {
+            if key != "root" && key != "nullable" && key != "fuzz" {
                 input.parse::<Token![=]>()?;
             }
             match key.to_string().as_str() {
+                "fuzz" if !fuzzy => fuzzy = true,
+                "fuzz" => return Err(syn::Error::new(key.span(), "`fuzz` given twice")),
                 "root" if !entry => entry = true,
                 "root" => return Err(syn::Error::new(key.span(), "`root` given twice")),
                 "nullable" if nullable.is_none() => nullable = Some(key.span()),
@@ -198,7 +202,9 @@ impl Parse for Setup {
                 }
                 "extra" if extra.is_none() => extra = Some(input.parse()?),
                 "extra" => return Err(syn::Error::new(key.span(), "`extra` given twice")),
-                _ => return Err(syn::Error::new(key.span(), "expected `space`, `trim`, `extra`, `root` or `nullable`")),
+                _ => return Err(syn::Error::new(
+                    key.span(), "expected `space`, `trim`, `extra`, `root`, `fuzz` or `nullable`",
+                )),
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
@@ -213,7 +219,7 @@ impl Parse for Setup {
         if let (false, Some(span)) = (entry, nullable) {
             return Err(syn::Error::new(span, "`nullable` needs `root`"));
         }
-        Ok(Setup { space, start, trail, extra, entry, empty: nullable.is_some() })
+        Ok(Setup { space, start, trail, extra, entry, empty: nullable.is_some(), fuzzy })
     }
 }
 
