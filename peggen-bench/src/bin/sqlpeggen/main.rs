@@ -1,3 +1,5 @@
+#![allow(long_running_const_eval)]
+
 /// The tree is built and dropped: the bench reads only whether it parses.
 #[allow(dead_code)]
 mod grammar;

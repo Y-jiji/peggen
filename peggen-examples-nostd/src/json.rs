@@ -4,7 +4,7 @@ use bumpalo::collections::{String as BString, Vec as BVec};
 use peggen::{peggen, ErrorMsg};
 
 /// A JSON text (RFC 8259), its tree in a `Bump`: one value, with whitespace skipped around it and between its parts.
-#[peggen(space = r"[ \t\n\r]*", trim = true, extra = &'b Bump)]
+#[peggen(root, space = r"[ \t\n\r]*", extra = &'b Bump)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json<'b> {
     #[parse("null")]

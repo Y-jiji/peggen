@@ -5,7 +5,7 @@ use peggen::{peggen, ErrorMsg};
 
 /// The README calculator, its tree in a `Bump`: `+` and `-` bind looser than `*` and `/`; all four associate to
 /// the left.
-#[peggen(space = r"\s*", trim = true, extra = &'b Bump)]
+#[peggen(root, space = r"\s*", extra = &'b Bump)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CalcEx<'b> {
     #[parse(

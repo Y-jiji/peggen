@@ -1,7 +1,7 @@
 # Peggen
 
 Peggen is an ergonomic parser generator for Rust:
-- Speedy: ~10MiB/s throughput for practical languages
+- [Throughput](docs/BENCH.md) of 22.1 MB/s on Rust and 16.9 MB/s on SQL
 - Intuitive: inline into rust, no extra grammar file
 - Predictable: works like DFS. throughput derivable from mental math
 - Functional: left recursion, error handling, regex support, no_std
@@ -10,12 +10,12 @@ Peggen is an ergonomic parser generator for Rust:
 
 Rust parser generators and combinator libraries on crates.io (2026-12-12). 
 
-Speeds are from [Benchmarks](docs/BENCH.md).
+On the [Rust registry workload](docs/BENCH_RUST-REGISTRY.md), peggen ran at 5.68× pest’s throughput on the files both accepted.
 
 | crate | kind | pro | con |
 |---|---|---|---|
-| **peggen** | PEG from annotated Rust types | Typed output; left recursion; `#[error]` recovery; `no_std`; 2× pest | Slower than ad-hoc parsers |
-| **pest** | PEG, `.pest` file | Readable grammar; good errors | AST hand-built from `Pairs`; heavy `ParserState` runtime; no left recursion; 2–3× slower than peggen |
+| **peggen** | PEG from annotated Rust types | Typed output; left recursion; `#[error]` recovery; `no_std` | Slower than ad-hoc parsers |
+| **pest** | PEG, `.pest` file | Readable grammar; good errors | AST hand-built from `Pairs`; heavy `ParserState` runtime; no left recursion |
 | **peg** | PEG proc macro | Typed actions; memo, left recursion | Furthest-failure errors; no recovery |
 | **faster-pest** | pest subset | Faster pest | Prototype; idle since 2024-05 |
 | **winnow** | combinators | Fast, zero-copy; good docs, tracing | Grammar is code; no left recursion or memo |
@@ -74,6 +74,10 @@ assert_eq!(errors[0].locate(input), (1, 1));
 
 The JSON and calculator examples call `peggen::parse` and treat any diagnostics as
 validation errors. Call `peggen::parse` directly to keep the recovered tree.
+The [no-std examples](peggen-examples-nostd/src) build the same trees in a bump arena.
+The [nesting](peggen-examples/src/nest.rs), [left recursion](peggen-examples/src/leftrec.rs),
+[spacing](peggen-examples/src/space.rs) and [trimming](peggen-examples/src/trim.rs) examples
+cover recursive calls and whitespace handling.
 
 The [JSON example](peggen-examples/src/json.rs) uses `unescape` to decode string escapes.
 

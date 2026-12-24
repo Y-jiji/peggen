@@ -26,5 +26,6 @@ def choose(A, group, input, pos):
 - AFTER(A@h) holds the bytes that can come right after the call. It includes every byte and EOF if the variant
   can end there or a `%` commits the rest of the sequence. Read it where the seed ends, past its tail skip,
   and past the skip after the call where that skip can eat nothing and no `_` stands.
+- A nullable root variant that can finish without consuming input includes every byte and EOF in FIRST.
 - FIRST and AFTER reserve bit `0xFF` for EOF because that byte cannot occur in UTF-8.
 - Reading the seed applies only where `A`'s head skip eats nothing at `pos`, so each head call finds the entry.

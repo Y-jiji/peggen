@@ -1,23 +1,25 @@
 # rust registry:mutant
 
-1 MB of the registry files of [rust registry](RUST-REGISTRY.md), picked by a fixed seed, each edited 3 times: a punctuation dropped, a word dropped, a punctuation doubled. Each mutant is named by its file, the line of its edit, and the edit. Each implementation reads each mutant 3 times; the fastest run counts, over the mutants it accepts.
+A fixed seed selects [source files](./BENCH_RUST-REGISTRY.md) until their combined size reaches at least 1 MiB. Each input yields up to three mutants by dropping a punctuation mark, dropping a word or doubling a punctuation mark. The worker skips an edit when there is no eligible position. Each implementation parses each of the 171 mutants 3 times.
+
+## Results
+
+Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). The [benchmark method](./BENCH.md) uses the best time per input. The last two columns compare each parser with peggen on inputs both accepted.
+
+| Parser | Files | Accepted | MB | MB/s | Both accepted | peggen / parser |
+|---|---:|---:|---:|---:|---:|---:|
+| peggen | 171 | 71 | 1.194 | 30.3 | — | — |
+| pest | 171 | 71 | 1.194 | 4.6 | 71 | 6.61× |
+| syn | 171 | 69 | 1.148 | 29.8 | 69 | 1.02× |
+
+## Reproduce
 
     taskset -c 2 target/release/peggen-bench rust peggen:pest registry:mutant
     taskset -c 2 target/release/peggen-bench rust peggen:syn registry:mutant
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from the first command.
-
-| impl | files | accepted | MB | MB/s |
-|---|---|---|---|---|
-| peggen | 138 | 71 | 2.0 | 9.6 |
-| pest | 138 | 71 | 2.0 | 4.8 |
-| syn | 138 | 69 | 1.9 | 31.0 |
-
-peggen reads 2.00x as fast as pest and 0.31x as fast as syn.
-
 ## Agreement
 
-- pest accepts the same mutants as peggen.
-- peggen accepts 2 mutants that syn rejects. `<registry>` is `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f`.
-  - `r-efi-5.3.0/src/protocols/platform_driver_override.rs:6 (punctuation doubled)`
-  - `zerocopy-0.8.63/benches/ref_from_suffix_with_elems_dynamic_padding.rs:9 (word dropped)`
+- pest and peggen accept the same inputs.
+- peggen accepts 2 inputs that syn rejects.
+  - `futures-core-0.3.34/src/future.rs:53 (punctuation doubled)`
+  - `libc-0.2.191/src/unix/linux_like/linux/gnu/mod.rs:1038 (punctuation doubled)`

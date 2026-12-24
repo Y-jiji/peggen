@@ -1,31 +1,46 @@
 use peggen::peggen;
 
-/// A `z` inside brackets, each closed by `x` (`One`) or `y` (`Two`). Both start with `(` and call different types,
-/// so without stored decisions each level parses the next one twice: 2^depth.
-#[peggen]
+/// **Nest** a `z` wrapped in parentheses, each followed by `x` or `y`
+/// - `One` the outer suffix is `x`
+/// - `Two` the outer suffix is `y`
+/// - `Leaf` a bare `z`
+#[peggen(root)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Nest {
-    #[parse(_0 = (Round ; |Round(nest)| nest) "x")]
+    #[parse("(" _0 = (Inner ; Inner::boxed) ")x")]
     One(Box<Nest>),
-    #[parse(_0 = (Square ; |Square(nest)| nest) "y")]
+    #[parse("(" _0 = (Inner ; Inner::boxed) ")y")]
     Two(Box<Nest>),
     #[parse("z")]
     Leaf,
 }
 
-/// `(` `Nest` `)`, called by `One`.
+/// **Inner** reads the suffix after the recursive call so each descent tries the child only once
+/// - `Node` the child and whether its enclosing parentheses end in `x`
+/// - `Leaf` a bare `z`
 #[peggen]
-#[parse("(" _0 = (Nest ; Box::new) ")")]
-struct Round(Box<Nest>);
+enum Inner {
+    #[parse("(" _0 = (Inner ; Inner::boxed) ")" _1 = (r"[xy]" ; |end: &str| end == "x"))]
+    Node(Box<Nest>, bool),
+    #[parse("z")]
+    Leaf,
+}
 
-/// `(` `Nest` `)`, called by `Two`.
-#[peggen]
-#[parse("(" _0 = (Nest ; Box::new) ")")]
-struct Square(Box<Nest>);
+impl Inner {
+    /// **boxed** builds one layer of the public tree
+    /// - `@return` the subtree for the enclosing pair
+    fn boxed(self) -> Box<Nest> {
+        Box::new(match self {
+            Self::Node(child, true) => Nest::One(child),
+            Self::Node(child, false) => Nest::Two(child),
+            Self::Leaf => Nest::Leaf,
+        })
+    }
+}
 
 /// Letters, then `!`. Each `One` waits for a `?` after the rest; when it fails, `Two` reads the rest as one list,
 /// which runs again from every place, as repetitions keep no decisions: quadratic.
-#[peggen]
+#[peggen(root)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Words {
     #[parse(_0 = (r"[a-z]" ; |x: &str| x.to_string()) _1 = (Words ; Box::new) "?")]
@@ -67,7 +82,7 @@ mod correct {
     }
 
     /// Random nestings 40 deep, each level closed by `x` or `y`, mostly `y`, which makes the second route run,
-    /// parse back to the nesting that printed them. Takes 2^40 parses without the memo, under `peggen/memo-off`.
+    /// parse back to the nesting that printed them.
     #[test]
     fn nest() {
         let mut seed = 0x9E37_79B9_7F4A_7C15;

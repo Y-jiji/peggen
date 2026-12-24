@@ -4,7 +4,7 @@
 //! where it departs from the Reference; `docs/BENCH_RUST-REGISTRY.md` lists the changes to what it reads.
 use peggen::peggen;
 
-/// Puts `#[peggen(space = …, trim = false)]` on each item: Rust's whitespace, line comments, and block comments
+/// Puts `#[peggen(space = …, trim = neither)]` on each item: Rust's whitespace, line comments, and block comments
 /// nested at most two deep.
 macro_rules! spaced {
     ($($item:item)*) => {
@@ -12,7 +12,7 @@ macro_rules! spaced {
             #[peggen(
                 space = r"(?x)(?:\p{Pattern_White_Space}|//[^\n]*
                         |/\*(?:[^/*]|/+[^/*]|\*+[^/*]|/*/\*(?:[^/*]|/+[^/*]|\*+[^/*])*\*+/)*\*+/)*",
-                trim = false,
+                trim = neither,
             )]
             $item
         )*
@@ -481,10 +481,9 @@ spaced! {
 
 /// `Crate`, after a byte order mark and a `SHEBANG`, each if there.
 #[peggen(
-    nullable,
+    root, nullable,
     space = r"(?x)(?:\p{Pattern_White_Space}|//[^\n]*
             |/\*(?:[^/*]|/+[^/*]|\*+[^/*]|/*/\*(?:[^/*]|/+[^/*]|\*+[^/*])*\*+/)*\*+/)*",
-    trim = true,
 )]
 #[parse(
     (r"\x{FEFF}" ; skip)? (Shebang ; skip)? (InnerAttribute ; () ; skipone)* (Item ; () ; skipone)*

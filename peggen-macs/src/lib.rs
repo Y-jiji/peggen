@@ -9,7 +9,8 @@ use proc_macro::TokenStream;
 /// **peggen** makes a parser of an enum or a struct from its rules
 /// A `%` commits the rest of its sequence. On escalation, the parser tries the adjacent
 /// `#[error("message" : …)]` variants in order from the same starting position.
-/// - `attr` `space = r"…"` with at most one `trim = start` or `trim = end` (none trims both ends), `extra = T`, `root`
+/// - `attr` accepts `root`, `extra = T` and `space = r"…"`. With space, `trim` takes `start`, `end` or `neither`.
+///   Omitting `trim` trims both ends. Adding `nullable` allows an empty match and restricts the type to root use.
 /// - `item` an enum of `#[parse(…)]` variants and their handlers, or a struct with one `#[parse(…)]` rule
 /// - `@return` the item without its rules, then its static `TypeInfo`, `PatternInfo`, `Pattern` if `root`, and
 ///   `Assemble` in one `const _` block

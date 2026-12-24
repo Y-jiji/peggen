@@ -22,7 +22,7 @@ pub fn check(grammar: &mut Grammar) -> syn::Result<()> {
         let done = resolve(grammar, case, &mut items, true);
         grammar.cases[case].parse.items = items;
         done?;
-        rule(&grammar.cases[case])?;
+        rule(&grammar.cases[case], grammar.setup.empty)?;
     }
     Ok(())
 }
@@ -104,16 +104,17 @@ fn regex(text: &LitStr) -> syn::Result<()> {
     Ok(())
 }
 
-/// **rule** rejects a rule that can match nothing, starts or ends with `_`, or whose bindings do not fit its fields
+/// **rule** checks consumption, the placement of `_` and each field binding
 /// - `case` the case and its resolved rule; with an end-of-rule closure it binds no `var`, else each field once
+/// - `nullable` whether the root allows an empty match
 /// - `@return` nothing, or the first error
-fn rule(case: &Case) -> syn::Result<()> {
+fn rule(case: &Case, nullable: bool) -> syn::Result<()> {
     let body = &case.parse;
     let mut items = body.items.iter().filter(|elem| !matches!(elem, Elem::Point));
     if matches!(items.next(), Some(Elem::Glued)) || matches!(items.next_back(), Some(Elem::Glued)) {
         return Err(syn::Error::new(case.title.span(), "`_` at a rule's start or end: a call's edges follow `trim`"));
     }
-    if empty(&body.items, true) {
+    if !nullable && empty(&body.items, true) {
         return Err(syn::Error::new(case.title.span(), "a peggen rule must eat input; this one can match nothing"));
     }
     let bound: Vec<&Ident> = body.items.iter()

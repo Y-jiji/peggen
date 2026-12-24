@@ -6,22 +6,22 @@ The other two implementations:
 - sqlparser (`sqlparser` 0.64, `SQLiteDialect`) is a hand-written recursive descent parser.
 - sqlite3-parser (`sqlite3-parser` 0.17) is Lemon's output from its own fork of SQLite's `parse.y`: the kind of parser SQLite itself uses.
 
-The workload is every `statement` and `query` record of sqllogictest's `select1.test` to `select5.test` and 12 `evidence/*.test` files, at commit `c93ac41`, as `peggen-bench/fetch.sh` downloads them: 11195 records. Records marked `skipif sqlite`, or `onlyif` another engine, are left out. A record is one file below, named by its test file and line. Each implementation reads each record 10 times; the fastest run counts, over the records it accepts.
+The workload contains 11,195 SQL statements and queries from `select1.test` through `select5.test` and 12 `evidence/*.test` files at sqllogictest commit `c93ac41`. Each implementation parses each record ten times. The workers follow SQLite's `skipif`, `onlyif` and `halt` directives and identify each record by file and line.
 
 ## Results
 
-    taskset -c 2 target/release/peggen-bench sql peggen:sqlparser
-    taskset -c 2 target/release/peggen-bench sql peggen:sqlite
+Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). The [benchmark method](./BENCH.md) uses the best time per input. The last two columns compare each parser with peggen on inputs both accepted.
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from `taskset -c 2 target/release/peggen-bench sql peggen` at commit `9073748`; the other rows are from the commands above.
+| Parser | Records | Accepted | MB | MB/s | Both accepted | peggen / parser |
+|---|---:|---:|---:|---:|---:|---:|
+| peggen | 11195 | 11194 | 2.517 | 16.9 | — | — |
+| sqlparser | 11195 | 11193 | 2.517 | 10.4 | 11192 | 1.63× |
+| sqlite | 11195 | 11194 | 2.517 | 46.3 | 11194 | 0.36× |
 
-| impl | files | accepted | MB | MB/s |
-|---|---|---|---|---|
-| peggen | 11195 | 11194 | 2.5 | 9.5 |
-| sqlparser | 11195 | 11193 | 2.5 | 10.0 |
-| sqlite | 11195 | 11194 | 2.5 | 44.1 |
+## Reproduce
 
-peggen reads 0.95x as fast as sqlparser and 0.22x as fast as sqlite3-parser.
+    taskset -c 2 target/release/peggen-bench sql peggen:sqlparser sqllogictest
+    taskset -c 2 target/release/peggen-bench sql peggen:sqlite sqllogictest
 
 ## Agreement
 

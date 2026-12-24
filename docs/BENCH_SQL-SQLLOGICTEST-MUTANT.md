@@ -1,19 +1,21 @@
 # sql sqllogictest:mutant
 
-64 KiB of the records of [sql sqllogictest](SQL-SQLLOGICTEST.md) are picked by a fixed seed, and each picked record is edited 3 times: a punctuation dropped, a word dropped, a punctuation doubled. Each mutant is named by its record, the line of its edit within the record, and the edit. Each implementation reads each mutant 10 times; the fastest run counts, over the mutants it accepts.
+A fixed seed selects [source records](./BENCH_SQL-SQLLOGICTEST.md) until their combined size reaches at least 64 KiB. Each input yields up to three mutants by dropping a punctuation mark, dropping a word or doubling a punctuation mark. The worker skips an edit when there is no eligible position. Each implementation parses each of the 865 mutants 10 times.
 
-    taskset -c 2 target/release/peggen-bench sql peggen:sqlparser
-    taskset -c 2 target/release/peggen-bench sql peggen:sqlite
+## Results
 
-Machine: Intel Core i7-14700HX, Linux 7.2.6-arch2-1, rustc 1.102.0-nightly (5f4effd57 2026-11-13), 2026-12-12. The peggen row is from `taskset -c 2 target/release/peggen-bench sql peggen` at commit `9073748`; the other rows are from the commands above.
+Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). The [benchmark method](./BENCH.md) uses the best time per input. The last two columns compare each parser with peggen on inputs both accepted.
 
-| impl | files | accepted | MB | MB/s |
-|---|---|---|---|---|
-| peggen | 865 | 299 | 0.1 | 9.3 |
-| sqlparser | 865 | 326 | 0.1 | 10.2 |
-| sqlite | 865 | 299 | 0.1 | 44.0 |
+| Parser | Records | Accepted | MB | MB/s | Both accepted | peggen / parser |
+|---|---:|---:|---:|---:|---:|---:|
+| peggen | 865 | 299 | 0.068 | 16.6 | — | — |
+| sqlparser | 865 | 326 | 0.072 | 10.5 | 299 | 1.58× |
+| sqlite | 865 | 299 | 0.068 | 46.4 | 299 | 0.36× |
 
-peggen reads 0.91x as fast as sqlparser and 0.21x as fast as sqlite3-parser.
+## Reproduce
+
+    taskset -c 2 target/release/peggen-bench sql peggen:sqlparser sqllogictest:mutant
+    taskset -c 2 target/release/peggen-bench sql peggen:sqlite sqllogictest:mutant
 
 ## Agreement
 

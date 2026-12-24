@@ -96,11 +96,29 @@ pub enum Shadow {
     B,
 }
 
+/// Any run of `x`, none included: its count. Only `peggen::parse` may take it.
+#[peggen(root, nullable)]
+#[parse(_0 = (r"x" ; 0 ; |count: &mut usize, _| *count += 1) *)]
+pub struct Hollow(pub usize);
+
 #[cfg(test)]
 mod correct {
     use super::*;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
+
+    /// 2000 pseudo-random words over `x` and `y`, the empty one included: `Hollow` reads each run of `x` as its
+    /// length, and rejects any word with a `y`.
+    #[test]
+    fn hollow() {
+        let mut rng = StdRng::seed_from_u64(0x0B0D_1E55);
+        for _ in 0..2000 {
+            let text: String = (0..rng.random_range(0..6)).map(|_| if rng.random_bool(0.8) { 'x' } else { 'y' }).collect();
+            let found = peggen::parse::<Hollow, ()>(&text, &mut ()).ok().map(|(found, _)| found.0);
+            let want = text.chars().all(|letter| letter == 'x').then_some(text.len());
+            assert_eq!(found, want, "{text:?}");
+        }
+    }
 
     /// 2000 pseudo-random chains of `Twice`, `Back(Yes(…))` and `Back(Wait(…))` from `a` or `b x`, printed with
     /// random spaces, parse back equal as `Ping` unless a `Twice` grows `b x`: there `Back` matches `b x` first in the

@@ -1,3 +1,5 @@
+#![allow(long_running_const_eval)]
+
 mod grammar;
 
 use clap::{Parser, ValueEnum};

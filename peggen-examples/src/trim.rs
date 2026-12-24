@@ -8,6 +8,14 @@ pub enum Both {
     Pair,
 }
 
+/// `"a" "b"`, no spaces skipped around a call.
+#[peggen(root, space = r" *", trim = neither)]
+#[derive(Debug, PartialEq)]
+pub enum Bare {
+    #[parse("a" "b")]
+    Pair,
+}
+
 /// `"a" "b"`, spaces skipped only before a call.
 #[peggen(root, space = r" *", trim = start)]
 #[derive(Debug, PartialEq)]
@@ -41,6 +49,7 @@ mod correct {
             let text = format!("{}a{}b{}", " ".repeat(front), " ".repeat(between), " ".repeat(after));
             let input = text.as_str();
             assert_eq!(peggen::parse::<Both, ()>(input, &mut ()), Ok((Both::Pair, vec![])));
+            assert_eq!(peggen::parse::<Bare, ()>(input, &mut ()).is_ok(), front == 0 && after == 0, "{input:?}");
             assert_eq!(peggen::parse::<Head, ()>(input, &mut ()).is_ok(), after == 0, "{input:?}");
             assert_eq!(peggen::parse::<Tail, ()>(input, &mut ()).is_ok(), front == 0, "{input:?}");
         }

@@ -45,6 +45,7 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
     let title = &grammar.title;
     let (ig, tg, wc) = grammar.param.split_for_impl();
     let setup = &grammar.setup;
+    let nullable = setup.empty;
     let (decl, space, skip): (_, _, Skip) = match &setup.space {
         Some(text) => {
             let regex = automaton::compile(text)?;
@@ -87,9 +88,12 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
             callinfo(grammar, callee, next, head && index < ordinary)
         });
         let rulecall = every.iter().map(|(ty, names)| {
-            quote!((<#ty as ::peggen::PatternInfo>::INFO, &[#(#names),*] as &[&str]))
+            quote!({
+                ::core::assert!(!<#ty as ::peggen::PatternInfo>::NULLABLE, "peggen: a nullable root cannot be called");
+                (<#ty as ::peggen::PatternInfo>::INFO, &[#(#names),*] as &[&str])
+            })
         });
-        let leadbyte = front.byte;
+        let leadbyte = if front.last { [u8::MAX; 32] } else { front.byte };
         vars.push(quote!(::peggen::VariantInfo {
             numb: #number,
             name: #name,
@@ -127,6 +131,7 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         };
         unsafe impl #ig ::peggen::PatternInfo for #title #tg #wc {
             const INFO: *const ::peggen::TypeInfo = &raw const PEGGEN_INFO;
+            const NULLABLE: bool = #nullable;
             #errors
             fn variant<PeggenRoot: ::peggen::Pattern>(
                 m: &mut ::peggen::Matcher<'_, PeggenRoot>, numb: u8,

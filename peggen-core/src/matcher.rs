@@ -156,13 +156,15 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         done
     }
 
-    /// **group** resolves the called group at compile time
+    /// **group** resolves a call at compile time, even in a variant excluded by the root
     /// - `Ty` the called type
     /// - `G` the selected variants
-    /// - `@return` the group's slot and predictor
-    const fn group<Ty: PatternInfo, G: GroupSelector>() -> (usize, &'static GroupPredictor) {
-        let slot = P::HELPERTYPE.place(TypeInfo::of::<Ty>(), G::NAMES);
-        (slot, &P::GROUP[slot])
+    /// - `@return` the slot and predictor if the root reaches this group
+    const fn group<Ty: PatternInfo, G: GroupSelector>() -> Option<(usize, &'static GroupPredictor)> {
+        match P::HELPERTYPE.place(TypeInfo::of::<Ty>(), G::NAMES) {
+            Some(slot) => Some((slot, &P::GROUP[slot])),
+            None => None,
+        }
     }
 
     /// **choose** rejects impossible starts, then reads an active seed or runs rounds while the match grows
@@ -175,7 +177,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// SHAME(TALLFUNC)
     #[inline]
     pub fn choose<Ty: PatternInfo, G: GroupSelector>(&mut self) -> Failable {
-        let (slot, group) = const { Self::group::<Ty, G>() };
+        let (slot, group) = const { Self::group::<Ty, G>() }.expect("peggen: unreachable call");
         if !self.matchesat(&group.lead, self.pos) {
             return Failable::Miss;
         }
@@ -330,7 +332,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             (ty.trimhead, ty.trimtail, ty.space)
         };
         let head = self.pos;
-        let (_, group) = const { Self::group::<Ty, G>() };
+        let (_, group) = const { Self::group::<Ty, G>() }.expect("peggen: unreachable call");
         let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(self.inp.as_bytes().get(at..)?));
         // [1] seed readers
         let read = group.grow && (!trimhead || eats(head) == Some(0));

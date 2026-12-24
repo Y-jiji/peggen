@@ -155,15 +155,14 @@ pub enum JoinKind { Plain, Inner, Cross, Left, Right, Full }
 
 spaced! {
     #[peggen(
-        nullable,
+        root, nullable,
         space = r"(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*",
-        trim = true,
         extra = &'a Bump,
     )]
     /// `input`: commands separated by `;`, empty ones allowed; the last `;` may be absent, as SQLite adds it.
     #[parse(
         (";" ; |_| () ; |_, _| ())*
-        _0 = (Command ; list ; push) (";" ; |_| () ; |_, _| ())+ *
+        _0 = (Command ; list ; push) ((";")+) *
         (";" ; |_| () ; |_, _| ())*
     )]
     pub struct Script<'a>(pub BVec<'a, Command<'a>>);
@@ -172,7 +171,7 @@ spaced! {
 spaced! {
     #[peggen(
         space = r"(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*",
-        trim = false,
+        trim = neither,
         extra = &'a Bump,
     )]
     /// `ecmd`: a statement, maybe explained.
@@ -400,7 +399,7 @@ spaced! {
         #[parse(
             "(" _0 = (ColumnDefinition ; list ; push) "," +
             _1 = (
-                "," (TableConstraint ; list ; push) ("," ; |_, _| ())? +
+                "," (TableConstraint ; list ; push) (",")? +
                 ; |found, bump| found.unwrap_or_else(|| list(bump))
             )?
             ")" _2 = (TableOption ; list ; push) "," *
@@ -1742,7 +1741,7 @@ pub struct ModuleArgument<'a>(pub BVec<'a, ModuleToken<'a>>);
 spaced! {
     #[peggen(
         space = r"(?:[\t\n\x0C\r\x20]|--[^\n]*(?:\n|\z)|/\*(?:[^*]|\*+[^*/])*\*+/|/\*(?:[^*]|\*+[^*/])*\**\z)*",
-        trim = false,
+        trim = neither,
     )]
     /// `transtype`.
     pub enum TransactionType {
@@ -1998,6 +1997,12 @@ spaced! {
 mod correct {
     use super::*;
 
+    /// **Expression** an entry point for the expression precedence test
+    /// - `'a` lifetime of the input and arena
+    #[peggen(root, extra = &'a Bump)]
+    #[parse(_0)]
+    struct Expression<'a>(Expr<'a>);
+
     /// 2000 pseudo-random expressions over every operator of `Expr`, printed with parentheses only where
     /// `parse.y`'s precedence needs them, parse back as the tree printed, with `Parens` where a parenthesis stands.
     #[test]
@@ -2008,7 +2013,7 @@ mod correct {
             let expr = tree(&mut seed, 4, &bump);
             let mut text = String::new();
             let want = print(&expr, 0, true, false, &mut text, &bump);
-            let found = peggen::parse::<Expr, &Bump>(text.trim(), &mut &bump).map(|(tree, _)| tree);
+            let found = peggen::parse::<Expression, &Bump>(text.trim(), &mut &bump).map(|(tree, _)| tree.0);
             assert_eq!(found.ok(), Some(want), "{text}");
         }
     }
@@ -2022,6 +2027,10 @@ mod correct {
             let bump = Bump::new();
             peggen::parse::<Script, &Bump>(text, &mut &bump).map(|(script, _)| script.0.len()).ok()
         };
+        for text in ["", " -- only a comment", "/* empty */ ; ;"] {
+            assert_eq!(count(text), Some(0), "{text}");
+        }
+        assert_eq!(count(";SELECT 1;; /* gap */ ; SELECT 2;;"), Some(2));
         let good = [
             "BEGIN", "BEGIN IMMEDIATE TRANSACTION t", "COMMIT", "END TRANSACTION", "ROLLBACK",
             "ROLLBACK TO SAVEPOINT s", "SAVEPOINT s", "RELEASE s", "RELEASE SAVEPOINT s",

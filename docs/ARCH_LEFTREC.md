@@ -19,7 +19,7 @@ def choose(A, input, pos):
     return entry.seed if entry.seed else Mismatch
 ```
 
-- `seed = None` holds only in round 1: no rule accepts the empty string ([PEG](./ARCH_PEG.md)), so no seed is empty.
+- `seed = None` holds only in round 1: a [nullable root](./ARCH_PEG.md) cannot recur, so every seed consumes input.
   Round 1 is vanilla PEG where each call of `A` at `pos` misses.
 - Each round is an ordered choice: its first match replaces the seed only if it ends past the seed; otherwise
   growth ends with the last seed.

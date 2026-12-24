@@ -43,9 +43,11 @@ impl GroupSelector for () {
 
 /// **PatternInfo** what only `#[peggen]` knows of a peggen type
 /// - `INFO` the static grammar facts, linked by pointer so types can refer to each other
+/// - `NULLABLE` whether this type can accept empty input and may only be used as a root
 /// - `ERRORS` each handler's message by declaration index, none at ordinary variants, empty without handlers
 pub unsafe trait PatternInfo {
     const INFO: *const TypeInfo;
+    const NULLABLE: bool = false;
     const ERRORS: &'static [Option<&'static str>] = &[];
     /// **variant** matches one ordinary variant or error handler
     /// - `P` the root type
@@ -258,16 +260,16 @@ impl TypeAnalysis {
     /// **place** where a call `ty@{names}` finds its group in `grouplist`, at compile time
     /// - `ty` the called type
     /// - `names` the call's `@{…}` names, empty for all; the place lists the same variants, in order
-    /// - `@return` the place, which is also its place in `Pattern::GROUP`; panics if none matches
-    pub const fn place(&self, ty: &TypeInfo, names: &[&str]) -> usize {
+    /// - `@return` its slot in `Pattern::GROUP`, or none if the root never reaches that group
+    pub const fn place(&self, ty: &TypeInfo, names: &[&str]) -> Option<usize> {
         let mut place = 0;
         while place < self.groupsize {
             if alike(self.grouplist[place], (ty, names)) {
-                return place;
+                return Some(place);
             }
             place += 1;
         }
-        panic!("peggen: a call is not reached from the root")
+        None
     }
 
     /// **groups** each listed group, in order, as `all` or `select` gives it, at compile time
@@ -457,7 +459,8 @@ impl VariantPredictor {
                     let lead = &var.leadcall[call];
                     // [1] the impl's static
                     let ty: &'static TypeInfo = unsafe { &*lead.calltype };
-                    let target = &groups[reach.place(ty, lead.callname)];
+                    let slot = reach.place(ty, lead.callname).expect("peggen: missing leading call");
+                    let target = &groups[slot];
                     merge(&mut leadbyte, &target.leadbyte);
                     if grow && !leadself {
                         leadself = same(ty.path, path) || target.reaches(path);
@@ -501,7 +504,7 @@ impl CallPredictor {
                     let ty: &'static TypeInfo = unsafe { &*lead.calltype };
                     let nextbyte = if lead.nextnone { [u8::MAX; 32] } else { after(lead) };
                     let gluetrim = !lead.callglue && group.r#type.skipnone;
-                    let callslot = reach.place(ty, lead.callname);
+                    let callslot = reach.place(ty, lead.callname).expect("peggen: missing seed reader");
                     found[item] = CallPredictor { callslot, gluetrim, nextbyte };
                     item += 1;
                 }

@@ -4,16 +4,18 @@ use syn::{Attribute, Expr, ExprClosure, Fields, Generics, Ident, Item, LitStr, P
 
 /// **Setup** `#[peggen(…)]`'s arguments
 /// - `space` `space = r"…"`: the regex skipped between two elements, and around a call as `trim` says
-/// - `start` whether a call of the type skips `space` before it: with `space`, unless `trim = end`
-/// - `trail` whether a call of the type skips `space` after it matched: with `space`, unless `trim = start`
+/// - `start` whether a call skips `space` before it
+/// - `trail` whether a call skips `space` after it matched
 /// - `extra` `extra = T`: the extra value's type; each closure gets `&mut T` after its values
 /// - `entry` `root`: whether `parse` can take the type, so that it implements `Pattern`
+/// - `empty` whether `nullable` permits the root to match empty input
 pub struct Setup {
     pub space: Option<LitStr>,
     pub start: bool,
     pub trail: bool,
     pub extra: Option<Type>,
     pub entry: bool,
+    pub empty: bool,
 }
 
 /// **Grammar** the annotated enum or struct
@@ -165,32 +167,29 @@ pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
 }
 
 impl Parse for Setup {
-    /// **parse** reads `space = r"…"`, one `trim = start` or `trim = end` at most, `extra = T`, `root`, in any order
+    /// **parse** reads `space`, `trim`, `extra`, `root` and `nullable` in any order
     /// - `input` the arguments
     /// - `@return` the setup; `trim` without `space`, a key given twice, or an unknown key or value is an error
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let (mut space, mut trim): (Option<LitStr>, Option<(Ident, Ident)>) = (None, None);
         let (mut extra, mut entry): (Option<Type>, bool) = (None, false);
+        let mut nullable = None;
         while !input.is_empty() {
             let key: Ident = input.parse()?;
-            if key == "root" {
-                if entry {
-                    return Err(syn::Error::new(key.span(), "`root` given twice"));
-                }
-                entry = true;
-                if !input.is_empty() {
-                    input.parse::<Token![,]>()?;
-                }
-                continue;
+            if key != "root" && key != "nullable" {
+                input.parse::<Token![=]>()?;
             }
-            input.parse::<Token![=]>()?;
             match key.to_string().as_str() {
+                "root" if !entry => entry = true,
+                "root" => return Err(syn::Error::new(key.span(), "`root` given twice")),
+                "nullable" if nullable.is_none() => nullable = Some(key.span()),
+                "nullable" => return Err(syn::Error::new(key.span(), "`nullable` given twice")),
                 "space" if space.is_none() => space = Some(input.parse()?),
                 "space" => return Err(syn::Error::new(key.span(), "`space` given twice")),
                 "trim" if trim.is_none() => {
                     let side: Ident = input.parse()?;
-                    if side != "start" && side != "end" {
-                        return Err(syn::Error::new(side.span(), "expected `start` or `end`"));
+                    if side != "start" && side != "end" && side != "neither" {
+                        return Err(syn::Error::new(side.span(), "expected `start`, `end` or `neither`"));
                     }
                     trim = Some((key, side));
                 }
@@ -199,7 +198,7 @@ impl Parse for Setup {
                 }
                 "extra" if extra.is_none() => extra = Some(input.parse()?),
                 "extra" => return Err(syn::Error::new(key.span(), "`extra` given twice")),
-                _ => return Err(syn::Error::new(key.span(), "expected `space`, `trim`, `extra` or `root`")),
+                _ => return Err(syn::Error::new(key.span(), "expected `space`, `trim`, `extra`, `root` or `nullable`")),
             }
             if !input.is_empty() {
                 input.parse::<Token![,]>()?;
@@ -211,7 +210,10 @@ impl Parse for Setup {
             (Some(_), None) => (true, true),
             (Some(_), Some((_, side))) => (side == "start", side == "end"),
         };
-        Ok(Setup { space, start, trail, extra, entry })
+        if let (false, Some(span)) = (entry, nullable) {
+            return Err(syn::Error::new(span, "`nullable` needs `root`"));
+        }
+        Ok(Setup { space, start, trail, extra, entry, empty: nullable.is_some() })
     }
 }
 
