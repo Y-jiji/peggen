@@ -1,6 +1,6 @@
 [package]
 name = "peggen"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 description = "PEG parsers generated from annotated Rust enums and structs."
 license     = "MIT OR Apache-2.0"
@@ -12,5 +12,5 @@ readme      = "../README.md"
 fuzz = ["peggen-core/fuzz", "peggen-macs/fuzz"]
 
 [dependencies]
-peggen-core = { path = "../peggen-core", version = "0.6.0" }
-peggen-macs = { path = "../peggen-macs", version = "0.6.0" }
+peggen-core = { path = "../peggen-core", version = "0.7.0" }
+peggen-macs = { path = "../peggen-macs", version = "0.7.0" }
