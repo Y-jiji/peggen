@@ -33,11 +33,13 @@ pub struct Grammar {
 /// **Case** one variant and its rule
 /// - `title` the variant's name
 /// - `shape` the variant's fields
-/// - `parse` its `#[parse(…)]` rule
+/// - `parse` its matching rule
+/// - `fault` the message for an `#[error(…)]` variant, absent on an ordinary rule
 pub struct Case {
     pub title: Ident,
     pub shape: Fields,
     pub parse: Body,
+    pub fault: Option<LitStr>,
 }
 
 impl Case {
@@ -66,6 +68,7 @@ pub struct Body {
 /// - `Bound` `var = (…)`: a group whose value is stored in `var`
 /// - `Group` `(…)` without `var =`: a group whose value goes to the enclosing closure
 /// - `Glued` `_`: no space is skipped between its two neighbors
+/// - `Point` `%` commits the rest of this sequence
 #[derive(Clone)]
 pub enum Elem {
     Plain(LitStr),
@@ -75,6 +78,7 @@ pub enum Elem {
     Bound(Ident, Group),
     Group(Group),
     Glued,
+    Point,
 }
 
 /// **Group** a parenthesized sequence and what is done with its values
@@ -110,14 +114,15 @@ pub struct Fold {
     pub least: usize,
 }
 
-/// **grammar** reads `#[peggen]`'s enum or struct and takes the `#[parse(…)]` attributes off it
+/// **grammar** reads `#[peggen]`'s enum or struct and takes its rules off it
 /// - `attr` `#[peggen]`'s arguments, read as a `Setup`
-/// - `item` the enum, each variant with one `#[parse(…)]`, or the struct, with one `#[parse(…)]`
+/// - `item` an enum with ordinary variants and their handlers, or a struct with one ordinary rule
 /// - `@return` the grammar
 pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
     let setup: Setup = syn::parse2(attr)?;
     let ours = |attrs: &mut Vec<Attribute>| -> Vec<Attribute> {
-        let (ours, rest): (Vec<_>, Vec<_>) = attrs.drain(..).partition(|attr| attr.path().is_ident("parse"));
+        let (ours, rest): (Vec<_>, Vec<_>) = attrs.drain(..)
+            .partition(|attr| attr.path().is_ident("parse") || attr.path().is_ident("error"));
         *attrs = rest;
         ours
     };
@@ -137,9 +142,24 @@ pub fn grammar(attr: TokenStream, item: &mut Item) -> syn::Result<Grammar> {
     let mut cases = Vec::new();
     for (name, shape, ours) in found {
         let [attr] = ours.as_slice() else {
-            return Err(syn::Error::new(name.span(), "a peggen variant or struct takes exactly one `#[parse(…)]`"));
+            let text = "expected exactly one peggen rule, `#[parse(…)]` or `#[error(…)]`";
+            return Err(syn::Error::new(name.span(), text));
         };
-        cases.push(Case { title: name, shape, parse: attr.parse_args()? });
+        let handler = attr.path().is_ident("error");
+        if handler && cases.is_empty() {
+            return Err(syn::Error::new_spanned(attr, "`#[error(…)]` needs a preceding `#[parse(…)]` variant"));
+        }
+        let (fault, parse) = attr.parse_args_with(|input: ParseStream| {
+            let fault = if handler {
+                let text = input.parse::<LitStr>()?;
+                input.parse::<Token![:]>()?;
+                Some(text)
+            } else {
+                None
+            };
+            Ok((fault, input.parse::<Body>()?))
+        })?;
+        cases.push(Case { title: name, shape, parse, fault });
     }
     Ok(Grammar { title, param, setup, cases, alone })
 }
@@ -248,14 +268,22 @@ fn element(input: ParseStream, bare: bool) -> syn::Result<Elem> {
     Ok(Elem::Typed(path, names))
 }
 
-/// **sequence** reads elements up to `;`, a closure or the end
+/// **sequence** reads elements and at most one commit point up to `;`, a closure or the end
 /// - `input` the tokens from the first element on
 /// - `bare` whether it stands in a `sep`
 /// - `@return` the elements
 fn sequence(input: ParseStream, bare: bool) -> syn::Result<Vec<Elem>> {
     let mut elems = Vec::new();
     while !input.is_empty() && !input.peek(Token![;]) && !input.peek(Token![|]) && !input.peek(Token![||]) {
-        elems.push(element(input, bare)?);
+        if input.peek(Token![%]) {
+            let point = input.parse::<Token![%]>()?;
+            if elems.iter().any(|elem| matches!(elem, Elem::Point)) {
+                return Err(syn::Error::new_spanned(point, "a sequence takes one `%`"));
+            }
+            elems.push(Elem::Point);
+        } else {
+            elems.push(element(input, bare)?);
+        }
     }
     Ok(elems)
 }

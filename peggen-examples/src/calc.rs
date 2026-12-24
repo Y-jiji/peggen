@@ -1,40 +1,45 @@
-use peggen::peggen;
+use peggen::{ErrorMsg, peggen};
 
 /// The README calculator: `+` and `-` bind looser than `*` and `/`; all four associate to the left.
 #[peggen(root, space = r"\s*")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum CalcEx {
     #[parse(
-        _0 = (CalcEx@{Add, Sub, Mul, Div, Paren, Num} ; Box::new) "+"
+        _0 = (CalcEx@{Add, Sub, Mul, Div, Paren, Num} ; Box::new) "+" %
         _1 = (CalcEx@{Mul, Div, Paren, Num} ; Box::new)
     )]
     Add(Box<CalcEx>, Box<CalcEx>),
     #[parse(
-        _0 = (CalcEx@{Add, Sub, Mul, Div, Paren, Num} ; Box::new) "-"
+        _0 = (CalcEx@{Add, Sub, Mul, Div, Paren, Num} ; Box::new) "-" %
         _1 = (CalcEx@{Mul, Div, Paren, Num} ; Box::new)
     )]
     Sub(Box<CalcEx>, Box<CalcEx>),
     #[parse(
-        _0 = (CalcEx@{Mul, Div, Paren, Num} ; Box::new) "*"
+        _0 = (CalcEx@{Mul, Div, Paren, Num} ; Box::new) "*" %
         _1 = (CalcEx@{Paren, Num} ; Box::new)
     )]
     Mul(Box<CalcEx>, Box<CalcEx>),
     #[parse(
-        _0 = (CalcEx@{Mul, Div, Paren, Num} ; Box::new) "/"
+        _0 = (CalcEx@{Mul, Div, Paren, Num} ; Box::new) "/" %
         _1 = (CalcEx@{Paren, Num} ; Box::new)
     )]
     Div(Box<CalcEx>, Box<CalcEx>),
-    #[parse("(" _0 = (CalcEx ; Box::new) ")")]
+    #[parse("(" % _0 = (CalcEx ; Box::new) ")")]
     Paren(Box<CalcEx>),
+    #[error("unclosed parenthesis" : r"\([^)]*")]
+    Unclosed,
     #[parse(_0 = (r"[0-9]+" ; |x: &str| x.parse::<usize>().unwrap()))]
     Num(usize),
 }
 
-/// Parses an arithmetic expression.
+/// **parse** accepts a complete match with no diagnostics
 /// - `input` the text
-/// - `@return` the tree; or the input left where the match ended
-pub fn parse(input: &str) -> Result<CalcEx, &str> {
-    peggen::parse::<CalcEx, ()>(input, &mut ())
+/// - `@return` the value on a clean match, or all diagnostics
+pub fn parse(input: &str) -> Result<CalcEx, Vec<ErrorMsg<'_>>> {
+    match peggen::parse::<CalcEx, ()>(input, &mut ()) {
+        Ok((tree, messages)) if messages.is_empty() => Ok(tree),
+        Ok((_, messages)) | Err(messages) => Err(messages),
+    }
 }
 
 #[cfg(test)]
@@ -63,6 +68,16 @@ mod correct {
         for input in ["1+", "*1", "1 2", "(1", ""] {
             assert!(parse(input).is_err(), "{input:?}");
         }
+    }
+
+    /// **recovery** checks the recovered tree and diagnostic positions for `1*(2`
+    #[test]
+    fn recovery() {
+        let input = "1*(2";
+        let (tree, messages) = peggen::parse::<CalcEx, ()>(input, &mut ()).expect("recovers");
+        assert_eq!(tree, CalcEx::Mul(Box::new(CalcEx::Num(1)), Box::new(CalcEx::Unclosed)));
+        let found: Vec<_> = messages.iter().map(|message| (message.locate(input), message.text)).collect();
+        assert_eq!(found, [((1, 3), "unclosed parenthesis")]);
     }
 
     /// 2000 pseudo-random trees, printed with random spaces, parse back equal.
@@ -112,6 +127,7 @@ mod correct {
                 return;
             }
             CalcEx::Num(value) => return out.push_str(&value.to_string()),
+            CalcEx::Unclosed => unreachable!("`random` never builds error variants"),
         };
         print(left, rng, out);
         space(rng, out);

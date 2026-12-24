@@ -40,7 +40,7 @@ mod correct {
             let [front, between, after] = [seed % 3, seed / 3 % 3, seed / 9 % 3].map(|count| count as usize);
             let text = format!("{}a{}b{}", " ".repeat(front), " ".repeat(between), " ".repeat(after));
             let input = text.as_str();
-            assert_eq!(peggen::parse::<Both, ()>(input, &mut ()).ok(), Some(Both::Pair));
+            assert_eq!(peggen::parse::<Both, ()>(input, &mut ()), Ok((Both::Pair, vec![])));
             assert_eq!(peggen::parse::<Head, ()>(input, &mut ()).is_ok(), after == 0, "{input:?}");
             assert_eq!(peggen::parse::<Tail, ()>(input, &mut ()).is_ok(), front == 0, "{input:?}");
         }

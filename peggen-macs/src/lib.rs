@@ -6,9 +6,11 @@ mod automaton;
 
 use proc_macro::TokenStream;
 
-/// **peggen** makes a parser of an enum or a struct from its `#[parse(…)]` rules
+/// **peggen** makes a parser of an enum or a struct from its rules
+/// A `%` commits the rest of its sequence. On escalation, the parser tries the adjacent
+/// `#[error("message" : …)]` variants in order from the same starting position.
 /// - `attr` `space = r"…"` with at most one `trim = start` or `trim = end` (none trims both ends), `extra = T`, `root`
-/// - `item` an enum with one `#[parse(…)]` per variant, or a struct with one `#[parse(…)]` after `#[peggen]`
+/// - `item` an enum of `#[parse(…)]` variants and their handlers, or a struct with one `#[parse(…)]` rule
 /// - `@return` the item without its rules, then its static `TypeInfo`, `PatternInfo`, `Pattern` if `root`, and
 ///   `Assemble` in one `const _` block
 #[proc_macro_attribute]

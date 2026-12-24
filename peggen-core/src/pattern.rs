@@ -33,14 +33,16 @@ const NOVARIANT: VariantAnalysis = VariantAnalysis {
 
 /// **PatternInfo** what only `#[peggen]` knows of a peggen type
 /// - `INFO` the static grammar facts, linked by pointer so types can refer to each other
+/// - `ERRORS` each handler's message by declaration index, none at ordinary variants, empty without handlers
 pub unsafe trait PatternInfo {
     const INFO: *const TypeInfo;
-    /// **variant** matches one variant
+    const ERRORS: &'static [Option<&'static str>] = &[];
+    /// **variant** matches one ordinary variant or error handler
     /// - `P` the root type
     /// - `m` the matcher
     /// - `pos` the starting byte
     /// - `numb` the variant number
-    /// - `@return` the end position or a miss at `pos` whose records `choose` discards
+    /// - `@return` the end position, a miss at `pos`, or an escalation at the failing element
     fn variant<P: Pattern>(m: &mut Matcher<'_, P>, pos: usize, numb: u8) -> Failable;
 }
 
@@ -60,7 +62,7 @@ pub trait Pattern: PatternInfo {
 
 /// **TypeInfo** the static facts of a peggen type
 /// - `path` its module path and name, which tells types apart at compile time, where pointers can't be compared
-/// - `vars` its variants, in declaration order, 1 to 128
+/// - `vars` its ordinary variants, in declaration order, 1 to 128
 /// - `space` its space regex, if any
 /// - `trimhead` whether a call of the type skips `space` before it
 /// - `trimtail` whether a call of the type skips `space` after it matched
@@ -77,7 +79,7 @@ pub struct TypeInfo {
 }
 
 /// **VariantInfo** the static facts of one variant
-/// - `numb` its place in declaration order, which `choose` records as `Case`
+/// - `numb` its place in declaration order including error handlers
 /// - `name` its name
 /// - `leadcall` each call it can run before it eats input, with what can come right after each
 /// - `leadbyte` each byte its leading terminals or the space among them start with: `b` at bit `b % 8` of `[b / 8]`
@@ -155,7 +157,7 @@ pub struct GroupPredictor {
 }
 
 /// **VariantPredictor** predicts whether a variant needs to be accessed in choose
-/// - `casenumb` its `numb`, which `choose` passes to `PatternInfo::variant` and records as `Case`
+/// - `casenumb` its `numb`, also the seed identity when one of its handlers matched
 /// - `leadself` whether leading calls can reach this type before consuming input, directly or indirectly
 /// - `leadbyte`: bitset of all possible first bytes of this variant, right after the call's head skip
 /// - `leadcall`: its calls with `callhead`, in order; empty if it has none

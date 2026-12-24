@@ -1,10 +1,50 @@
 #![no_std]
 pub use peggen_core::{
-    Assemble, Assembler, CallInfo, CallPredictor, Failable, GroupAnalysis, GroupPredictor, Matcher, Pattern,
+    Assemble, Assembler, CallInfo, CallPredictor, ErrorMsg, Failable, GroupAnalysis, GroupPredictor, Matcher, Pattern,
     PatternInfo, Regex, TypeAnalysis, TypeInfo, VariantAnalysis, VariantInfo, VariantPredictor, call0, call1,
     call10, call11, call12, call13, call2, call3, call4, call5, call6, call7, call8, call9, parse,
 };
-/// **peggen** the macro; a call `Ty@{…}` that reaches `Ty` before eating input, naming a variant outside it, fails
+/// **peggen** builds a parser from `#[parse]` rules and their optional `#[error]` variants
+///
+/// A miss after `%` tries the following handlers from the start of the rule. The first
+/// successful handler supplies the value and a message covering the text it matched.
+///
+/// ```
+/// use peggen::{parse, peggen};
+///
+/// #[peggen(root)]
+/// #[derive(Debug, PartialEq)]
+/// enum Item {
+///     #[parse("[" % r"[0-9]+" "]")]
+///     Number,
+///     #[error("expected digits" : r"\[[^\]]*\]")]
+///     Invalid,
+/// }
+/// let (tree, errors) = parse::<Item, ()>("[x]", &mut ()).unwrap();
+/// assert_eq!(tree, Item::Invalid);
+/// assert_eq!(errors[0].span, "[x]");
+/// assert_eq!(errors[0].text, "expected digits");
+/// ```
+///
+/// A handler must follow an ordinary rule.
+///
+/// ```compile_fail
+/// #[peggen::peggen(root)]
+/// enum Orphan {
+///     #[error("unexpected input" : "?")]
+///     Unknown,
+/// }
+/// ```
+///
+/// A sequence takes at most one commit point.
+///
+/// ```compile_fail
+/// #[peggen::peggen(root)]
+/// #[parse("(" % "x" % ")")]
+/// struct Twice;
+/// ```
+///
+/// A call `Ty@{…}` that reaches `Ty` before eating input, naming a variant outside it, fails.
 /// ```compile_fail,E0080
 /// #[peggen::peggen(root)]
 /// enum Bad {
@@ -337,7 +377,7 @@ mod correct {
                 }
             };
             show(&expr, &mut text, &mut gap);
-            assert_eq!(parse::<Expr, ()>(&text, &mut ()), Ok(expr), "{text:?}");
+            assert_eq!(parse::<Expr, ()>(&text, &mut ()), Ok((expr, Vec::new())), "{text:?}");
         }
     }
 
@@ -373,7 +413,7 @@ mod correct {
                 text.push(' ');
             }
             let fits = mask & !(1 << 1 | 1 << 7) == 0;
-            let read = parse::<Edge, ()>(&text, &mut ()).map(|edge| (edge.head.0, edge.tail.0));
+            let read = parse::<Edge, ()>(&text, &mut ()).map(|(edge, _)| (edge.head.0, edge.tail.0));
             assert_eq!(read.ok(), fits.then_some(("a", "b")), "{text:?}");
         }
     }
@@ -387,7 +427,8 @@ mod correct {
             let drawn: Vec<&str> = (0..count).map(|_| ["a", "zz", "abc", "q"][roll(&mut seed, 4) as usize]).collect();
             let text = drawn.iter().map(|name| format!("${name}")).collect::<Vec<String>>().join(" , ");
             let mut table = Vec::new();
-            let mut node = parse::<Seq, Vec<&str>>(&text, &mut table).unwrap();
+            let (mut node, errors) = parse::<Seq, Vec<&str>>(&text, &mut table).unwrap();
+            assert!(errors.is_empty());
             let mut read = Vec::new();
             loop {
                 let (name, place, rest) = match node {
@@ -436,13 +477,17 @@ mod correct {
                 _ => text.insert(place, sign),
             }
             match parse::<Expr, ()>(&text, &mut ()) {
-                Ok(expr) => {
+                Ok((expr, errors)) => {
+                    assert!(errors.is_empty());
                     let mut back = String::new();
                     show(&expr, &mut back, &mut |_| {});
                     assert_eq!(back, text);
                     kept += 1;
                 }
-                Err(rest) => assert!(text.ends_with(rest), "{text}"),
+                Err(errors) => {
+                    assert_eq!(errors.len(), 1);
+                    assert!(text.ends_with(errors[0].span), "{text}");
+                }
             }
         }
         assert!(kept > 1000, "only {kept} edited texts parsed");
@@ -458,7 +503,8 @@ mod correct {
             let drawn: Vec<&str> = (0..count).map(|_| ["a", "zz", "abc", "q"][roll(&mut seed, 4) as usize]).collect();
             let text = drawn.iter().map(|name| format!("${name}")).collect::<Vec<String>>().join(" , ");
             let mut table = Vec::new();
-            let Tab(list) = parse::<Tab, Vec<&str>>(&text, &mut table).unwrap();
+            let (Tab(list), errors) = parse::<Tab, Vec<&str>>(&text, &mut table).unwrap();
+            assert!(errors.is_empty());
             let mut first = Vec::new();
             let want: Vec<(&str, usize)> = drawn.iter().map(|name| (*name, intern(name, &mut first))).collect();
             assert_eq!((list, table), (want, first), "{text}");
@@ -518,7 +564,7 @@ mod correct {
             spell(&lead, &mut text, &mut |out: &mut String| out.push_str(&" "[..roll(&mut seed, 2) as usize]));
             let rest = text.trim_start().as_bytes();
             assert_eq!(head[usize::from(rest[0] / 8)] >> (rest[0] % 8) & 1, 1, "{text:?}");
-            assert_eq!(parse::<Lead, ()>(&text, &mut ()), Ok(lead), "{text:?}");
+            assert_eq!(parse::<Lead, ()>(&text, &mut ()), Ok((lead, Vec::new())), "{text:?}");
         }
     }
 
@@ -566,8 +612,8 @@ mod correct {
                 cut.push_str(&format!("${name}"));
             }
             let names = || drawn.iter().map(|name| Name(name)).collect();
-            assert_eq!(parse::<Row, ()>(&text, &mut ()), Ok(Row(names())), "{text}");
-            assert_eq!(parse::<Cut, ()>(&cut, &mut ()), Ok(Cut(names())), "{cut}");
+            assert_eq!(parse::<Row, ()>(&text, &mut ()), Ok((Row(names()), Vec::new())), "{text}");
+            assert_eq!(parse::<Cut, ()>(&cut, &mut ()), Ok((Cut(names()), Vec::new())), "{cut}");
         }
     }
 
@@ -599,7 +645,7 @@ mod correct {
                 text.push_str(&"  "[..count]);
                 text.push_str(part);
             }
-            assert_eq!(parse::<Hard, ()>(&text, &mut ()).ok(), fits.then_some(want), "{text:?}");
+            assert_eq!(parse::<Hard, ()>(&text, &mut ()).ok(), fits.then_some((want, Vec::new())), "{text:?}");
         }
     }
 

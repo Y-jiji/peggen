@@ -73,7 +73,7 @@ mod correct {
                 (tree, text) = (Glue::Join(Box::new(tree)), format!("{text}{}x", gap(&mut rng)));
             }
             text.push_str(&gap(&mut rng));
-            assert_eq!(peggen::parse::<Glue, ()>(&text, &mut ()).ok(), Some(tree), "{text:?}");
+            assert_eq!(peggen::parse::<Glue, ()>(&text, &mut ()), Ok((tree, vec![])), "{text:?}");
         }
     }
 
@@ -88,7 +88,7 @@ mod correct {
                 (tree, text) = (Must::Join(Box::new(tree)), format!("{text}{}x", gap(&mut rng)));
             }
             text.push_str(&gap(&mut rng));
-            assert_eq!(peggen::parse::<Must, ()>(&text, &mut ()).ok(), Some(tree), "{text:?}");
+            assert_eq!(peggen::parse::<Must, ()>(&text, &mut ()), Ok((tree, vec![])), "{text:?}");
         }
     }
 
@@ -96,8 +96,8 @@ mod correct {
     #[test]
     fn shut() {
         let join = Must::Join(Box::new(Must::Leaf));
-        assert_eq!(peggen::parse::<Shut, ()>("a x!", &mut ()).ok(), Some(Shut(Box::new(Must::Leaf))));
-        assert_eq!(peggen::parse::<Shut, ()>("a x x!", &mut ()).ok(), Some(Shut(Box::new(join))));
+        assert_eq!(peggen::parse::<Shut, ()>("a x!", &mut ()), Ok((Shut(Box::new(Must::Leaf)), vec![])));
+        assert_eq!(peggen::parse::<Shut, ()>("a x x!", &mut ()), Ok((Shut(Box::new(join)), vec![])));
     }
 
     /// `parse` reads 0 to 2 random spaces, `a`, then ` x` `n` times, as `Join` `n` times
@@ -109,7 +109,7 @@ mod correct {
             for _ in 0..rng.random_range(0..6) {
                 (tree, text) = (Lean::Join(Box::new(tree)), format!("{text} x"));
             }
-            assert_eq!(peggen::parse::<Lean, ()>(&text, &mut ()).ok(), Some(tree), "{text:?}");
+            assert_eq!(peggen::parse::<Lean, ()>(&text, &mut ()), Ok((tree, vec![])), "{text:?}");
         }
     }
 
@@ -117,7 +117,8 @@ mod correct {
     #[test]
     fn odd() {
         for text in ["a!", " a!", "a !", "  a!"] {
-            assert_eq!(peggen::parse::<Odd, ()>(text, &mut ()).ok(), Some(Odd::Pair(Box::new(Odd::Leaf))), "{text:?}");
+            let tree = Odd::Pair(Box::new(Odd::Leaf));
+            assert_eq!(peggen::parse::<Odd, ()>(text, &mut ()), Ok((tree, vec![])), "{text:?}");
         }
         assert!(peggen::parse::<Odd, ()>("   a!", &mut ()).is_err());
     }
@@ -126,10 +127,10 @@ mod correct {
     #[test]
     fn tip() {
         let mark = |inner, bang| Tip::Mark(Box::new(inner), bang);
-        assert_eq!(peggen::parse::<Tip, ()>("a", &mut ()).ok(), Some(Tip::Leaf));
-        assert_eq!(peggen::parse::<Tip, ()>("a ", &mut ()).ok(), Some(Tip::Leaf));
-        assert_eq!(peggen::parse::<Tip, ()>("a !", &mut ()).ok(), Some(mark(Tip::Leaf, Some("!"))));
+        assert_eq!(peggen::parse::<Tip, ()>("a", &mut ()), Ok((Tip::Leaf, vec![])));
+        assert_eq!(peggen::parse::<Tip, ()>("a ", &mut ()), Ok((Tip::Leaf, vec![])));
+        assert_eq!(peggen::parse::<Tip, ()>("a !", &mut ()), Ok((mark(Tip::Leaf, Some("!")), vec![])));
         let twice = mark(mark(Tip::Leaf, Some("!")), Some("!"));
-        assert_eq!(peggen::parse::<Tip, ()>("a ! !", &mut ()).ok(), Some(twice));
+        assert_eq!(peggen::parse::<Tip, ()>("a ! !", &mut ()), Ok((twice, vec![])));
     }
 }

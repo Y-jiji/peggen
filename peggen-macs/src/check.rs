@@ -48,8 +48,9 @@ fn resolve(grammar: &Grammar, case: usize, elems: &mut [Elem], top: bool) -> syn
             }
             Elem::Regex(text) => regex(text)?,
             Elem::Typed(path, names) if path.is_ident(&grammar.title) => {
-                if let Some(name) = names.iter().find(|name| grammar.cases.iter().all(|entry| entry.title != **name)) {
-                    let text = format!("`{name}` is not a variant of `{}`", grammar.title);
+                let ordinary = |name: &Ident| grammar.cases.iter().any(|c| c.fault.is_none() && c.title == *name);
+                if let Some(name) = names.iter().find(|name| !ordinary(name)) {
+                    let text = format!("`{name}` is not a `#[parse]` variant of `{}`", grammar.title);
                     return Err(syn::Error::new(name.span(), text));
                 }
             }
@@ -108,7 +109,8 @@ fn regex(text: &LitStr) -> syn::Result<()> {
 /// - `@return` nothing, or the first error
 fn rule(case: &Case) -> syn::Result<()> {
     let body = &case.parse;
-    if matches!(body.items.first(), Some(Elem::Glued)) || matches!(body.items.last(), Some(Elem::Glued)) {
+    let mut items = body.items.iter().filter(|elem| !matches!(elem, Elem::Point));
+    if matches!(items.next(), Some(Elem::Glued)) || matches!(items.next_back(), Some(Elem::Glued)) {
         return Err(syn::Error::new(case.title.span(), "`_` at a rule's start or end: a call's edges follow `trim`"));
     }
     if empty(&body.items, true) {
@@ -144,16 +146,26 @@ fn rule(case: &Case) -> syn::Result<()> {
 /// **empty** whether a sequence can match nothing
 /// - `elems` the sequence
 /// - `none` whether a skip can eat nothing; if not, two elements with no `_` between make the sequence eat input
-/// - `@return` true if no element eats input: only `_`, `?`, `*`, and such groups, and no skip that must eat
+/// - `@return` true if no element or space must consume input, ignoring `%`
 pub fn empty(elems: &[Elem], none: bool) -> bool {
-    let gaps = none || elems.windows(2).all(|pair| matches!(pair, [Elem::Glued, _] | [_, Elem::Glued]));
-    gaps && elems.iter().all(|elem| match elem {
-        Elem::Plain(_) | Elem::Regex(_) | Elem::Typed(..) | Elem::Field(..) => false,
-        Elem::Bound(_, group) | Elem::Group(group) => match &group.apply {
+    let mut glued = true;
+    elems.iter().all(|elem| {
+        if matches!(elem, Elem::Point) {
+            return true;
+        }
+        let gap = !glued;
+        glued = matches!(elem, Elem::Glued);
+        if glued {
+            return true;
+        }
+        if gap && !none {
+            return false;
+        }
+        let (Elem::Bound(_, group) | Elem::Group(group)) = elem else { return false };
+        match &group.apply {
             Apply::Maybe(_) => true,
             Apply::Folds(fold) if fold.least == 0 => true,
             _ => empty(&group.inner, none),
-        },
-        Elem::Glued => true,
+        }
     })
 }

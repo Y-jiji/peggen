@@ -11,6 +11,17 @@ type Callee = (TokenStream, Vec<String>);
 /// **Skip** what a skip can start with, as `VariantInfo::leadbyte`, and whether it can eat nothing
 type Skip = ([u8; 32], bool);
 
+/// **Mode** how a generated step handles failure
+/// - `Plain` passes escalation through and backtracks on a miss
+/// - `After` escalates a miss after a commit point
+/// - `Error` backtracks on either failure inside a handler
+#[derive(Clone, Copy)]
+enum Mode {
+    Plain,
+    After,
+    Error,
+}
+
 /// **Next** what can come at a point of a rule before more input is eaten
 /// - `byte` each byte a terminal there, or the space before it, starts with; as `VariantInfo::leadbyte`
 /// - `call` each call that can run there
@@ -43,28 +54,48 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
     };
     let (own, mut vars, mut arms) = (own(grammar).to_string(), Vec::new(), Vec::new());
     for (numb, case) in grammar.cases.iter().enumerate() {
-        let (numb, name) = (Literal::u8_unsuffixed(numb as u8), case.title.to_string());
-        let steps = sequence(grammar, &case.parse.items);
+        let number = Literal::u8_unsuffixed(numb as u8);
+        let mode = if case.fault.is_some() { Mode::Error } else { Mode::Plain };
+        let steps = sequence(grammar, &case.parse.items, mode);
+        arms.push(quote!(#number => { #steps ::peggen::Failable::Pass(pos) }));
+        if case.fault.is_some() {
+            continue;
+        }
+        let name = case.title.to_string();
         let (end, mut found, mut every) = (Next { last: true, ..Next::default() }, Vec::new(), Vec::new());
         let front = walk(grammar, &skip, &case.parse.items, &end, Some(&mut found))?;
         // [1] own calls start every way
         let mine = front.call.iter().all(|(ty, _)| ty.to_string() == own);
         let head = front.byte == [0; 32] && !front.call.is_empty() && mine;
-        let leadcall = found.iter().map(|(callee, next)| callinfo(grammar, callee, next, head));
         calls(grammar, &case.parse.items, &mut every);
+        // [2] optional handler calls
+        let ordinary = found.len();
+        for handler in grammar.cases[numb + 1..].iter().take_while(|case| case.fault.is_some()) {
+            walk(grammar, &skip, &handler.parse.items, &end, Some(&mut found))?;
+            calls(grammar, &handler.parse.items, &mut every);
+        }
+        let leadcall = found.iter().enumerate().map(|(index, (callee, next))| {
+            callinfo(grammar, callee, next, head && index < ordinary)
+        });
         let rulecall = every.iter().map(|(ty, names)| {
             quote!((<#ty as ::peggen::PatternInfo>::INFO, &[#(#names),*] as &[&str]))
         });
         let leadbyte = front.byte;
         vars.push(quote!(::peggen::VariantInfo {
-            numb: #numb,
+            numb: #number,
             name: #name,
             leadcall: &[#(#leadcall),*],
             leadbyte: [#(#leadbyte),*],
             rulecall: &[#(#rulecall),*],
         }));
-        arms.push(quote!(#numb => { #steps ::peggen::Failable::Pass(pos) }));
     }
+    let errors = grammar.cases.iter().any(|case| case.fault.is_some()).then(|| {
+        let messages = grammar.cases.iter().map(|case| match &case.fault {
+            Some(text) => quote!(::core::option::Option::Some(#text)),
+            None => quote!(::core::option::Option::None),
+        });
+        quote!(const ERRORS: &'static [::core::option::Option<&'static str>] = &[#(#messages),*];)
+    });
     let (name, trimhead, trimtail) = (title.to_string(), setup.start, setup.trail);
     let ((skipbyte, skipnone), pattern) = (skip, pattern(grammar));
     Ok(quote! {
@@ -80,6 +111,7 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         };
         unsafe impl #ig ::peggen::PatternInfo for #title #tg #wc {
             const INFO: *const ::peggen::TypeInfo = &raw const PEGGEN_INFO;
+            #errors
             fn variant<PeggenRoot: ::peggen::Pattern>(
                 m: &mut ::peggen::Matcher<'_, PeggenRoot>, pos: usize, numb: u8,
             ) -> ::peggen::Failable {
@@ -143,14 +175,25 @@ fn callinfo(grammar: &Grammar, callee: &Callee, next: &Next, head: bool) -> Toke
     })
 }
 
-/// **advance** binds the next position or returns the enclosing sequence's starting byte on a miss
+/// **advance** binds the next position or returns the failure appropriate to the sequence
 /// - `step` a generated matcher call
+/// - `mode` how to handle a miss or escalation
 /// - `@return` a statement binding the next `pos`
-fn advance(step: TokenStream) -> TokenStream {
+fn advance(step: TokenStream, mode: Mode) -> TokenStream {
+    let fail = match mode {
+        Mode::Plain => quote! {
+            ::peggen::Failable::Miss(_) => return ::peggen::Failable::Miss(start),
+            esca => return esca,
+        },
+        Mode::After => quote! {
+            ::peggen::Failable::Miss(at) | ::peggen::Failable::Esca(at) => return ::peggen::Failable::Esca(at),
+        },
+        Mode::Error => quote!(_ => return ::peggen::Failable::Miss(start),),
+    };
     quote! {
         let pos = match #step {
             ::peggen::Failable::Pass(end) => end,
-            ::peggen::Failable::Miss(_) => return ::peggen::Failable::Miss(start),
+            #fail
         };
     }
 }
@@ -158,19 +201,25 @@ fn advance(step: TokenStream) -> TokenStream {
 /// **sequence** generates a sequence with space between unglued elements
 /// - `grammar` the checked grammar
 /// - `elems` the sequence
+/// - `mode` the initial mode, changed by `%` only in an ordinary rule
 /// - `@return` statements that advance `pos`
-fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
-    let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(pos, &PEGGEN_SPACE))));
+fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode) -> TokenStream {
     let (mut glued, mut steps) = (true, TokenStream::new());
     for elem in elems {
+        if let Elem::Point = elem {
+            if matches!(mode, Mode::Plain) {
+                mode = Mode::After;
+            }
+            continue;
+        }
         if let Elem::Glued = elem {
             glued = true;
             continue;
         }
-        if !glued {
-            steps.extend(skip.clone());
+        if !glued && grammar.setup.space.is_some() {
+            steps.extend(advance(quote!(m.space(pos, &PEGGEN_SPACE)), mode));
         }
-        steps.extend(advance(express(grammar, elem)));
+        steps.extend(advance(express(grammar, elem, mode), mode));
         glued = false;
     }
     steps
@@ -179,8 +228,9 @@ fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
 /// **express** generates one matcher call at `pos`
 /// - `grammar` the checked grammar
 /// - `elem` the element
+/// - `mode` the enclosing sequence's mode
 /// - `@return` the match expression
-fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
+fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
     if let Some((ty, names)) = callee(grammar, elem) {
         let slot = quote_spanned!(ty.span()=> const {
             <PeggenRoot as ::peggen::Pattern>::HELPERTYPE.place(::peggen::TypeInfo::of::<#ty>(), &[#(#names),*])
@@ -196,7 +246,7 @@ fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
                 m.regex(pos, &PEGGEN_REGEX)
             })
         }
-        Elem::Bound(_, group) | Elem::Group(group) => grouped(grammar, group),
+        Elem::Bound(_, group) | Elem::Group(group) => grouped(grammar, group, mode),
         _ => quote!(::peggen::Failable::Pass(pos)),
     }
 }
@@ -204,9 +254,15 @@ fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
 /// **grouped** matches a group starting at `pos`
 /// - `grammar` the checked grammar
 /// - `group` the group
+/// - `mode` inherited by plain groups, reset for each optional or repeated attempt except in handlers
 /// - `@return` the group expression with explicit positions for items and separators
-fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
-    let inner = sequence(grammar, &group.inner);
+fn grouped(grammar: &Grammar, group: &Group, mode: Mode) -> TokenStream {
+    let mode = match group.apply {
+        Apply::Plain | Apply::Close(_) => mode,
+        _ if matches!(mode, Mode::Error) => Mode::Error,
+        _ => Mode::Plain,
+    };
+    let inner = sequence(grammar, &group.inner, mode);
     let item = quote!(|m, pos| { let start = pos; #inner ::peggen::Failable::Pass(pos) });
     let fold = match &group.apply {
         Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass(pos) }),
@@ -217,8 +273,8 @@ fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
         None if grammar.setup.space.is_some() => quote!(|m, pos| m.space(pos, &PEGGEN_SPACE)),
         None => quote!(|_, pos| ::peggen::Failable::Pass(pos)),
         Some(delim) => {
-            let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(pos, &PEGGEN_SPACE))));
-            let step = advance(express(grammar, delim));
+            let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(pos, &PEGGEN_SPACE)), mode));
+            let step = advance(express(grammar, delim, mode), mode);
             quote!(|m, pos| m.skip(pos, |m, pos| {
                 let start = pos;
                 #skip #step #skip
@@ -311,11 +367,19 @@ fn walk(
 ) -> syn::Result<Next> {
     let (mut next, none) = (then.clone(), skip.1);
     for (place, elem) in elems.iter().enumerate().rev() {
+        if let Elem::Point = elem {
+            // [1] escalation on any byte
+            next.byte = [u8::MAX; 32];
+            next.last = true;
+            next.skip = false;
+            continue;
+        }
         if let Elem::Glued = elem {
             continue;
         }
-        // [1] a skip right before
-        let gap = place > 0 && !matches!(elems[place - 1], Elem::Glued);
+        // [2] a skip right before
+        let before = elems[..place].iter().rev().find(|e| !matches!(e, Elem::Point));
+        let gap = !matches!(before, None | Some(Elem::Glued));
         let lead = check::empty(&elems[..place], none) && (none || !gap);
         next = front(grammar, skip, elem, &next, if lead { out.as_deref_mut() } else { None })?;
         if gap {

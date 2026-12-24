@@ -128,11 +128,11 @@ mod correct {
                 (tree, text) = (next, format!("{text}{space}{word}"));
             }
             let ping = peggen::parse::<Ping, ()>(&text, &mut ()).ok();
-            assert_eq!(ping, (!(root && twice)).then(|| tree.clone()), "{text:?}");
+            assert_eq!(ping, (!(root && twice)).then(|| (tree.clone(), vec![])), "{text:?}");
             if fits {
                 text.push_str(" y");
                 let pong = peggen::parse::<Pong, ()>(&text, &mut ()).ok();
-                assert_eq!(pong, Some(Pong::Yes(Box::new(tree))), "{text:?}");
+                assert_eq!(pong, Some((Pong::Yes(Box::new(tree)), vec![])), "{text:?}");
             }
         }
     }
@@ -145,7 +145,7 @@ mod correct {
         for _ in 0..2000 {
             let (tree, text) = build(&mut rng, true, 4);
             let found = peggen::parse::<Access, ()>(&text, &mut ()).ok();
-            assert_eq!(found, Some(tree), "{text:?}");
+            assert_eq!(found, Some((tree, vec![])), "{text:?}");
         }
     }
 
@@ -156,7 +156,7 @@ mod correct {
         let mut tree = Path::Leaf(letters[0]);
         for size in 1..=letters.len() {
             let text = letters[..size].join(".");
-            assert_eq!(peggen::parse::<Path, ()>(&text, &mut ()).ok(), Some(tree.clone()), "{text:?}");
+            assert_eq!(peggen::parse::<Path, ()>(&text, &mut ()), Ok((tree.clone(), vec![])), "{text:?}");
             if size < letters.len() {
                 tree = Path::Dot(Box::new(Step(Box::new(tree))), letters[size]);
             }
@@ -166,8 +166,8 @@ mod correct {
     /// `parse` reads `aqa` as `X(X(None))` and `a` as `X(None)`, and rejects `aq` and `aqq`
     #[test]
     fn lend() {
-        assert_eq!(peggen::parse::<Lend, ()>("aqa", &mut ()).ok(), Some(Lend::X(Some(Box::new(Lend::X(None))))));
-        assert_eq!(peggen::parse::<Lend, ()>("a", &mut ()).ok(), Some(Lend::X(None)));
+        assert_eq!(peggen::parse::<Lend, ()>("aqa", &mut ()), Ok((Lend::X(Some(Box::new(Lend::X(None)))), vec![])));
+        assert_eq!(peggen::parse::<Lend, ()>("a", &mut ()), Ok((Lend::X(None), vec![])));
         assert!(peggen::parse::<Lend, ()>("aq", &mut ()).is_err());
         assert!(peggen::parse::<Lend, ()>("aqq", &mut ()).is_err());
     }
@@ -175,15 +175,15 @@ mod correct {
     /// `parse` reads `aqz` as `W(X(None))`
     #[test]
     fn take() {
-        assert_eq!(peggen::parse::<Take, ()>("aqz", &mut ()).ok(), Some(Take::W(Box::new(Take::X(None)))));
+        assert_eq!(peggen::parse::<Take, ()>("aqz", &mut ()), Ok((Take::W(Box::new(Take::X(None))), vec![])));
     }
 
     /// `parse` reads `b!` as `V(B)` and `byy` as `W(W(B))`, and rejects `by!`
     #[test]
     fn shadow() {
         let twice = Shadow::W(Box::new(Shadow::W(Box::new(Shadow::B))));
-        assert_eq!(peggen::parse::<Shadow, ()>("b!", &mut ()).ok(), Some(Shadow::V(Box::new(Shadow::B))));
-        assert_eq!(peggen::parse::<Shadow, ()>("byy", &mut ()).ok(), Some(twice));
+        assert_eq!(peggen::parse::<Shadow, ()>("b!", &mut ()), Ok((Shadow::V(Box::new(Shadow::B)), vec![])));
+        assert_eq!(peggen::parse::<Shadow, ()>("byy", &mut ()), Ok((twice, vec![])));
         assert!(peggen::parse::<Shadow, ()>("by!", &mut ()).is_err());
     }
 

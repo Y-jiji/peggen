@@ -37,15 +37,49 @@ Speeds are from [Benchmarks](docs/BENCH.md).
 
 ## Documentation
 
-[Documentation](docs/)
+[Architecture](docs/ARCH.md) · [Error recovery](docs/ARCH_ERROR.md)
+
+## Parsing and recovery
+
+`peggen::parse` returns `Ok((tree, messages))` when the whole input matches.
+An empty message list means the match was clean. If matching stops early, `Err(messages)`
+ends with a diagnostic over the input left at the stopping point. Assembly runs only
+on a complete match.
+
+Use `%` to commit to the rest of a sequence. A miss after it tries the following
+`#[error]` variants from the original rule's starting position. The first matching
+handler supplies the tree node and a message.
+
+```rust
+use peggen::{parse, peggen};
+
+#[peggen(root)]
+#[derive(Debug, PartialEq)]
+enum Item {
+    #[parse("[" % r"[0-9]+" "]")]
+    Number,
+    #[error("expected digits" : r"\[[^\]]*\]")]
+    Invalid,
+}
+
+let input = "[x]";
+let (tree, errors) = parse::<Item, ()>(input, &mut ()).unwrap();
+assert_eq!(tree, Item::Invalid);
+assert_eq!(errors[0].text, "expected digits");
+assert_eq!(errors[0].span, "[x]");
+assert_eq!(errors[0].locate(input), (1, 1));
+```
 
 ## Examples
 
-JSON (RFC 8259), from `peggen-examples/src/json.rs` (`unescape` decodes the escapes; see that file):
+The JSON and calculator examples call `peggen::parse` and treat any diagnostics as
+validation errors. Call `peggen::parse` directly to keep the recovered tree.
+
+The [JSON example](peggen-examples/src/json.rs) uses `unescape` to decode string escapes.
 
 ```rust
 /// A JSON text (RFC 8259): one value, with whitespace skipped around it and between its parts.
-#[peggen(space = r"[ \t\n\r]*", trim = true)]
+#[peggen(root, space = r"[ \t\n\r]*")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
     #[parse("null")]
@@ -76,11 +110,11 @@ pub enum Json {
 struct Text(String);
 ```
 
-A calculator with precedence, left recursion and recovery from an unclosed parenthesis, from `peggen-examples/src/calc.rs`:
+The [calculator](peggen-examples/src/calc.rs) uses precedence and left recursion and recovers from an unclosed parenthesis.
 
 ```rust
 /// The README calculator: `+` and `-` bind looser than `*` and `/`; all four associate to the left.
-#[peggen(space = r"\s*", trim = true)]
+#[peggen(root, space = r"\s*")]
 #[derive(Debug, Clone, PartialEq)]
 pub enum CalcEx {
     #[parse(

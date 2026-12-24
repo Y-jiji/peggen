@@ -9,17 +9,18 @@ peggen parses in two stages:
 `Matcher` matches a root type marked `#[peggen(root)]`. The macro generates
 `PatternInfo::variant(m, pos, numb)` to match one variant starting at byte `pos`.
 
-The matcher keeps three pieces of state.
+The matcher keeps four pieces of state.
 
 - `inp` holds the input.
 - `rpn` holds the tags of what matched ([RPN](../peggen-core/src/rpn.rs)).
 - `stk` holds active calls that grow a seed ([LEFTREC](./ARCH_LEFTREC.md)).
+- `err` holds the messages on the current path ([ERROR](./ARCH_ERROR.md)).
 
 Each operation takes an absolute byte offset `pos`. On success, `Failable::Pass(end)` gives the next byte
 to read. A match that consumes nothing returns `Pass(pos)`. On failure, `Failable::Miss(pos)` gives the
-operation's starting offset and the operation discards its records. A generated sequence passes each end
-to the next step. If any step fails, the sequence returns its own starting offset and its caller discards
-the sequence's records.
+operation's starting offset and the operation discards its records. After a commit point `%`, a missed
+element gives `Failable::Esca(at)` with the offset where it failed. A nested escalation propagates until
+a variant's `#[error]` rule matches or the root returns it.
 
 - **Terminal** `m.literal(pos, text)` matches a literal without recording it. `m.regex(pos, &regex)` records `Text`.
 - **Space** `m.space(pos, &regex)` matches space between elements unless joined by `_`. It records nothing
@@ -43,12 +44,13 @@ the sequence's records.
 - **Left Recursion** [LEFTREC](./ARCH_LEFTREC.md)
 - **Variant Filter** [VFILTER](./ARCH_VFILTER.md)
 - **Reach** [REACH](./ARCH_REACH.md)
+- **Error recovery** [ERROR](./ARCH_ERROR.md)
 
 ### Optimizations
 
 - **FIRST Set** [FIRST](./ARCH_FIRST.md)
 
-Not built yet; each gets its doc when it is: commit `%` with `#[error]` recovery, and memorization.
+Memorization remains unimplemented.
 
 ## Assemble
 
@@ -61,4 +63,5 @@ Not built yet; each gets its doc when it is: commit `%` with `#[error]` recovery
 - **Repetition** `(… ; init ; fold) sep *` reads `Many` of `n`, then folds the `n` items, first to last, into
   `init`; `sep` left no record
 
-With `extra = T`, each closure gets the extra value after its values.
+With `extra = T`, each closure gets the extra value after its values. Assembly runs only after a
+complete match, including any successful recovery.

@@ -12,11 +12,13 @@ use core::ops::Range;
 /// - `inp` the input
 /// - `rpn` each matched element after its children
 /// - `stk` active growth frames, innermost last
+/// - `err` messages retained by the current match
 /// - `pat` the root type, of which the matcher holds no value
 pub struct Matcher<'a, P> {
     inp: &'a str,
     rpn: RPNWriter<Tag<'a>>,
     stk: Vec<Frame>,
+    err: Vec<ErrorMsg<'a>>,
     pat: PhantomData<P>,
 }
 
@@ -45,26 +47,56 @@ pub enum Tag<'a> {
 /// **Failable** the outcome and byte position after matching an element
 /// - `Pass` the byte immediately after the match
 /// - `Miss` the byte where this operation started
+/// - `Esca` the byte where a committed element failed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failable {
     Pass(usize),
     Miss(usize),
+    Esca(usize),
+}
+
+/// **ErrorMsg** a diagnostic produced during matching
+/// - `'a` the input lifetime
+/// - `span` the text a handler matched or the unmatched suffix
+/// - `text` the diagnostic message
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ErrorMsg<'a> {
+    pub span: &'a str,
+    pub text: &'static str,
+}
+
+impl ErrorMsg<'_> {
+    /// **locate** finds the beginning of the diagnostic
+    /// - `input` the original input, panics if it does not contain this slice
+    /// - `@return` the one-based line and column, counting Unicode scalar values
+    pub fn locate(&self, input: &str) -> (usize, usize) {
+        let at = (self.span.as_ptr() as usize).wrapping_sub(input.as_ptr() as usize);
+        assert!(input.is_char_boundary(at) && self.span.len() <= input.len() - at, "peggen: span outside input");
+        let head = &input[..at];
+        let line = head.matches('\n').count() + 1;
+        let column = head.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+        (line, column)
+    }
 }
 
 impl<'a, P: Pattern> Matcher<'a, P> {
     /// **run** matches all of `input` as one `P`, starting at byte zero
     /// - `input` the text
-    /// - `@return` the records for assembly or the unmatched suffix, all of `input` if `P` missed
-    pub(crate) fn run(input: &'a str) -> Result<Assembler<'a>, &'a str> {
+    /// - `@return` the records and recovery messages, or the messages with the stopping point last
+    pub(crate) fn run(input: &'a str) -> Result<(Assembler<'a>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
         let mut m = Self {
             inp: input,
             rpn: RPNWriter::new(),
             stk: Vec::new(),
+            err: Vec::new(),
             pat: PhantomData,
         };
         match m.choose::<P>(0, 0) {
-            Failable::Pass(end) if end == input.len() => Ok(Assembler::new(m.rpn.finalize())),
-            Failable::Pass(pos) | Failable::Miss(pos) => Err(&input[pos..]),
+            Failable::Pass(end) if end == input.len() => Ok((Assembler::new(m.rpn.finalize()), m.err)),
+            Failable::Pass(pos) | Failable::Miss(pos) | Failable::Esca(pos) => {
+                m.err.push(ErrorMsg { span: &input[pos..], text: "parsing stops here" });
+                Err(m.err)
+            }
         }
     }
 
@@ -107,7 +139,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// - `Fx` the type of `item`
     /// - `pos` the starting byte
     /// - `item` what to skip
-    /// - `@return` the item's end position or a miss
+    /// - `@return` the item's outcome, including any escalation
     pub fn skip<Fx: FnOnce(&mut Self, usize) -> Failable>(&mut self, pos: usize, item: Fx) -> Failable {
         let token = self.rpn.open(true);
         let done = item(self, pos);
@@ -119,17 +151,15 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// - `Ty` the called type
     /// - `pos` the byte before the head skip
     /// - `slot` the call's group in `P::GROUP`
-    /// - `@return` the end after the tail skip or a miss with the records restored
+    /// - `@return` the end after the tail skip, a miss at `pos`, or an escalation even if a seed matched
     #[inline]
     pub fn choose<Ty: PatternInfo>(&mut self, pos: usize, slot: usize) -> Failable {
         let ty = const { TypeInfo::of::<Ty>() };
-        let head = match (ty.trimhead, ty.space) {
-            (true, Some(rx)) => match self.space(pos, rx) {
-                Failable::Pass(end) => end,
-                miss => return miss,
-            },
-            _ => pos,
-        };
+        let mut head = pos;
+        if let (true, Some(rx)) = (ty.trimhead, ty.space) {
+            let Failable::Pass(end) = self.space(pos, rx) else { return Failable::Miss(pos) };
+            head = end;
+        }
         let (group, place) = (&P::GROUP[slot], self.stk.len());
         let mut frames = self.stk.iter().rev().take_while(|frame| frame.head == head);
         if let Some(frame) = frames.find(|frame| frame.kind == group.kind) {
@@ -144,28 +174,31 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         if group.grow {
             self.stk.push(Frame { kind: group.kind, head, seed: None });
         }
-        let mut fresh = 0..group.list.len();
-        let mut token = self.rpn.open(false);
+        let (mut fresh, mut token) = (0..group.list.len(), self.rpn.open(false));
         let done = loop {
-            let (won, end) = self.round::<Ty>(head, slot, &mut fresh);
+            let mark = self.err.len();
+            let won = self.round::<Ty>(head, slot, &mut fresh);
             if group.grow && let Some((_, last, hold)) = self.stk[place].seed.take() {
-                let grew = won.is_some() && end > last;
+                let grew = matches!(won, Ok(Some((_, end))) if end > last);
                 token = self.rpn.settle(token, hold, grew);
-                if !grew {
+                if !grew && won.is_ok() {
+                    self.err.truncate(mark);
                     break Failable::Pass(last);
                 }
             }
-            let Some(numb) = won else { break Failable::Miss(pos) };
-            if !group.grow || fresh.end == 0 {
-                break Failable::Pass(end);
-            }
+            let (numb, end) = match won {
+                Ok(Some((_, end))) if !group.grow || fresh.end == 0 => break Failable::Pass(end),
+                Ok(Some(pair)) => pair,
+                Ok(None) => break Failable::Miss(pos),
+                Err(at) => break Failable::Esca(at),
+            };
             self.stk[place].seed = Some((numb, end, self.rpn.stash(token)));
             token = self.rpn.open(false);
         };
         if group.grow {
             self.stk.pop();
         }
-        self.rpn.close(token, matches!(done, Failable::Miss(_)));
+        self.rpn.close(token, !matches!(done, Failable::Pass(_)));
         done
     }
 
@@ -173,14 +206,20 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// - `Fx` the type of `item`
     /// - `pos` the starting byte
     /// - `item` what to try
-    /// - `@return` a pass at the item's end, or at `pos` if absent
+    /// - `@return` the item's end or escalation, or a pass at `pos` if absent
     pub fn maybe<Fx: FnOnce(&mut Self, usize) -> Failable>(&mut self, pos: usize, item: Fx) -> Failable {
+        let mark = self.err.len();
         let token = self.rpn.open(false);
-        let (count, end) = match item(self, pos) {
+        let done = item(self, pos);
+        self.rpn.close(token, !matches!(done, Failable::Pass(_)));
+        let (count, end) = match done {
             Failable::Pass(end) => (1, end),
-            Failable::Miss(start) => (0, start),
+            Failable::Miss(start) => {
+                self.err.truncate(mark);
+                (0, start)
+            }
+            Failable::Esca(_) => return done,
         };
-        self.rpn.close(token, count == 0);
         self.rpn.push(Tag::Many(count));
         Failable::Pass(end)
     }
@@ -192,47 +231,59 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// - `least` the minimum item count
     /// - `sep` what to match between items
     /// - `item` what to repeat
-    /// - `@return` the end of the repetition or a miss if too few items matched
+    /// - `@return` the end, a miss if too few matched, or an escalation from a separator or item
     pub fn repeat<Sx, Ix>(&mut self, pos: usize, least: usize, mut sep: Sx, mut item: Ix) -> Failable
     where
         Sx: FnMut(&mut Self, usize) -> Failable,
         Ix: FnMut(&mut Self, usize) -> Failable,
     {
         let (mut end, mut count) = (pos, 0);
+        let base = self.err.len();
         let whole = self.rpn.open(false);
         loop {
+            let mark = self.err.len();
             let round = self.rpn.open(false);
             self.rpn.rewind();
             let gap = if count == 0 { Failable::Pass(end) } else { sep(self, end) };
-            if let Failable::Pass(at) = gap
-                && let Failable::Pass(next) = item(self, at)
-                && next > end
-            {
+            let step = match gap {
+                Failable::Pass(at) => item(self, at),
+                other => other,
+            };
+            if let Failable::Pass(next) = step && next > end {
                 self.rpn.close(round, false);
                 end = next;
                 count += 1;
             } else {
                 self.rpn.close(round, true);
+                if let Failable::Esca(_) = step {
+                    self.rpn.close(whole, true);
+                    return step;
+                }
+                self.err.truncate(mark);
                 break;
             }
         }
         let short = count < least;
         self.rpn.close(whole, short);
         if short {
+            self.err.truncate(base);
             return Failable::Miss(pos);
         }
         self.rpn.push(Tag::Many(count));
         Failable::Pass(end)
     }
 
-    /// **round** tries the predicted variants in order and applies the tail skip to the first match.
+    /// **round** tries predicted variants in order and their handlers on escalation
     /// A failed tail skip ends the round.
     /// - `Ty` the called type
     /// - `head` the byte after the head skip
     /// - `slot` the call's group in `P::GROUP`
     /// - `fresh` the untried range, after known independent misses and before any independent winner
-    /// - `@return` the variant and its end on success, or `(None, head)` on a miss
-    fn round<Ty: PatternInfo>(&mut self, head: usize, slot: usize, fresh: &mut Range<usize>) -> (Option<u8>, usize) {
+    /// - `@return` the ordinary variant and its end, none on a miss, or the original escalation position
+    /// SHAME(TALLFUNC)
+    fn round<Ty: PatternInfo>(
+        &mut self, head: usize, slot: usize, fresh: &mut Range<usize>,
+    ) -> Result<Option<(u8, usize)>, usize> {
         let (trimhead, trimtail, space) = const {
             let ty = TypeInfo::of::<Ty>();
             (ty.trimhead, ty.trimtail, ty.space)
@@ -265,19 +316,45 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             if starve || !holds(&item.leadbyte, head) {
                 continue;
             }
-            let token = self.rpn.open(false);
-            let done = Ty::variant::<P>(self, head, item.casenumb);
-            self.rpn.close(token, matches!(done, Failable::Miss(_)));
-            if let Failable::Pass(mut end) = done {
-                if let (true, Some(rx)) = (trimtail, space) {
-                    let Failable::Pass(tail) = self.space(end, rx) else { return (None, head) };
-                    end = tail;
+            let (mut case, mark) = (item.casenumb, self.err.len());
+            let run = |m: &mut Self, case| {
+                let token = m.rpn.open(false);
+                let done = Ty::variant::<P>(m, head, case);
+                m.rpn.close(token, !matches!(done, Failable::Pass(_)));
+                done
+            };
+            let mut end = match run(self, case) {
+                Failable::Pass(end) => end,
+                Failable::Miss(_) => {
+                    self.err.truncate(mark);
+                    continue;
                 }
-                *fresh = if item.leadself { fresh.start.max(index + 1)..fresh.end } else { index..index };
-                self.rpn.push(Tag::Case(item.casenumb));
-                return (Some(item.casenumb), end);
+                Failable::Esca(at) => {
+                    // [3] original diagnostics
+                    let keep = self.err.len();
+                    loop {
+                        case += 1;
+                        let Some(&Some(text)) = Ty::ERRORS.get(usize::from(case)) else { return Err(at) };
+                        if let Failable::Pass(end) = run(self, case) {
+                            self.err.drain(mark..keep);
+                            self.err.push(ErrorMsg { span: &inp[head..end], text });
+                            break end;
+                        }
+                        self.err.truncate(keep);
+                    }
+                }
+            };
+            if let (true, Some(rx)) = (trimtail, space) {
+                let Failable::Pass(tail) = self.space(end, rx) else {
+                    self.err.truncate(mark);
+                    return Ok(None);
+                };
+                end = tail;
             }
+            *fresh = if item.leadself { fresh.start.max(index + 1)..fresh.end } else { index..index };
+            self.rpn.push(Tag::Case(case));
+            return Ok(Some((item.casenumb, end)));
         }
-        (None, head)
+        Ok(None)
     }
 }
