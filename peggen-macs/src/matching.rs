@@ -164,10 +164,10 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
 /// **generate** implements recursive generation of ordinary variants in declaration order
 /// - `grammar` the checked grammar
 /// - `sets` the same declarations used by the matcher
-/// - `@return` the implementation, including whether this type is an entry
+/// - `@return` the type's `Fuzz` implementation
 fn generate(grammar: &Grammar, sets: &mut Tables) -> TokenStream {
     let (ig, tg, wc) = grammar.param.split_for_impl();
-    let (title, entry) = (&grammar.title, grammar.setup.fuzzy);
+    let title = &grammar.title;
     let arms = grammar.cases.iter().enumerate().filter_map(|(numb, case)| {
         if case.fault.is_some() {
             return None;
@@ -178,7 +178,6 @@ fn generate(grammar: &Grammar, sets: &mut Tables) -> TokenStream {
     });
     quote! {
         impl #ig ::peggen::Fuzz for #title #tg #wc {
-            const ENTRY: bool = #entry;
             fn emit(m: &mut ::peggen::Generator<'_>, numb: u8) {
                 match numb {
                     #(#arms)*

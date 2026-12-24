@@ -6,10 +6,7 @@ use alloc::vec::Vec;
 use rand::{Rng, RngCore};
 
 /// **Fuzz** the recursive generation code emitted for each peggen type with the `fuzz` feature
-/// - `ENTRY` whether `#[peggen(fuzz)]` permits starting a derivation here
 pub trait Fuzz: PatternInfo {
-    const ENTRY: bool;
-
     /// **emit** generates one ordinary variant's sequence
     /// - `g` the active generator
     /// - `numb` the variant's declaration index
@@ -59,6 +56,7 @@ const BYTES: usize = 1 << 20;
 /// - `tags` the records, popped in assembly order
 /// - `rand` the caller's random number generator
 /// - `reps` the inclusive maximum repetition count
+/// - `size` the byte limit per generated regex match
 /// - `deep` the remaining recursion depth
 /// - `left` the remaining work budget
 /// - `fail` whether the enclosing choice must roll back this attempt
@@ -67,6 +65,7 @@ pub struct Generator<'a> {
     tags: Vec<Record>,
     rand: &'a mut dyn RngCore,
     reps: usize,
+    size: usize,
     deep: usize,
     left: usize,
     fail: bool,
@@ -78,11 +77,22 @@ impl<'a> Generator<'a> {
     /// - `maxrep` the inclusive upper bound of `*` and `+` throughout the derivation
     /// - `@return` an empty generator
     pub fn new(rand: &'a mut impl Rng, maxrep: usize) -> Self {
-        Self { text: String::new(), tags: Vec::new(), rand, reps: maxrep, deep: DEPTH, left: STEPS, fail: false }
+        Self {
+            text: String::new(), tags: Vec::new(), rand, reps: maxrep, size: BYTES,
+            deep: DEPTH, left: STEPS, fail: false,
+        }
+    }
+
+    /// **maxregex** limits each sampled regex, including whitespace, to a byte length
+    /// - `bytes` the inclusive maximum, with longer required matches failing the current attempt
+    /// - `@return` the generator with the limit applied
+    pub fn maxregex(mut self, bytes: usize) -> Self {
+        self.size = bytes.min(BYTES);
+        self
     }
 
     /// **generate** derives an input and assembles its value directly, even if another rule would match first
-    /// - `Ty` the type annotated with `#[peggen(fuzz)]`
+    /// - `Ty` any type annotated with `#[peggen]`
     /// - `Ex` the extra value's type
     /// - `names` permitted ordinary variants, empty for all
     /// - `extra` the extra value passed to assembly closures
@@ -94,7 +104,6 @@ impl<'a> Generator<'a> {
     #[track_caller]
     pub fn generate<'b, Ty, Ex>(&'b mut self, names: &[&str], extra: &mut Ex) -> (&'b str, Ty)
     where Ty: Fuzz + Assemble<'b, Ex> {
-        const { assert!(Ty::ENTRY, "peggen: generation needs #[peggen(fuzz)]") };
         let ty = TypeInfo::of::<Ty>();
         for name in names {
             assert!(ty.vars.iter().any(|var| var.name == *name), "peggen: unknown variant {}::{name}", ty.path);
@@ -155,7 +164,8 @@ impl<'a> Generator<'a> {
     /// - `rx` the whitespace DFA
     pub fn space(&mut self, rx: &Regex) {
         if self.step() {
-            self.fail = !rx.sample(&mut self.text, self.rand, BYTES);
+            let limit = (self.text.len() + self.size).min(BYTES);
+            self.fail = !rx.sample(&mut self.text, self.rand, limit);
         }
     }
 

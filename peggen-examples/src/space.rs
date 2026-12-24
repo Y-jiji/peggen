@@ -59,36 +59,28 @@ pub enum Tip<'a> {
 #[cfg(test)]
 mod correct {
     use super::*;
-    use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
+    use peggen::Generator;
+    use rand::{SeedableRng, rngs::StdRng};
 
-    /// `parse` reads `a`, then `x` `n` times with 0 to 2 random spaces before each and around, as `Join` `n` times
+    /// **glue** the seed consumes the optional space before each glued suffix
     #[test]
     fn glue() {
         let mut rng = StdRng::seed_from_u64(0x6C75_6500);
-        let gap = |rng: &mut StdRng| " ".repeat(rng.random_range(0..3));
+        let mut g = Generator::new(&mut rng, 0);
         for _ in 0..500 {
-            let (mut tree, mut text) = (Glue::Leaf, format!("{}a", gap(&mut rng)));
-            for _ in 0..rng.random_range(0..6) {
-                (tree, text) = (Glue::Join(Box::new(tree)), format!("{text}{}x", gap(&mut rng)));
-            }
-            text.push_str(&gap(&mut rng));
-            assert_eq!(peggen::parse::<Glue, ()>(&text, &mut ()), Ok((tree, vec![])), "{text:?}");
+            let (text, tree) = g.generate::<Glue, _>(&[], &mut ());
+            assert_eq!(peggen::parse::<Glue, _>(text, &mut ()), Ok((tree, vec![])), "{text:?}");
         }
     }
 
-    /// `parse` reads `a`, then `x` `n` times with 1 to 2 random spaces before each and at the end, as `Join` `n` times
+    /// **must** the seed consumes a mandatory gap before each glued suffix
     #[test]
     fn must() {
         let mut rng = StdRng::seed_from_u64(0x6D75_7374);
-        let gap = |rng: &mut StdRng| " ".repeat(rng.random_range(1..3));
+        let mut g = Generator::new(&mut rng, 0);
         for _ in 0..500 {
-            let (mut tree, mut text) = (Must::Leaf, String::from("a"));
-            for _ in 0..rng.random_range(0..6) {
-                (tree, text) = (Must::Join(Box::new(tree)), format!("{text}{}x", gap(&mut rng)));
-            }
-            text.push_str(&gap(&mut rng));
-            assert_eq!(peggen::parse::<Must, ()>(&text, &mut ()), Ok((tree, vec![])), "{text:?}");
+            let (text, tree) = g.generate::<Must, _>(&[], &mut ());
+            assert_eq!(peggen::parse::<Must, _>(text, &mut ()), Ok((tree, vec![])), "{text:?}");
         }
     }
 
@@ -100,16 +92,14 @@ mod correct {
         assert_eq!(peggen::parse::<Shut, ()>("a x x!", &mut ()), Ok((Shut(Box::new(join)), vec![])));
     }
 
-    /// `parse` reads 0 to 2 random spaces, `a`, then ` x` `n` times, as `Join` `n` times
+    /// **lean** a leading skip leaves each suffix to consume its own space
     #[test]
     fn lean() {
         let mut rng = StdRng::seed_from_u64(0x6C65_616E);
+        let mut g = Generator::new(&mut rng, 0);
         for _ in 0..500 {
-            let (mut tree, mut text) = (Lean::Leaf, format!("{}a", " ".repeat(rng.random_range(0..3))));
-            for _ in 0..rng.random_range(0..6) {
-                (tree, text) = (Lean::Join(Box::new(tree)), format!("{text} x"));
-            }
-            assert_eq!(peggen::parse::<Lean, ()>(&text, &mut ()), Ok((tree, vec![])), "{text:?}");
+            let (text, tree) = g.generate::<Lean, _>(&[], &mut ());
+            assert_eq!(peggen::parse::<Lean, _>(text, &mut ()), Ok((tree, vec![])), "{text:?}");
         }
     }
 

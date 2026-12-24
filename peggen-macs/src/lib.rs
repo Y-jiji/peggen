@@ -11,10 +11,9 @@ use proc_macro::TokenStream;
 /// `#[error("message" : …)]` variants in order from the same starting position.
 /// - `attr` accepts `root`, `extra = T` and `space = r"…"`. With space, `trim` takes `start`, `end` or `neither`.
 ///   Omitting `trim` trims both ends. Adding `nullable` allows an empty match and restricts the type to root use.
-///   With the `fuzz` feature, `fuzz` enables this type as a generation entry independently of `root`.
 /// - `item` an enum of `#[parse(…)]` variants and their handlers, or a struct with one `#[parse(…)]` rule
 /// - `@return` the item without its rules, then its static `TypeInfo`, `PatternInfo`, `Pattern` if `root`, and
-///   `Assemble` in one `const _` block
+///   `Assemble` in one `const _` block. With the `fuzz` feature, every type also implements `Fuzz`.
 #[proc_macro_attribute]
 pub fn peggen(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut item = syn::parse_macro_input!(item as syn::Item);

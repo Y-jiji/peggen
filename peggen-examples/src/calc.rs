@@ -45,8 +45,8 @@ pub fn parse(input: &str) -> Result<CalcEx, Vec<ErrorMsg<'_>>> {
 #[cfg(test)]
 mod correct {
     use super::*;
-    use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
+    use peggen::Generator;
+    use rand::{SeedableRng, rngs::StdRng};
 
     /// `1+2*3`, `1*2+3`, `1-2-3`, `1+2-3`, `(1+2)*3` and ` 1 * ( 2 + 3 ) / 4 ` give the precedence and left-associative
     /// trees; `1+`, `*1`, `1 2`, `(1` and `` fail.
@@ -80,59 +80,14 @@ mod correct {
         assert_eq!(found, [((1, 3), "unclosed parenthesis")]);
     }
 
-    /// 2000 pseudo-random trees, printed with random spaces, parse back equal.
+    /// **roundtrip** generated expressions parse back to their chosen trees, with numbers small enough for usize
     #[test]
     fn roundtrip() {
         let mut rng = StdRng::seed_from_u64(0x5EED_CA1C);
+        let mut g = Generator::new(&mut rng, 0).maxregex(4);
         for _ in 0..2000 {
-            let tree = random(&mut rng, 0, 5);
-            let mut text = String::from(" ");
-            print(&tree, &mut rng, &mut text);
-            text.push('\n');
-            assert_eq!(parse(&text).ok(), Some(tree), "{text:?}");
+            let (text, tree) = g.generate::<CalcEx, _>(&[], &mut ());
+            assert_eq!(parse(text), Ok(tree), "{text:?}");
         }
-    }
-
-    /// A pseudo-random tree at `level` (0: any variant; 1: `Mul`, `Div`, `Paren`, `Num`; 2: `Paren`, `Num`),
-    /// nested at most `depth` deep, so that printing it without extra parentheses keeps its shape.
-    fn random(rng: &mut StdRng, level: u32, depth: u32) -> CalcEx {
-        if depth == 0 {
-            return CalcEx::Num(rng.random_range(0..1000));
-        }
-        let deeper = |rng: &mut StdRng, level| Box::new(random(rng, level, depth - 1));
-        match rng.random_range(2 * level..6) {
-            0 => CalcEx::Add(deeper(rng, 0), deeper(rng, 1)),
-            1 => CalcEx::Sub(deeper(rng, 0), deeper(rng, 1)),
-            2 => CalcEx::Mul(deeper(rng, 1), deeper(rng, 2)),
-            3 => CalcEx::Div(deeper(rng, 1), deeper(rng, 2)),
-            4 => CalcEx::Paren(deeper(rng, 0)),
-            _ => CalcEx::Num(rng.random_range(0..1000)),
-        }
-    }
-
-    /// Writes `tree` with random spaces; parentheses only where its `Paren` nodes are.
-    fn print(tree: &CalcEx, rng: &mut StdRng, out: &mut String) {
-        let space = |rng: &mut StdRng, out: &mut String| out.push_str([" ", "", "\t", "  "][rng.random_range(0..4)]);
-        let (left, op, right) = match tree {
-            CalcEx::Add(left, right) => (left, '+', right),
-            CalcEx::Sub(left, right) => (left, '-', right),
-            CalcEx::Mul(left, right) => (left, '*', right),
-            CalcEx::Div(left, right) => (left, '/', right),
-            CalcEx::Paren(inner) => {
-                out.push('(');
-                space(rng, out);
-                print(inner, rng, out);
-                space(rng, out);
-                out.push(')');
-                return;
-            }
-            CalcEx::Num(value) => return out.push_str(&value.to_string()),
-            CalcEx::Unclosed => unreachable!("`random` never builds error variants"),
-        };
-        print(left, rng, out);
-        space(rng, out);
-        out.push(op);
-        space(rng, out);
-        print(right, rng, out);
     }
 }

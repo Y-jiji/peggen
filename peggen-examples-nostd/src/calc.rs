@@ -50,44 +50,28 @@ pub fn parse<'b>(input: &'b str, bump: &'b Bump) -> Result<CalcEx<'b>, Vec<Error
 mod correct {
     use super::*;
     use crate::fixture::{located, mangle};
-    use alloc::{boxed::Box, string::String};
+    use alloc::boxed::Box;
+    use peggen::Generator;
     use peggen_examples::calc::{self as heap, CalcEx as Owned};
-    use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
+    use rand::{SeedableRng, rngs::StdRng};
 
-    /// 4000 pseudo-random expressions, a third of them with one char removed, parse in a `Bump` as `peggen-examples`
-    /// parses them with `Box`: the same tree, or the same messages. Over 2000 parse and over 500 fail.
+    /// **differ** the arena and heap parsers agree on generated and edited inputs, including diagnostics
+    /// A deletion can join two four-digit numbers, still within a 32-bit integer.
     #[test]
     fn differ() {
         let mut rng = StdRng::seed_from_u64(0x5EED_B0B);
+        let mut g = Generator::new(&mut rng, 0).maxregex(4);
+        let mut edits = StdRng::seed_from_u64(!0x5EED_B0B_u64);
         let (mut parsed, mut failed) = (0, 0);
         for _ in 0..4000 {
-            let mut text = String::new();
-            expr(&mut rng, 4, &mut text);
-            mangle(&mut rng, &mut text);
+            let (text, _) = g.generate::<Owned, _>(&[], &mut ());
+            let text = mangle(&mut edits, text);
             let bump = Bump::new();
             let found = parse(&text, &bump).map(|tree| owned(&tree)).map_err(|list| located(&text, list));
             (parsed, failed) = if found.is_ok() { (parsed + 1, failed) } else { (parsed, failed + 1) };
             assert_eq!(found, heap::parse(&text).map_err(|list| located(&text, list)), "{text:?}");
         }
         assert!(parsed > 2000 && failed > 500, "{parsed} parsed, {failed} failed");
-    }
-
-    /// Writes a pseudo-random expression, nested at most `depth` deep, with random spaces.
-    fn expr(rng: &mut StdRng, depth: u32, out: &mut String) {
-        match rng.random_range(0..if depth == 0 { 1 } else { 3 }) {
-            0 => out.push_str(["1", " 23", "456 "][rng.random_range(0..3)]),
-            1 => {
-                out.push('(');
-                expr(rng, depth - 1, out);
-                out.push(')');
-            }
-            _ => {
-                expr(rng, depth - 1, out);
-                out.push_str(["+", " - ", "*", "\t/"][rng.random_range(0..4)]);
-                expr(rng, depth - 1, out);
-            }
-        }
     }
 
     /// The `Box` tree that `tree` stands for.

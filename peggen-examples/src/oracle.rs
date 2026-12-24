@@ -711,7 +711,7 @@ mod correct {
 
 #[cfg(test)]
 mod fixture {
-    use peggen::{Assemble, Pattern};
+    use peggen::{Assemble, Fuzz, Generator, Pattern};
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
 
@@ -1009,65 +1009,11 @@ mod fixture {
         }
     }
 
-    /// Writes a random word of rule set `nt` with variants in `group` (`0`: every `#[parse]` one), the last with the
-    /// fewest calls once `depth` runs out; `Run` takes a letter of `letters` outside its stop set.
-    fn derive(rules: &[Vec<Rule>], nt: usize, group: u128, depth: u32, letters: &[char], rng: &mut StdRng, out: &mut String) {
-        /// How many calls `items` make.
-        fn calls(items: &[Ex]) -> usize {
-            items.iter().map(|ex| match ex {
-                Ex::Call(..) => 1,
-                Ex::Opt(inner) | Ex::Rep(inner, ..) => calls(inner),
-                _ => 0,
-            }).sum()
-        }
-        let picks: Vec<usize> = (0..rules[nt].len())
-            .filter(|&var| rules[nt][var].error.is_none() && (group == 0 || group >> var & 1 == 1))
-            .collect();
-        let cost = |var: &usize| calls(&rules[nt][*var].front) + calls(rules[nt][*var].after.as_deref().unwrap_or(&[]));
-        let var = match depth {
-            0 => *picks.iter().rev().min_by_key(|var| cost(var)).expect("a group holds a variant"),
-            _ => picks[rng.random_range(0..picks.len())],
-        };
-        let rule = &rules[nt][var];
-        let items: Vec<&Ex> = rule.front.iter().chain(rule.after.iter().flatten()).collect();
-        for ex in items {
-            emit(rules, ex, depth.saturating_sub(1), letters, rng, out);
-        }
-    }
-
-    /// Writes a random word for one element, as `derive`.
-    fn emit(rules: &[Vec<Rule>], ex: &Ex, depth: u32, letters: &[char], rng: &mut StdRng, out: &mut String) {
-        match ex {
-            Ex::Lit(text) | Ex::Word(text) => out.push_str(text),
-            Ex::Run(stop) => {
-                let pool: Vec<char> = letters.iter().copied().filter(|letter| !stop.contains(*letter)).collect();
-                for _ in 0..rng.random_range(1..3) {
-                    out.push(pool[rng.random_range(0..pool.len())]);
-                }
-            }
-            Ex::Call(nt, group) => derive(rules, *nt, *group, depth, letters, rng, out),
-            Ex::Opt(items) | Ex::Rep(items, ..) => {
-                let (least, most) = match ex {
-                    Ex::Rep(_, _, least) => (*least, *least + if depth == 0 { 0 } else { 3 }),
-                    _ => (0, 1),
-                };
-                for count in 0..rng.random_range(least..=most) {
-                    if let (true, Ex::Rep(_, Some(sep), _)) = (count > 0, ex) {
-                        out.push_str(sep);
-                    }
-                    for item in items {
-                        emit(rules, item, depth, letters, rng, out);
-                    }
-                }
-            }
-        }
-    }
-
     /// `peggen::parse::<Ty>` equals the reference from `start` on every word over `letters` up to `upto` letters,
     /// then on `count` words derived from `start`, at most `2 * upto + 4` letters, and edited at random 0 to 2 times.
     pub fn sweep<Ty>(rules: &[Vec<Rule>], start: usize, letters: &str, upto: usize, count: usize, seed: u64)
     where
-        Ty: Pattern + for<'a> Assemble<'a, ()> + Tree,
+        Ty: Fuzz + Pattern + for<'a> Assemble<'a, ()> + Tree,
     {
         let letters: Vec<char> = letters.chars().collect();
         let mut word: Vec<usize> = Vec::new();
@@ -1084,14 +1030,16 @@ mod fixture {
                 None => break,
             }
         }
-        let mut rng = StdRng::seed_from_u64(seed);
+        let mut source = StdRng::seed_from_u64(seed);
+        let mut g = Generator::new(&mut source, 4);
+        let mut rng = StdRng::seed_from_u64(!seed);
         for _ in 0..count {
-            let mut text = String::new();
-            while text.is_empty() || text.len() > 2 * upto + 4 {
-                text.clear();
-                derive(rules, start, 0, rng.random_range(1..6), &letters, &mut rng, &mut text);
-            }
-            let mut chars: Vec<char> = text.chars().collect();
+            let mut chars: Vec<char> = loop {
+                let (text, _) = g.generate::<Ty, _>(&[], &mut ());
+                if (1..=2 * upto + 4).contains(&text.len()) {
+                    break text.chars().collect();
+                }
+            };
             for _ in 0..rng.random_range(0..3) {
                 let at = rng.random_range(0..=chars.len());
                 let letter = letters[rng.random_range(0..letters.len())];

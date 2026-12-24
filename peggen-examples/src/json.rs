@@ -84,8 +84,8 @@ fn unicode(escape: &str) -> (u32, usize) {
 mod correct {
     use super::*;
     use super::fixture::{folder, same};
-    use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
+    use peggen::Generator;
+    use rand::{SeedableRng, rngs::StdRng};
 
     /// Files nested deeper than this are skipped: peggen has no nesting limit, so they would overflow the stack.
     const DEPTH_LIMIT: usize = 1000;
@@ -144,89 +144,15 @@ mod correct {
         assert_eq!(found, [((1, 2), "bad array, skipped to its `]`"), ((1, 8), "bad object, skipped to its `}`")]);
     }
 
-    /// 2000 pseudo-random values, printed with mixed whitespace and escapes, parse back equal.
+    /// **roundtrip** generated JSON texts parse back to their chosen trees with no diagnostics
     #[test]
     fn roundtrip() {
         let mut rng = StdRng::seed_from_u64(0x9E37_79B9_7F4A_7C15);
+        let mut g = Generator::new(&mut rng, 3);
         for _ in 0..2000 {
-            let value = random(&mut rng, 4);
-            let mut text = String::new();
-            print(&value, &mut text);
-            assert_eq!(parse(&text).ok(), Some(value), "{text:?}");
+            let (text, value) = g.generate::<Json, _>(&[], &mut ());
+            assert_eq!(parse(text), Ok(value), "{text:?}");
         }
-    }
-
-    /// A pseudo-random value, nested at most `depth` deep.
-    fn random(rng: &mut StdRng, depth: u32) -> Json {
-        match rng.random_range(0..if depth == 0 { 4 } else { 6 }) {
-            0 => Json::Null,
-            1 => Json::Bool(rng.random_bool(0.5)),
-            2 => {
-                let number = (rng.random::<i64>() as f64) / 2f64.powi(rng.random_range(0..80));
-                Json::Number(if rng.random_range(0..5) == 0 { number.trunc() } else { number })
-            }
-            3 => {
-                let pool = ['a', '"', '\\', '\n', '\u{1}', 'é', '😀', '/', '\t', ' '];
-                Json::String((0..rng.random_range(0..6)).map(|_| pool[rng.random_range(0..pool.len())]).collect())
-            }
-            4 => Json::Array((0..rng.random_range(0..4)).map(|_| random(rng, depth - 1)).collect()),
-            _ => Json::Object((0..rng.random_range(0..4)).map(|_| {
-                let name = (0..rng.random_range(0..3)).map(|_| ['k', '"', 'ü'][rng.random_range(0..3)]).collect();
-                (name, random(rng, depth - 1))
-            }).collect()),
-        }
-    }
-
-    /// Writes `value` as JSON text with mixed whitespace.
-    fn print(value: &Json, out: &mut String) {
-        match value {
-            Json::Null => out.push_str(" null"),
-            Json::Bool(bool) => out.push_str(if *bool { "true\n" } else { "false" }),
-            Json::Number(number) => out.push_str(&format!("{number}")),
-            Json::String(text) => quote(text, out),
-            Json::Array(items) => {
-                out.push_str("[ ");
-                for (place, item) in items.iter().enumerate() {
-                    if place > 0 {
-                        out.push_str(" ,\n");
-                    }
-                    print(item, out);
-                }
-                out.push_str(" ]");
-            }
-            Json::Object(members) => {
-                out.push_str("\t{\t");
-                for (place, (name, item)) in members.iter().enumerate() {
-                    if place > 0 {
-                        out.push(',');
-                    }
-                    quote(name, out);
-                    out.push_str(" : ");
-                    print(item, out);
-                }
-                out.push_str("\r\n}");
-            }
-            Json::BadArray | Json::BadObject => unreachable!("`random` never builds error variants"),
-        }
-    }
-
-    /// Writes `text` as a JSON string, escaping quotes, backslashes, control characters and astral characters.
-    fn quote(text: &str, out: &mut String) {
-        out.push('"');
-        for ch in text.chars() {
-            match ch {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                '\n' => out.push_str("\\n"),
-                ch if (ch as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", ch as u32)),
-                ch if (ch as u32) > 0xFFFF => {
-                    let code = ch as u32 - 0x10000;
-                    out.push_str(&format!("\\u{:04X}\\u{:04x}", 0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF)));
-                }
-                ch => out.push(ch),
-            }
-        }
-        out.push('"');
     }
 
     /// JSONTestSuite's test_parsing/ files, read by `parse` and serde_json on a `STACK_SIZE` thread: each `y_` both

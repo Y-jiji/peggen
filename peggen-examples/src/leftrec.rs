@@ -104,6 +104,7 @@ pub struct Hollow(pub usize);
 #[cfg(test)]
 mod correct {
     use super::*;
+    use peggen::Generator;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
 
@@ -155,15 +156,14 @@ mod correct {
         }
     }
 
-    /// 2000 pseudo-random `Access` trees, printed, parse back equal: `a.b*a` reads only if `Access` grows through
-    /// `Access@{Field, Name}`.
+    /// **access** generated field and product chains grow through the restricted group on either operand
     #[test]
     fn access() {
         let mut rng = StdRng::seed_from_u64(0xACCE_55ED);
+        let mut g = Generator::new(&mut rng, 0);
         for _ in 0..2000 {
-            let (tree, text) = build(&mut rng, true, 4);
-            let found = peggen::parse::<Access, ()>(&text, &mut ()).ok();
-            assert_eq!(found, Some((tree, vec![])), "{text:?}");
+            let (text, tree) = g.generate::<Access, _>(&[], &mut ());
+            assert_eq!(peggen::parse::<Access, _>(text, &mut ()), Ok((tree, vec![])), "{text:?}");
         }
     }
 
@@ -203,21 +203,5 @@ mod correct {
         assert_eq!(peggen::parse::<Shadow, ()>("b!", &mut ()), Ok((Shadow::V(Box::new(Shadow::B)), vec![])));
         assert_eq!(peggen::parse::<Shadow, ()>("byy", &mut ()), Ok((twice, vec![])));
         assert!(peggen::parse::<Shadow, ()>("by!", &mut ()).is_err());
-    }
-
-    /// A pseudo-random `Access` at most `depth` deep and its text; `Times` only if `times`, as the groups allow.
-    fn build(rng: &mut StdRng, times: bool, depth: u32) -> (Access, String) {
-        match (depth, rng.random_range(0..if times { 3 } else { 2 })) {
-            (0, _) | (_, 0) => (Access::Name, String::from("a")),
-            (_, 1) => {
-                let (inner, text) = build(rng, false, depth - 1);
-                (Access::Field(Box::new(inner)), format!("{text}.b"))
-            }
-            _ => {
-                let (left, ltext) = build(rng, true, depth - 1);
-                let (right, rtext) = build(rng, false, depth - 1);
-                (Access::Times(Box::new(left), Box::new(right)), format!("{ltext}*{rtext}"))
-            }
-        }
     }
 }

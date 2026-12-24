@@ -10,5 +10,6 @@ peggen  = { path = "../peggen" }
 bumpalo = { version = "3.20", features = ["collections"] }
 
 [dev-dependencies]
+peggen          = { path = "../peggen", features = ["fuzz"] }
 peggen-examples = { path = "../peggen-examples" }
 rand            = "0.9"

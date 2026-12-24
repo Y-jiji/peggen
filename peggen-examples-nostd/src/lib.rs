@@ -13,17 +13,22 @@ fn arena<'b, Ty>(value: Ty, bump: &mut &'b Bump) -> &'b Ty {
 
 #[cfg(test)]
 mod fixture {
-    use alloc::{string::String, vec::Vec};
+    use alloc::{borrow::Cow, vec::Vec};
     use peggen::ErrorMsg;
-    use rand::Rng;
+    use rand::{Rng, seq::IteratorRandom};
 
-    /// Removes one random char of `text` a third of the time, so that some valid texts become invalid.
-    pub fn mangle(rng: &mut impl Rng, text: &mut String) {
-        let count = text.chars().count();
-        if count > 0 && rng.random_ratio(1, 3) {
-            let (at, _) = text.char_indices().nth(rng.random_range(0..count)).unwrap();
-            text.remove(at);
+    /// **mangle** removes a non-whitespace character a third of the time
+    /// - `rng` the random source for edits
+    /// - `text` the generated input
+    /// - `@return` the borrowed input or its edited copy
+    pub fn mangle<'a>(rng: &mut impl Rng, text: &'a str) -> Cow<'a, str> {
+        let mut result = Cow::Borrowed(text);
+        if rng.random_ratio(1, 3)
+            && let Some((at, _)) = text.char_indices().filter(|(_, ch)| !ch.is_whitespace()).choose(rng)
+        {
+            result.to_mut().remove(at);
         }
+        result
     }
 
     /// Each message as its line and column in `input`, and its text.

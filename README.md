@@ -72,13 +72,13 @@ assert_eq!(errors[0].locate(input), (1, 1));
 
 ## Generating inputs and trees
 
-Enable the `fuzz` feature on `peggen` and supply a `rand` 0.9 RNG. Mark each entry
-with `#[peggen(fuzz)]`. Its children can use plain `#[peggen]`.
+Enable the `fuzz` feature on `peggen` and supply a `rand` 0.9 RNG. You can generate
+any `#[peggen]` type. Only `parse` requires `root`.
 
 ```rust
 use peggen::{Generator, parse, peggen};
 
-#[peggen(root, fuzz)]
+#[peggen(root)]
 #[derive(Debug, PartialEq)]
 enum Token {
     #[parse("=")]

@@ -84,44 +84,28 @@ fn unicode(escape: &str) -> (u32, usize) {
 mod correct {
     use super::*;
     use crate::fixture::{located, mangle};
-    use alloc::string::{String, ToString};
+    use alloc::string::ToString;
+    use peggen::Generator;
     use peggen_examples::json::{self as heap, Json as Owned};
-    use rand::rngs::StdRng;
-    use rand::{Rng, SeedableRng};
+    use rand::{SeedableRng, rngs::StdRng};
 
-    /// 4000 pseudo-random JSON texts, a third of them with one char removed, parse in a `Bump` as `peggen-examples`
-    /// parses them with `Vec` and `String`: the same tree, or the same messages. Over 2000 parse and over 500 fail.
+    /// **differ** the arena and heap parsers agree on generated and edited inputs, including diagnostics
+    /// Generate up to three members per object or elements per array.
     #[test]
     fn differ() {
         let mut rng = StdRng::seed_from_u64(0x5EED_15);
+        let mut g = Generator::new(&mut rng, 3);
+        let mut edits = StdRng::seed_from_u64(!0x5EED_15_u64);
         let (mut parsed, mut failed) = (0, 0);
         for _ in 0..4000 {
-            let mut text = String::new();
-            value(&mut rng, 3, &mut text);
-            mangle(&mut rng, &mut text);
+            let (text, _) = g.generate::<Owned, _>(&[], &mut ());
+            let text = mangle(&mut edits, text);
             let bump = Bump::new();
             let found = parse(&text, &bump).map(|json| owned(&json)).map_err(|list| located(&text, list));
             (parsed, failed) = if found.is_ok() { (parsed + 1, failed) } else { (parsed, failed + 1) };
             assert_eq!(found, heap::parse(&text).map_err(|list| located(&text, list)), "{text:?}");
         }
         assert!(parsed > 2000 && failed > 500, "{parsed} parsed, {failed} failed");
-    }
-
-    /// Writes a pseudo-random JSON value, nested at most `depth` deep, with random spaces.
-    fn value(rng: &mut StdRng, depth: u32, out: &mut String) {
-        let pool = ["null", " true", "-1.5e3 ", "\"a\"", "\"\\n\\u00e9\\ud83d\\ude00\""];
-        let (open, close) = match rng.random_range(0..if depth == 0 { 1 } else { 3 }) {
-            0 => return out.push_str(pool[rng.random_range(0..pool.len())]),
-            1 => ("[", "]"),
-            _ => ("{", "}"),
-        };
-        out.push_str(open);
-        for index in 0..rng.random_range(0..4) {
-            out.push_str(if index > 0 { ", " } else { "" });
-            out.push_str(if open == "{" { "\"k\": " } else { "" });
-            value(rng, depth - 1, out);
-        }
-        out.push_str(close);
     }
 
     /// The `Vec` and `String` tree that `json` stands for.

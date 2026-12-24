@@ -1,10 +1,10 @@
-#[cfg(all(test, feature = "fuzz"))]
+#[cfg(test)]
 mod correct {
     use peggen::{Generator, parse, peggen};
     use rand::{SeedableRng, rngs::StdRng};
 
     /// **Token** two later variants shadowed by the first, with a handler between their indices
-    #[peggen(root, fuzz)]
+    #[peggen(root)]
     #[derive(Debug, PartialEq)]
     enum Token {
         #[parse("=")]
@@ -39,7 +39,7 @@ mod correct {
     }
 
     /// **Retry** a cycle with no exit and a regex requiring a following word character
-    #[peggen(root, fuzz)]
+    #[peggen(root)]
     #[derive(Debug, PartialEq)]
     enum Retry<'a> {
         #[parse("[" _0 = (r"z") Retry@{Cycle} "]")]
@@ -65,12 +65,12 @@ mod correct {
     }
 
     /// **Table** nested repetitions with regex separators, borrowed text and a commit
-    #[peggen(root, fuzz, space = r"[ \t]*")]
+    #[peggen(root, space = r"[ \t]*")]
     #[derive(Debug, PartialEq)]
     #[parse("[" % _0 = (Row ; Vec::new() ; |rows, row| rows.push(row)) r";" + "]")]
     struct Table<'a>(Vec<Row<'a>>);
 
-    /// **Row** an unannotated child containing multibyte captures
+    /// **Row** a child containing multibyte captures
     #[peggen]
     #[derive(Debug, PartialEq)]
     #[parse(_0 = (r"[α-ω一二三🙂]{1,4}" ; Vec::new() ; |cells, word| cells.push(word)) r"," +)]
@@ -96,8 +96,20 @@ mod correct {
         }
     }
 
+    /// **limit** each cell fits two bytes, even in tables larger than the limit
+    #[test]
+    fn limit() {
+        let mut rng = StdRng::seed_from_u64(12);
+        let mut g = Generator::new(&mut rng, 3).maxregex(2);
+        for _ in 0..32 {
+            let (text, table) = g.generate::<Table, _>(&[], &mut ());
+            assert!(table.0.iter().flat_map(|row| &row.0).all(|cell| cell.len() == 2));
+            assert_eq!(parse::<Table, _>(text, &mut ()), Ok((table, vec![])));
+        }
+    }
+
     /// **Expr** grows on the left and admits only a leaf on the right, with a mandatory gap after the operator
-    #[peggen(fuzz, root, space = r" +", trim = neither, extra = usize)]
+    #[peggen(root, space = r" +", trim = neither, extra = usize)]
     #[derive(Debug, PartialEq)]
     enum Expr {
         #[parse(Expr _ "+" Expr@{Leaf} |left, _, right, _| (Box::new(left), Box::new(right)))]
@@ -121,7 +133,7 @@ mod correct {
     }
 
     /// **Tree** a recursive rule with three unfiltered child calls
-    #[peggen(root, fuzz)]
+    #[peggen(root)]
     #[derive(Debug, PartialEq)]
     enum Tree {
         #[parse("(" Tree Tree Tree ")" |_, a, b, c, _| Box::new([a, b, c]))]
@@ -142,8 +154,8 @@ mod correct {
         }
     }
 
-    /// **Run** a generator entry without a parser entry
-    #[peggen(fuzz)]
+    /// **Run** a type that can be generated without a root parser
+    #[peggen]
     #[parse(_0 = (r"x" ; 0 ; |n: &mut usize, _| *n += 1) * _1 = (r"[!?]" ; |s| s)? ".")]
     struct Run<'a>(usize, Option<&'a str>);
 

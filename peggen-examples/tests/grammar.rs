@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod correct {
-    use peggen::{TypeInfo, parse, peggen};
+    use peggen::{Generator, TypeInfo, parse, peggen};
+    use rand::{SeedableRng, rngs::StdRng};
 
     /// **Expr** a grammar with each kind of element; space may stand around it and between two elements but `_`
     /// - `'a` the input's lifetime
@@ -207,120 +208,49 @@ mod correct {
         *seed % n
     }
 
-    /// **draw** a random expression
-    /// - `seed` the generator state
-    /// - `depth` how deep it is nested; past 4, only leaves
-    /// - `@return` the expression
-    fn draw(seed: &mut u64, depth: u32) -> Expr<'static> {
-        let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
-        match roll(seed, if depth > 4 { 3 } else { 10 }) {
-            0 => Expr::Num(roll(seed, 1000) as u32),
-            1 => Expr::Var { name: Name(word(seed)) },
-            2 => Expr::Ref(Name(word(seed))),
-            3 => Expr::Pair(Box::new(draw(seed, depth + 1)), Box::new(draw(seed, depth + 1))),
-            4 => Expr::Add(Box::new(draw(seed, depth + 1)), Box::new(draw(seed, depth + 1))),
-            5 => (0..=roll(seed, 3)).fold(Expr::Num(roll(seed, 1000) as u32), |inner, _| Expr::Neg(Box::new(inner))),
-            6 => Expr::Wrap(Box::new(draw(seed, depth + 1))),
-            7 => Expr::List((0..roll(seed, 4)).map(|_| draw(seed, depth + 1)).collect()),
-            8 => Expr::Bag((0..=roll(seed, 2)).map(|_| draw(seed, depth + 1)).collect()),
-            _ => Expr::Opt((roll(seed, 2) == 0).then(|| Box::new(draw(seed, depth + 1)))),
-        }
-    }
-
-    /// **show** writes an expression as `Expr` reads it
-    /// - `expr` the expression
-    /// - `out` gets the text
-    /// - `gap` writes space where `Expr` allows it: around each token, but not inside `&$x`
-    fn show(expr: &Expr, out: &mut String, gap: &mut dyn FnMut(&mut String)) {
+    /// **show** the canonical spelling of a parsed expression, without whitespace
+    /// - `expr` the result of parsing an edited input
+    /// - `@return` its spelling
+    fn show(expr: &Expr) -> String {
         match expr {
-            Expr::Pair(a, b) | Expr::Add(a, b) => {
-                token("(", out, gap);
-                show(a, out, gap);
-                token(if matches!(expr, Expr::Pair(..)) { "," } else { "+" }, out, gap);
-                show(b, out, gap);
-                token(")", out, gap);
-            }
-            Expr::Neg(a) => {
-                token("-", out, gap);
-                show(a, out, gap);
-            }
-            Expr::Wrap(a) => {
-                token("<", out, gap);
-                show(a, out, gap);
-                token(">", out, gap);
-            }
-            Expr::Var { name } => token(&format!("${}", name.0), out, gap),
-            Expr::Ref(name) => token(&format!("&${}", name.0), out, gap),
-            Expr::Num(n) => token(&format!("{n}"), out, gap),
-            Expr::List(items) => series(items, false, out, gap),
-            Expr::Bag(items) => series(items, true, out, gap),
-            Expr::Opt(a) => {
-                token("?", out, gap);
-                if let Some(a) = a {
-                    show(a, out, gap);
-                }
-                token("!", out, gap);
-            }
+            Expr::Pair(a, b) => format!("({},{})", show(a), show(b)),
+            Expr::Add(a, b) => format!("({}+{})", show(a), show(b)),
+            Expr::Neg(a) => format!("-{}", show(a)),
+            Expr::Wrap(a) => format!("<{}>", show(a)),
+            Expr::Var { name } => format!("${}", name.0),
+            Expr::Ref(name) => format!("&${}", name.0),
+            Expr::Num(n) => n.to_string(),
+            Expr::List(items) => format!("[{}]", items.iter().map(show).collect::<Vec<_>>().join(",")),
+            Expr::Bag(items) => format!("{{{};}}", items.iter().map(show).collect::<Vec<_>>().join(";")),
+            Expr::Opt(a) => format!("?{}!", a.as_deref().map(show).unwrap_or_default()),
         }
     }
 
-    /// **token** writes `text`, with space around it as `gap` gives
-    /// - `text` the token
-    /// - `out` gets the text
-    /// - `gap` writes space
-    fn token(text: &str, out: &mut String, gap: &mut dyn FnMut(&mut String)) {
-        gap(out);
-        out.push_str(text);
-        gap(out);
-    }
-
-    /// **series** writes a list's or a bag's items between their brackets, as `Expr` reads them
-    /// - `items` the items
-    /// - `bag` whether they are a bag's, `{a; b;}`, else a list's, `[a, b]`
-    /// - `out` gets the text
-    /// - `gap` writes space where `Expr` allows it
-    fn series(items: &[Expr], bag: bool, out: &mut String, gap: &mut dyn FnMut(&mut String)) {
-        token(if bag { "{" } else { "[" }, out, gap);
-        for (place, item) in items.iter().enumerate() {
-            if place > 0 && !bag {
-                token(",", out, gap);
-            }
-            show(item, out, gap);
-            if bag {
-                token(";", out, gap);
-            }
-        }
-        token(if bag { "}" } else { "]" }, out, gap);
-    }
-
-    /// **roundtrip** for 20000 random expressions, written with random space, `parse` reads each one back
+    /// **roundtrip** generated expressions with random spaces parse back to the chosen trees
     #[test]
     fn roundtrip() {
-        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut rng = StdRng::seed_from_u64(0x9E37_79B9_7F4A_7C15);
+        let mut g = Generator::new(&mut rng, 3);
         for _ in 0..20000 {
-            let expr = draw(&mut seed, 0);
-            let mut text = String::new();
-            let mut gap = |out: &mut String| {
-                for _ in 0..roll(&mut seed, 3) {
-                    out.push(if roll(&mut seed, 2) == 0 { ' ' } else { '\n' });
-                }
-            };
-            show(&expr, &mut text, &mut gap);
-            assert_eq!(parse::<Expr, ()>(&text, &mut ()), Ok((expr, Vec::new())), "{text:?}");
+            let (text, expr) = g.generate::<Expr, _>(&[], &mut ());
+            assert_eq!(parse::<Expr, _>(text, &mut ()), Ok((expr, vec![])), "{text:?}");
         }
     }
 
     /// **glue** for random expressions that hold `&$x`, a space after an `&` makes `parse` miss
     #[test]
     fn glue() {
-        let (mut seed, mut done) = (0x6A09_E667_F3BC_C908_u64, 0);
+        let mut seed = 0x6A09_E667_F3BC_C908_u64;
+        let mut rng = StdRng::seed_from_u64(!seed);
+        let mut g = Generator::new(&mut rng, 3);
+        let mut done = 0;
         while done < 1000 {
-            let mut text = String::new();
-            show(&draw(&mut seed, 0), &mut text, &mut |_| {});
+            let (text, _) = g.generate::<Expr, _>(&[], &mut ());
             let marks: Vec<usize> = text.match_indices('&').map(|(place, _)| place).collect();
             if marks.is_empty() {
                 continue;
             }
+            let mut text = text.to_owned();
             text.insert(marks[roll(&mut seed, marks.len() as u64) as usize] + 1, ' ');
             assert!(parse::<Expr, ()>(&text, &mut ()).is_err(), "{text}");
             done += 1;
@@ -380,11 +310,11 @@ mod correct {
     /// **group** for 20000 random expressions `a`, `parse` reads `-a` only if `a` is a `Neg` or a `Num`
     #[test]
     fn group() {
-        let mut seed = 0x1405_7B7E_F767_814F_u64;
+        let mut rng = StdRng::seed_from_u64(0x1405_7B7E_F767_814F);
+        let mut g = Generator::new(&mut rng, 3);
         for _ in 0..20000 {
-            let expr = draw(&mut seed, 0);
-            let mut text = String::from("-");
-            show(&expr, &mut text, &mut |_| {});
+            let (text, expr) = g.generate::<Expr, _>(&[], &mut ());
+            let text = format!("-{text}");
             let fits = matches!(expr, Expr::Neg(_) | Expr::Num(_));
             assert_eq!(parse::<Expr, ()>(&text, &mut ()).is_ok(), fits, "{text}");
         }
@@ -394,10 +324,12 @@ mod correct {
     #[test]
     fn mutation() {
         let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut rng = StdRng::seed_from_u64(!seed);
+        let mut g = Generator::new(&mut rng, 3);
         let (mut kept, signs) = (0, b"()<>[]{},;+-?!&$09az");
         for _ in 0..20000 {
-            let mut text = String::new();
-            show(&draw(&mut seed, 0), &mut text, &mut |_| {});
+            let (text, _) = g.generate::<Expr, _>(&[], &mut ());
+            let mut text: String = text.split_ascii_whitespace().collect();
             let place = roll(&mut seed, text.len() as u64 + 1) as usize;
             let sign = char::from(signs[roll(&mut seed, signs.len() as u64) as usize]);
             match roll(&mut seed, 3) {
@@ -408,9 +340,7 @@ mod correct {
             match parse::<Expr, ()>(&text, &mut ()) {
                 Ok((expr, errors)) => {
                     assert!(errors.is_empty());
-                    let mut back = String::new();
-                    show(&expr, &mut back, &mut |_| {});
-                    assert_eq!(back, text);
+                    assert_eq!(show(&expr), text);
                     kept += 1;
                 }
                 Err(errors) => {
@@ -440,37 +370,6 @@ mod correct {
         }
     }
 
-    /// **spell** writes a `Lead` as it reads
-    /// - `lead` the value
-    /// - `out` gets the text
-    /// - `gap` writes space around each token
-    fn spell(lead: &Lead, out: &mut String, gap: &mut dyn FnMut(&mut String)) {
-        let name = |name: &Name| format!("${}", name.0);
-        match lead {
-            Lead::Set(found, digit) => {
-                found.iter().for_each(|found| token(&name(found), out, gap));
-                token("=", out, gap);
-                token(&format!("{digit}"), out, gap);
-            }
-            Lead::Seq(list) => {
-                for (place, found) in list.iter().enumerate() {
-                    if place > 0 {
-                        token(",", out, gap);
-                    }
-                    token(&name(found), out, gap);
-                }
-                token("#", out, gap);
-            }
-            Lead::Run(list) => {
-                for found in list {
-                    found.iter().for_each(|found| token(&name(found), out, gap));
-                    token("@", out, gap);
-                }
-                token(";", out, gap);
-            }
-        }
-    }
-
     /// **leading** for 20000 random `Lead`s with random space, `parse` reads each back; `all` foresees each first byte
     #[test]
     fn leading() {
@@ -480,20 +379,13 @@ mod correct {
         };
         assert_eq!(FOUND, (1, bits(b" #$=@")));
         let (_, head) = FOUND;
-        let mut seed = 0x9B05_688C_2B3E_6C1F_u64;
-        let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
-        let pick = |seed: &mut u64| (roll(seed, 2) == 0).then(|| Name(word(seed)));
+        let mut rng = StdRng::seed_from_u64(0x9B05_688C_2B3E_6C1F);
+        let mut g = Generator::new(&mut rng, 3);
         for _ in 0..20000 {
-            let lead = match roll(&mut seed, 3) {
-                0 => Lead::Set(pick(&mut seed), roll(&mut seed, 10) as u8),
-                1 => Lead::Seq((0..roll(&mut seed, 4)).map(|_| Name(word(&mut seed))).collect()),
-                _ => Lead::Run((0..=roll(&mut seed, 3)).map(|_| pick(&mut seed)).collect()),
-            };
-            let mut text = String::new();
-            spell(&lead, &mut text, &mut |out: &mut String| out.push_str(&" "[..roll(&mut seed, 2) as usize]));
+            let (text, lead) = g.generate::<Lead, _>(&[], &mut ());
             let rest = text.trim_start().as_bytes();
             assert_eq!(head[usize::from(rest[0] / 8)] >> (rest[0] % 8) & 1, 1, "{text:?}");
-            assert_eq!(parse::<Lead, ()>(&text, &mut ()), Ok((lead, Vec::new())), "{text:?}");
+            assert_eq!(parse::<Lead, _>(text, &mut ()), Ok((lead, Vec::new())), "{text:?}");
         }
     }
 
@@ -514,35 +406,25 @@ mod correct {
     #[test]
     fn first() {
         const LEAD: [u8; 32] = TypeInfo::of::<Expr<'static>>().all().leadbyte;
-        let mut seed = 0x1F83_D9AB_FB41_BD6B_u64;
+        let mut rng = StdRng::seed_from_u64(0x1F83_D9AB_FB41_BD6B);
+        let mut g = Generator::new(&mut rng, 3);
         for _ in 0..20000 {
-            let expr = draw(&mut seed, 0);
-            let mut text = String::new();
-            show(&expr, &mut text, &mut |out: &mut String| out.push_str(&" \n"[..roll(&mut seed, 3) as usize]));
+            let (text, _) = g.generate::<Expr, _>(&[], &mut ());
             let byte = text.as_bytes()[0];
             assert_eq!(LEAD[usize::from(byte / 8)] >> (byte % 8) & 1, 1, "{text:?}");
         }
     }
 
-    /// **row** for 2000 random lists of names, `Row` and `Cut` read them back, whatever each `sep` takes
+    /// **row** optional commas and regex separators leave only the names for assembly
     #[test]
     fn row() {
-        let mut seed = 0x5BE0_CD19_137E_2179_u64;
-        let word = |seed: &mut u64| ["a", "zz", "abc", "q"][roll(seed, 4) as usize];
+        let mut rng = StdRng::seed_from_u64(0x5BE0_CD19_137E_2179);
+        let mut g = Generator::new(&mut rng, 6);
         for _ in 0..2000 {
-            let drawn: Vec<&str> = (0..=roll(&mut seed, 5)).map(|_| word(&mut seed)).collect();
-            let (mut text, mut cut) = (String::new(), String::new());
-            for (place, name) in drawn.iter().enumerate() {
-                if place > 0 {
-                    text.push_str(["", " ", ",", " , "][roll(&mut seed, 4) as usize]);
-                    cut.push_str([",", ";", " ; ", ", "][roll(&mut seed, 4) as usize]);
-                }
-                text.push_str(&format!("${name}"));
-                cut.push_str(&format!("${name}"));
-            }
-            let names = || drawn.iter().map(|name| Name(name)).collect();
-            assert_eq!(parse::<Row, ()>(&text, &mut ()), Ok((Row(names()), Vec::new())), "{text}");
-            assert_eq!(parse::<Cut, ()>(&cut, &mut ()), Ok((Cut(names()), Vec::new())), "{cut}");
+            let (text, row) = g.generate::<Row, _>(&[], &mut ());
+            assert_eq!(parse::<Row, _>(text, &mut ()), Ok((row, vec![])), "{text}");
+            let (text, cut) = g.generate::<Cut, _>(&[], &mut ());
+            assert_eq!(parse::<Cut, _>(text, &mut ()), Ok((cut, vec![])), "{text}");
         }
     }
 
