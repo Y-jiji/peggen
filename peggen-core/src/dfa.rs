@@ -1,15 +1,19 @@
+use crate::ByteSet;
+
 /// **Regex** a regex that `#[peggen]` compiled to a DFA; it matches at the front of a text, leftmost-first
 /// - `class` the byte class of each byte
 /// - `table` each transition's destination as a row offset in this table, with 0 the dead row
 /// - `width` the number of columns per row, one per class plus end of input
 /// - `start` the row before the first byte
 /// - `marks` the first match row, entered one byte after a match ends, or the table length if none
+/// - `first` the base and mask of bytes requiring a scan, and whether other bytes give an empty match
 pub struct Regex {
     class: &'static [u8; 256],
     table: &'static [u32],
     width: usize,
     start: u32,
     marks: u32,
+    first: Option<(u8, u64, bool)>,
 }
 
 impl Regex {
@@ -41,7 +45,47 @@ impl Regex {
             assert!(place >= width || row == 0, "peggen: a regex leaves its dead row");
             place += 1;
         }
-        Regex { class, table, width, start, marks }
+        let mut regex = Regex { class, table, width, start, marks, first: None };
+        regex.first = regex.first();
+        regex
+    }
+
+    /// **first** finds the starting bytes that need the DFA
+    /// The default result is the match on empty input. A dead first transition proves a miss.
+    /// A first transition into an accepting row with only dead exits proves an empty match,
+    /// since the DFA reports matches one byte late. Every other transition needs a scan.
+    /// - `@return` a compact mask and the default outcome, or none for a wider set
+    const fn first(&self) -> Option<(u8, u64, bool)> {
+        let start = self.start as usize;
+        let empty = self.table[start + self.width - 1] >= self.marks;
+        let mut scan = [false; 256];
+        let mut column = 0;
+        while column < self.width - 1 && column < scan.len() {
+            let row = self.table[start + column];
+            scan[column] = if !empty {
+                row != 0
+            } else if row < self.marks {
+                true
+            } else {
+                let mut next = 0;
+                while next < self.width && self.table[row as usize + next] == 0 {
+                    next += 1;
+                }
+                next < self.width
+            };
+            column += 1;
+        }
+        let (mut bits, mut byte) = ([0; 32], 0);
+        while byte < self.class.len() {
+            if scan[self.class[byte] as usize] {
+                bits[byte / 8] |= 1 << (byte % 8);
+            }
+            byte += 1;
+        }
+        match ByteSet::new(bits) {
+            ByteSet::Mask(base, mask) => Some((base, mask, empty)),
+            ByteSet::Bits(_) => None,
+        }
     }
 
     /// **find** matches at the front of `text`
@@ -49,6 +93,12 @@ impl Regex {
     /// - `@return` the match's length, or none if nothing matches there
     #[inline]
     pub(crate) fn find(&self, text: &[u8]) -> Option<usize> {
+        if let Some((base, mask, empty)) = self.first
+            && let Some(&byte) = text.first()
+            && !ByteSet::Mask(base, mask).contains(byte)
+        {
+            return empty.then_some(0);
+        }
         let (mut row, mut found) = (self.start, usize::MAX);
         for (place, &byte) in text.iter().enumerate() {
             row = self.table[row as usize + usize::from(self.class[usize::from(byte)])];

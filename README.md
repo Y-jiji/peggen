@@ -1,7 +1,7 @@
 # Peggen
 
 Peggen is an ergonomic parser generator for Rust:
-- [Throughput](docs/BENCH.md) of 22.1 MB/s on Rust and 16.9 MB/s on SQL
+- [Throughput](docs/BENCH.md) of 23.2 MB/s on Rust and 16.4 MB/s on SQL
 - Intuitive: inline into rust, no extra grammar file
 - Predictable: works like DFS. throughput derivable from mental math
 - Functional: left recursion, error handling, regex support, no_std
@@ -10,7 +10,7 @@ Peggen is an ergonomic parser generator for Rust:
 
 Rust parser generators and combinator libraries on crates.io (2026-12-12). 
 
-On the [Rust registry workload](docs/BENCH_RUST-REGISTRY.md), peggen ran at 5.68× pest’s throughput on the files both accepted.
+On the [Rust registry workload](docs/BENCH_RUST-REGISTRY.md), peggen ran at 5.95× pest’s throughput on the files both accepted.
 
 | crate | kind | pro | con |
 |---|---|---|---|

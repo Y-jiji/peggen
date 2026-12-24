@@ -157,6 +157,54 @@ pub struct VariantAnalysis {
     pub pairinfo: &'static VariantInfo,
 }
 
+/// **ByteSet** a byte membership test, with 0xFF reserved for EOF in predictions
+/// - `Mask` a base byte and a 64-bit mask whose bit zero represents the base
+/// - `Bits` the full bitmap, with byte `b` at bit `b % 8` of `[b / 8]`
+pub enum ByteSet {
+    Mask(u8, u64),
+    Bits([u8; 32]),
+}
+
+impl ByteSet {
+    /// **new** selects the representation at compile time
+    /// - `bits` the original bitmap
+    /// - `@return` a mask if the set fits in 64 consecutive bytes, otherwise the bitmap
+    pub const fn new(bits: [u8; 32]) -> Self {
+        let (mut base, mut mask, mut index) = (0, 0u64, 0);
+        while index < bits.len() {
+            let mut word = bits[index];
+            while word != 0 {
+                let byte = (index * 8) as u8 + word.trailing_zeros() as u8;
+                if mask == 0 {
+                    base = byte;
+                }
+                let shift = byte - base;
+                if shift >= 64 {
+                    return Self::Bits(bits);
+                }
+                mask |= 1u64 << shift;
+                word &= word - 1;
+            }
+            index += 1;
+        }
+        Self::Mask(base, mask)
+    }
+
+    /// **contains** tests membership
+    /// - `byte` the input byte or EOF
+    /// - `@return` whether the set contains it
+    #[inline]
+    pub fn contains(&self, byte: u8) -> bool {
+        match self {
+            Self::Mask(base, mask) => {
+                let shift = u32::from(byte).wrapping_sub(u32::from(*base));
+                shift < 64 && (mask >> shift) & 1 != 0
+            }
+            Self::Bits(bits) => bits[usize::from(byte / 8)] >> (byte % 8) & 1 != 0,
+        }
+    }
+}
+
 /// **GroupPredictor** what `choose` reads of one group of `Pattern::GROUP`
 /// - `kind` which type it is of: the place of that type's first group in `GROUP`
 /// - `grow` whether it reaches its own type before it eats input, so that a call of it grows
@@ -165,19 +213,19 @@ pub struct VariantAnalysis {
 pub struct GroupPredictor {
     pub kind: usize,
     pub grow: bool,
-    pub lead: [u8; 32],
+    pub lead: ByteSet,
     pub list: &'static [VariantPredictor],
 }
 
 /// **VariantPredictor** predicts whether a variant needs to be accessed in choose
 /// - `casenumb` its `numb`, also the seed identity when one of its handlers matched
 /// - `leadself` whether leading calls can reach this type before consuming input, directly or indirectly
-/// - `leadbyte`: bitset of all possible first bytes of this variant, right after the call's head skip
+/// - `leadbyte` all possible first bytes of this variant, right after the call's head skip
 /// - `leadcall`: its calls with `callhead`, in order; empty if it has none
 pub struct VariantPredictor {
     pub casenumb: u8,
     pub leadself: bool,
-    pub leadbyte: [u8; 32],
+    pub leadbyte: ByteSet,
     pub leadcall: &'static [CallPredictor],
 }
 
@@ -188,7 +236,7 @@ pub struct VariantPredictor {
 pub struct CallPredictor {
     pub callslot: usize,
     pub gluetrim: bool,
-    pub nextbyte: [u8; 32]
+    pub nextbyte: ByteSet,
 }
 
 impl TypeInfo {
@@ -421,7 +469,7 @@ impl GroupPredictor {
     pub const fn pool<P: Pattern, const N: usize>() -> [GroupPredictor; N] {
         let (groups, vars) = (P::HELPERGROUP, P::VARIANT);
         assert!(N == groups.len(), "peggen: `GroupPredictor::pool` takes `groupsize` as its length");
-        let mut found = [const { GroupPredictor { kind: 0, grow: false, lead: [0; 32], list: &[] } }; N];
+        let mut found = [const { Self { kind: 0, grow: false, lead: ByteSet::Mask(0, 0), list: &[] } }; N];
         let (mut place, mut done) = (0, 0);
         while place < N {
             let group = &groups[place];
@@ -430,7 +478,8 @@ impl GroupPredictor {
                 kind += 1;
             }
             let list = vars.split_at(done).1.split_at(group.size).0;
-            found[place] = GroupPredictor { kind, grow: group.reaches(group.r#type.path), lead: group.leadbyte, list };
+            let lead = ByteSet::new(group.leadbyte);
+            found[place] = Self { kind, grow: group.reaches(group.r#type.path), lead, list };
             (place, done) = (place + 1, done + group.size);
         }
         found
@@ -444,7 +493,9 @@ impl VariantPredictor {
     /// - `@return` each variant's seed dependency, initial bytes and direct seed readers
     pub const fn pool<P: Pattern, const N: usize>() -> [VariantPredictor; N] {
         let (groups, calls, reach) = (P::HELPERGROUP, P::CALL, P::HELPERTYPE);
-        let mut found = [const { Self { casenumb: 0, leadself: false, leadbyte: [0; 32], leadcall: &[] } }; N];
+        let mut found = [const {
+            Self { casenumb: 0, leadself: false, leadbyte: ByteSet::Mask(0, 0), leadcall: &[] }
+        }; N];
         let (mut place, mut item, mut done) = (0, 0, 0);
         while place < groups.len() {
             let group = &groups[place];
@@ -469,7 +520,8 @@ impl VariantPredictor {
                     call += 1;
                 }
                 let leadcall = calls.split_at(done).1.split_at(held).0;
-                found[item] = VariantPredictor { casenumb: var.numb, leadself, leadbyte, leadcall };
+                let leadbyte = ByteSet::new(leadbyte);
+                found[item] = Self { casenumb: var.numb, leadself, leadbyte, leadcall };
                 (slot, item, done) = (slot + 1, item + 1, done + held);
             }
             place += 1;
@@ -486,7 +538,7 @@ impl CallPredictor {
     /// - `@return` per call, its `callslot` by `TypeAnalysis::place`, and its `gluetrim` and `nextbyte` as documented
     pub const fn pool<P: Pattern, const N: usize>() -> [CallPredictor; N] {
         let (groups, reach) = (P::HELPERGROUP, P::HELPERTYPE);
-        let mut found = [const { CallPredictor { callslot: 0, gluetrim: false, nextbyte: [0; 32] } }; N];
+        let mut found = [const { Self { callslot: 0, gluetrim: false, nextbyte: ByteSet::Mask(0, 0) } }; N];
         let (mut place, mut item) = (0, 0);
         while place < groups.len() {
             let group = &groups[place];
@@ -505,7 +557,7 @@ impl CallPredictor {
                     let nextbyte = if lead.nextnone { [u8::MAX; 32] } else { after(lead) };
                     let gluetrim = !lead.callglue && group.r#type.skipnone;
                     let callslot = reach.place(ty, lead.callname).expect("peggen: missing seed reader");
-                    found[item] = CallPredictor { callslot, gluetrim, nextbyte };
+                    found[item] = Self { callslot, gluetrim, nextbyte: ByteSet::new(nextbyte) };
                     item += 1;
                 }
                 slot += 1;

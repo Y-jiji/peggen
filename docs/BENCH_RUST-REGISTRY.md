@@ -2,17 +2,17 @@
 
 `peggen-bench/src/bin/rustpeggen/grammar.rs` (peggen) and `peggen-bench/src/bin/rustpest/rust.pest` (pest) recognize Rust source files, after the grammar summary of the Rust Reference: the lexer and the syntax, with attribute inputs and macro bodies as token trees. Each production keeps its Reference name. A type's comment in `grammar.rs`, and a `rewrite:` comment in `rust.pest`, says where it departs from the Reference. `peggen-bench/ident.py` prints the regex of `NonKeywordIdentifier`.
 
-The workload covers all 6,193 UTF-8 `.rs` files in the local Cargo registry. Each implementation parses each file three times. The previous report used a different registry snapshot with 7,167 files.
+The workload covers all 6,193 UTF-8 `.rs` files in the local Cargo registry. Each implementation parses each file three times.
 
 ## Results
 
-Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). The [benchmark method](./BENCH.md) uses the best time per input. The last two columns compare each parser with peggen on inputs both accepted.
+Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). Throughput uses the median of four [benchmark runs](./BENCH.md) for peggen and a single run for each other parser. The last two columns compare each parser with peggen on inputs both accepted.
 
 | Parser | Files | Accepted | MB | MB/s | Both accepted | peggen / parser |
 |---|---:|---:|---:|---:|---:|---:|
-| peggen | 6193 | 6186 | 101.422 | 22.1 | — | — |
-| pest | 6193 | 6186 | 101.422 | 3.9 | 6186 | 5.68× |
-| syn | 6193 | 6191 | 101.448 | 25.4 | 6185 | 0.87× |
+| peggen | 6193 | 6186 | 101.422 | 23.2 | — | — |
+| pest | 6193 | 6186 | 101.422 | 3.9 | 6186 | 5.95× |
+| syn | 6193 | 6191 | 101.448 | 25.4 | 6185 | 0.91× |
 
 ## Reproduce
 

@@ -1,4 +1,4 @@
-use crate::Regex;
+use crate::{ByteSet, Regex};
 use crate::assembler::Assembler;
 use crate::pattern::{CallPredictor, GroupPredictor, GroupSelector, Pattern, PatternInfo, TypeInfo};
 use crate::rpn::{RPNStash, RPNWriter};
@@ -122,6 +122,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// **regex** records the text matched by `rx`
     /// - `rx` the regex
     /// - `@return` whether `rx` matched
+    #[inline]
     pub fn regex(&mut self, rx: &Regex) -> Failable {
         let start = self.pos;
         let done = self.space(rx);
@@ -134,6 +135,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// **space** matches space without recording it
     /// - `rx` the space regex
     /// - `@return` whether `rx` matched, including an empty match
+    #[inline]
     pub fn space(&mut self, rx: &Regex) -> Failable {
         let Some(size) = rx.find(&self.inp.as_bytes()[self.pos..]) else { return Failable::Miss };
         self.pos += size;
@@ -406,8 +408,8 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// - `at` the offset to test, up to and including `self.inp.len()`
     /// - `@return` whether the set contains the byte or EOF at that offset
     #[inline]
-    fn matchesat(&self, bits: &[u8; 32], at: usize) -> bool {
+    fn matchesat(&self, bits: &ByteSet, at: usize) -> bool {
         let byte = self.inp.as_bytes().get(at).copied().unwrap_or(u8::MAX);
-        bits[usize::from(byte / 8)] >> (byte % 8) & 1 == 1
+        bits.contains(byte)
     }
 }

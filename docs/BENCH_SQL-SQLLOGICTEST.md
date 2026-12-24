@@ -10,13 +10,13 @@ The workload contains 11,195 SQL statements and queries from `select1.test` thro
 
 ## Results
 
-Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). The [benchmark method](./BENCH.md) uses the best time per input. The last two columns compare each parser with peggen on inputs both accepted.
+Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). Throughput uses the median of four [benchmark runs](./BENCH.md) for peggen and a single run for each other parser. The last two columns compare each parser with peggen on inputs both accepted.
 
 | Parser | Records | Accepted | MB | MB/s | Both accepted | peggen / parser |
 |---|---:|---:|---:|---:|---:|---:|
-| peggen | 11195 | 11194 | 2.517 | 16.9 | — | — |
-| sqlparser | 11195 | 11193 | 2.517 | 10.4 | 11192 | 1.63× |
-| sqlite | 11195 | 11194 | 2.517 | 46.3 | 11194 | 0.36× |
+| peggen | 11195 | 11194 | 2.517 | 16.4 | — | — |
+| sqlparser | 11195 | 11193 | 2.517 | 10.4 | 11192 | 1.58× |
+| sqlite | 11195 | 11194 | 2.517 | 46.3 | 11194 | 0.35× |
 
 ## Reproduce
 

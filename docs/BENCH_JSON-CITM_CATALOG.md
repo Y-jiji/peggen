@@ -4,14 +4,14 @@
 
 ## Results
 
-Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). The [benchmark method](./BENCH.md) uses the best time per input. The last two columns compare each parser with peggen on inputs both accepted.
+Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). Throughput uses the median of four [benchmark runs](./BENCH.md) for peggen and a single run for each other parser. The last two columns compare each parser with peggen on inputs both accepted.
 
 | Parser | Files | Accepted | MB | MB/s | Both accepted | peggen / parser |
 |---|---:|---:|---:|---:|---:|---:|
-| peggen | 1 | 1 | 1.727 | 316.4 | — | — |
-| pest | 1 | 1 | 1.727 | 74.0 | 1 | 4.27× |
-| serde | 1 | 1 | 1.727 | 725.5 | 1 | 0.44× |
-| simd | 1 | 1 | 1.727 | 673.2 | 1 | 0.47× |
+| peggen | 1 | 1 | 1.727 | 330.8 | — | — |
+| pest | 1 | 1 | 1.727 | 74.0 | 1 | 4.47× |
+| serde | 1 | 1 | 1.727 | 725.5 | 1 | 0.46× |
+| simd | 1 | 1 | 1.727 | 673.2 | 1 | 0.49× |
 
 ## Reproduce
 

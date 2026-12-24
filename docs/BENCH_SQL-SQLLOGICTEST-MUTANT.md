@@ -4,13 +4,13 @@ A fixed seed selects [source records](./BENCH_SQL-SQLLOGICTEST.md) until their c
 
 ## Results
 
-Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). The [benchmark method](./BENCH.md) uses the best time per input. The last two columns compare each parser with peggen on inputs both accepted.
+Measured on 2026-12-24 with an Intel Core i7-14700HX, Linux 7.2.6-arch2-1 and rustc 1.102.0-nightly (5f4effd57 2026-11-13). Throughput uses the median of four [benchmark runs](./BENCH.md) for peggen and a single run for each other parser. The last two columns compare each parser with peggen on inputs both accepted.
 
 | Parser | Records | Accepted | MB | MB/s | Both accepted | peggen / parser |
 |---|---:|---:|---:|---:|---:|---:|
-| peggen | 865 | 299 | 0.068 | 16.6 | — | — |
-| sqlparser | 865 | 326 | 0.072 | 10.5 | 299 | 1.58× |
-| sqlite | 865 | 299 | 0.068 | 46.4 | 299 | 0.36× |
+| peggen | 865 | 299 | 0.068 | 16.0 | — | — |
+| sqlparser | 865 | 326 | 0.072 | 10.5 | 299 | 1.53× |
+| sqlite | 865 | 299 | 0.068 | 46.4 | 299 | 0.35× |
 
 ## Reproduce
 
