@@ -6,27 +6,32 @@ peggen parses in two stages:
 
 ## Match
 
-`Matcher` holds the match stage for a root type, marked `#[peggen(root)]`. A type's `PatternInfo::variant` matches
-one of its variants with the methods below.
+`PrimitiveMatcher` matches a root type marked `#[peggen(root)]`. The macro generates
+`PatternInfo::variant(m, pos, numb)` to match one variant starting at byte `pos`.
 
-Matcher contains private fields:
-- `inp`: the input
-- `pos`: the next byte to read
-- `rpn`: the tags of what matched ([RPN](../peggen-core/src/rpn.rs))
-- `stk`: the calls that grow a seed and have not returned ([LEFTREC](./ARCH_LEFTREC.md))
+The matcher keeps three pieces of state.
 
-Matcher `m` public methods (for **operators**); each gives `Failable::Pass` or `Failable::Miss`, and on `Miss` it
-leaves the matcher as it was:
-- **Terminal** literal `"…"` -> `m.literal(&str)`, which records nothing / regex `r"…"` -> `m.regex(&regex)`, which
-  records `Text`
-- **Space** between two elements, unless `_` -> `m.space(&regex)`, which records nothing; it misses where `regex`
-  can't match, not even the empty string, as `r" +"` before a byte that is not a space
-- **Choice** `Type` / `Type@{V1, V2}` -> `m.choose::<Type>(slot)`, `slot` the group's place among the root's groups
-  ([REACH](./ARCH_REACH.md)): tries the group's variants in order, and grows a seed where the group reaches its own
-  type ([LEFTREC](./ARCH_LEFTREC.md)); records `Case`
-- **Option** `(…)?` -> `m.maybe(|m| …)`; records `Many` of 0 or 1
-- **Repetition** `(…) sep *` / `(…) sep +` -> `m.repeat(least, |m| m.skip(|m| sep), |m| item)`; records `Many` of
-  the count; `skip` keeps no record of `sep`
+- `inp` holds the input.
+- `rpn` holds the tags of what matched ([RPN](../peggen-core/src/rpn.rs)).
+- `stk` holds active calls that grow a seed ([LEFTREC](./ARCH_LEFTREC.md)).
+
+Each operation takes an absolute byte offset `pos`. On success, `Failable::Pass(end)` gives the next byte
+to read. A match that consumes nothing returns `Pass(pos)`. On failure, `Failable::Miss(pos)` gives the
+operation's starting offset and the operation discards its records. A generated sequence passes each end
+to the next step. If any step fails, the sequence returns its own starting offset and its caller discards
+the sequence's records.
+
+- **Terminal** `m.literal(pos, text)` matches a literal without recording it. `m.regex(pos, &regex)` records `Text`.
+- **Space** `m.space(pos, &regex)` matches space between elements unless joined by `_`. It records nothing
+  and can miss, for example when `r" +"` requires a space.
+- **Choice** `m.choose::<Type>(pos, slot)` matches `Type` or `Type@{V1, V2}`. The `slot` selects a group
+  ([REACH](./ARCH_REACH.md)). A fresh call tries its variants in order, records `Case`, and grows a seed
+  when the group reaches its own type ([LEFTREC](./ARCH_LEFTREC.md)). A miss returns the offset before
+  the head skip.
+- **Option** `m.maybe(pos, |m, pos| …)` matches `(…)?` and records `Many` of 0 or 1.
+- **Repetition** `m.repeat(pos, least, |m, pos| m.skip(pos, |m, pos| …), |m, pos| …)` matches
+  `(…) sep *` or `(…) sep +` and records `Many` of the count. `skip` discards the separator's records.
+  If the next item misses, the repetition ends before its separator.
 
 ### Data Structures
 

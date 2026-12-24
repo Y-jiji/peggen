@@ -24,9 +24,9 @@ struct Next {
     skip: bool,
 }
 
-/// **emit** phase 1 of the grammar
+/// **emit** generates matching code and static grammar facts
 /// - `grammar` the checked grammar
-/// - `@return` `static PEGGEN_SPACE` if `space` is set, `static PEGGEN_INFO`, `unsafe impl PatternInfo`, and `pattern`
+/// - `@return` the statics and trait implementations
 /// SHAME(TALLFUNC)
 pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
     let title = &grammar.title;
@@ -63,7 +63,7 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
             leadbyte: [#(#leadbyte),*],
             rulecall: &[#(#rulecall),*],
         }));
-        arms.push(quote!(#numb => { #steps ::peggen::Failable::Pass }));
+        arms.push(quote!(#numb => { #steps ::peggen::Failable::Pass(pos) }));
     }
     let (name, trimhead, trimtail) = (title.to_string(), setup.start, setup.trail);
     let ((skipbyte, skipnone), pattern) = (skip, pattern(grammar));
@@ -81,8 +81,9 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         unsafe impl #ig ::peggen::PatternInfo for #title #tg #wc {
             const INFO: *const ::peggen::TypeInfo = &raw const PEGGEN_INFO;
             fn variant<PeggenRoot: ::peggen::Pattern>(
-                m: &mut ::peggen::PrimitiveMatcher<'_, PeggenRoot>, numb: u8,
+                m: &mut ::peggen::PrimitiveMatcher<'_, PeggenRoot>, pos: usize, numb: u8,
             ) -> ::peggen::Failable {
+                let start = pos;
                 match numb {
                     #(#arms)*
                     _ => ::core::unreachable!("peggen: a variant `numb` past the type's variants"),
@@ -142,14 +143,24 @@ fn callinfo(grammar: &Grammar, callee: &Callee, next: &Next, head: bool) -> Toke
     })
 }
 
-/// **sequence** statements that match a sequence
+/// **advance** binds the next position or returns the enclosing sequence's starting byte on a miss
+/// - `step` a generated matcher call
+/// - `@return` a statement binding the next `pos`
+fn advance(step: TokenStream) -> TokenStream {
+    quote! {
+        let pos = match #step {
+            ::peggen::Failable::Pass(end) => end,
+            ::peggen::Failable::Miss(_) => return ::peggen::Failable::Miss(start),
+        };
+    }
+}
+
+/// **sequence** generates a sequence with space between unglued elements
 /// - `grammar` the checked grammar
 /// - `elems` the sequence
-/// - `@return` per element, a statement returning `Miss` if it misses; between two, the same for `m.space` unless `_`
+/// - `@return` statements that advance `pos`
 fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
-    let skip = grammar.setup.space.as_ref().map(|_| {
-        quote!(if let ::peggen::Failable::Miss = m.space(&PEGGEN_SPACE) { return ::peggen::Failable::Miss; })
-    });
+    let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(pos, &PEGGEN_SPACE))));
     let (mut glued, mut steps) = (true, TokenStream::new());
     for elem in elems {
         if let Elem::Glued = elem {
@@ -159,65 +170,64 @@ fn sequence(grammar: &Grammar, elems: &[Elem]) -> TokenStream {
         if !glued {
             steps.extend(skip.clone());
         }
-        let step = express(grammar, elem);
-        steps.extend(quote!(if let ::peggen::Failable::Miss = #step { return ::peggen::Failable::Miss; }));
+        steps.extend(advance(express(grammar, elem)));
         glued = false;
     }
     steps
 }
 
-/// **express** the expression that matches one element
+/// **express** generates one matcher call at `pos`
 /// - `grammar` the checked grammar
-/// - `elem` the element; a call's group is its place in the root's `GROUP`, by `TypeAnalysis::place` in a `const`
-///   block spanned at its type; the root is `variant`'s type parameter `PeggenRoot`
-/// - `@return` a `literal`, `regex` or `choose` call, or what `grouped` gives for a group, giving its `Failable`
+/// - `elem` the element
+/// - `@return` the match expression
 fn express(grammar: &Grammar, elem: &Elem) -> TokenStream {
     if let Some((ty, names)) = callee(grammar, elem) {
         let slot = quote_spanned!(ty.span()=> const {
             <PeggenRoot as ::peggen::Pattern>::HELPERTYPE.place(::peggen::TypeInfo::of::<#ty>(), &[#(#names),*])
         });
-        return quote!(m.choose::<#ty>(#slot));
+        return quote!(m.choose::<#ty>(pos, #slot));
     }
     match elem {
-        Elem::Plain(text) => quote!(m.literal(#text)),
+        Elem::Plain(text) => quote!(m.literal(pos, #text)),
         Elem::Regex(text) => {
             let regex = automaton::compile(text).unwrap_or_else(syn::Error::into_compile_error);
             quote!({
                 static PEGGEN_REGEX: ::peggen::Regex = #regex;
-                m.regex(&PEGGEN_REGEX)
+                m.regex(pos, &PEGGEN_REGEX)
             })
         }
         Elem::Bound(_, group) | Elem::Group(group) => grouped(grammar, group),
-        _ => quote!(::peggen::Failable::Pass),
+        _ => quote!(::peggen::Failable::Pass(pos)),
     }
 }
 
-/// **grouped** the expression that matches a group
+/// **grouped** matches a group starting at `pos`
 /// - `grammar` the checked grammar
-/// - `group` the group: `?` to `m.maybe`; `*`, `+` to `m.repeat`, with its `sep` inside `m.skip`
-/// - `@return` a block, or a `maybe` or `repeat` call on closures that each match an item, giving its `Failable`
+/// - `group` the group
+/// - `@return` the group expression with explicit positions for items and separators
 fn grouped(grammar: &Grammar, group: &Group) -> TokenStream {
     let inner = sequence(grammar, &group.inner);
-    let item = quote!(|m| { #inner ::peggen::Failable::Pass });
+    let item = quote!(|m, pos| { let start = pos; #inner ::peggen::Failable::Pass(pos) });
     let fold = match &group.apply {
-        Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass }),
-        Apply::Maybe(_) => return quote!(m.maybe(#item)),
+        Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass(pos) }),
+        Apply::Maybe(_) => return quote!(m.maybe(pos, #item)),
         Apply::Folds(fold) => fold,
     };
-    let skip = grammar.setup.space.as_ref().map(|_| {
-        quote!(if let ::peggen::Failable::Miss = m.space(&PEGGEN_SPACE) { return ::peggen::Failable::Miss; })
-    });
-    let sep = match (&fold.delim, &skip) {
-        (None, None) => quote!(|_| ::peggen::Failable::Pass),
-        (None, Some(skip)) => quote!(|m| { #skip ::peggen::Failable::Pass }),
-        (Some(delim), _) => {
-            let step = express(grammar, delim);
-            let step = quote!(if let ::peggen::Failable::Miss = #step { return ::peggen::Failable::Miss; });
-            quote!(|m| m.skip(|m| { #skip #step #skip ::peggen::Failable::Pass }))
+    let sep = match &fold.delim {
+        None if grammar.setup.space.is_some() => quote!(|m, pos| m.space(pos, &PEGGEN_SPACE)),
+        None => quote!(|_, pos| ::peggen::Failable::Pass(pos)),
+        Some(delim) => {
+            let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(pos, &PEGGEN_SPACE))));
+            let step = advance(express(grammar, delim));
+            quote!(|m, pos| m.skip(pos, |m, pos| {
+                let start = pos;
+                #skip #step #skip
+                ::peggen::Failable::Pass(pos)
+            }))
         }
     };
     let least = fold.least;
-    quote!(m.repeat(#least, #sep, #item))
+    quote!(m.repeat(pos, #least, #sep, #item))
 }
 
 /// **own** the type as its calls write it: each lifetime `'static`, as a static needs

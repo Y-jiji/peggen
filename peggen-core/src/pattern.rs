@@ -32,15 +32,16 @@ const NOVARIANT: VariantAnalysis = VariantAnalysis {
 };
 
 /// **PatternInfo** what only `#[peggen]` knows of a peggen type
-/// - `INFO` facts filled in by macro, in a static the impl keeps alive; a pointer, so types can point at each other
+/// - `INFO` the static grammar facts, linked by pointer so types can refer to each other
 pub unsafe trait PatternInfo {
     const INFO: *const TypeInfo;
-    /// **variant** matches the variant `numb` of the type at the front of the input, as `VariantInfo::func` did
-    /// - `P` the root type, which `m` reads `GROUP` from
+    /// **variant** matches one variant
+    /// - `P` the root type
     /// - `m` the matcher
-    /// - `numb` the variant's `numb`; on Miss, what it took may stay, and `choose` undoes it
-    /// - `@return` whether it matched
-    fn variant<P: Pattern>(m: &mut PrimitiveMatcher<'_, P>, numb: u8) -> Failable;
+    /// - `pos` the starting byte
+    /// - `numb` the variant number
+    /// - `@return` the end position or a miss at `pos` whose records `choose` discards
+    fn variant<P: Pattern>(m: &mut PrimitiveMatcher<'_, P>, pos: usize, numb: u8) -> Failable;
 }
 
 /// **Pattern** what `#[peggen(root)]` generates for a type fed into `parse`: each group a bare call of it reaches
