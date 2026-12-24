@@ -21,16 +21,14 @@ pub struct PrimitiveMatcher<'a, P> {
     pat: PhantomData<P>,
 }
 
-/// **Frame** a call that grows, on `Matcher::stk`; at most one per type and position
+/// **Frame** a growing call on `PrimitiveMatcher::stk`, unique by type and position
 /// - `kind` its group's `GroupPredictor::kind`
-/// - `head` where its variants start: past its head skip
-/// - `seed` its seed once a round grew: the variant's `numb`, and where it ended, past the tail skip
-/// - `hold` during a round, the stash of the seed's records, which a seed read attaches
+/// - `head` where its variants start after the head skip
+/// - `seed` absent in round one, then the previous variant, its end after the tail skip and its stashed records
 struct Frame {
     kind: usize,
     head: usize,
-    seed: Option<(u8, usize)>,
-    hold: Option<RPNStash>,
+    seed: Option<(u8, usize, RPNStash)>,
 }
 
 /// **Tag** one matched element, read after the elements inside it
@@ -122,57 +120,57 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
         done
     }
 
-    /// **choose** matches a call and records it, skipping space as `Ty` says, where a seed holds its own tail skip:
-    /// where a call of `Ty` grows at the same place, it reads that call's seed if `slot` lists the seed's variant,
-    /// else misses, as it does before that call has a seed; otherwise it grows if the group's `grow` holds, else it
-    /// runs `once`
-    /// - `Ty` the called type, whose `space`, `trimhead` and `trimtail` it reads at compile time
-    /// - `slot` the call's group: its place in `P::GROUP`; if the tail skip after a match misses, the call misses
-    /// - `@return` whether the call matched, as `(A / B) S` in PEG; if not, nothing it took is kept, space included
+    /// **choose** skips leading space and reads the seed of this type at this position if a frame exists.
+    /// A missing or unlisted seed misses. A fresh call runs one round and, for a recursive group, keeps
+    /// running rounds while each advances past the previous seed.
+    /// - `Ty` the called type
+    /// - `slot` the call's group in `P::GROUP`
+    /// - `@return` whether the call matched, with input and records restored on a miss
     #[inline]
     pub fn choose<Ty: PatternInfo>(&mut self, slot: usize) -> Failable {
-        let (trimhead, trimtail, space) = const {
-            let ty = TypeInfo::of::<Ty>();
-            (ty.trimhead, ty.trimtail, ty.space)
-        };
-        let start = self.pos;
-        if let (true, Some(rx)) = (trimhead, space)
-            && self.space(rx) == Failable::Miss
-        {
+        let (ty, start) = (const { TypeInfo::of::<Ty>() }, self.pos);
+        if let (true, Some(rx)) = (ty.trimhead, ty.space) && self.space(rx) == Failable::Miss {
             return Failable::Miss;
         }
-        let (head, group, call) = (self.pos, &P::GROUP[slot], self.rpn.open(false));
-        // [1] the innermost call of this type growing here
-        let frames = self
-            .stk
-            .iter()
-            .enumerate()
-            .rev()
-            .take_while(|(_, frame)| frame.head == head);
-        let found = frames
-            .into_iter()
-            .find(|(_, frame)| frame.kind == group.kind);
-        let done = match found.map(|(place, frame)| (place, frame.seed)) {
-            Some((place, Some((numb, end))))
-                if group.list.iter().any(|item| item.casenumb == numb) =>
+        let (head, group, place) = (self.pos, &P::GROUP[slot], self.stk.len());
+        let mut frames = self.stk.iter().rev().take_while(|frame| frame.head == head);
+        if let Some(frame) = frames.find(|frame| frame.kind == group.kind) {
+            if let Some((numb, end, hold)) = &frame.seed
+                && group.list.iter().any(|item| item.casenumb == *numb)
             {
-                let hold = self.stk[place]
-                    .hold
-                    .as_ref()
-                    .expect("peggen: a seed is read only during a round");
                 self.rpn.attach(hold);
-                self.pos = end;
-                Failable::Pass
+                self.pos = *end;
+                return Failable::Pass;
             }
-            Some(_) => Failable::Miss,
-            None if group.grow => self.grow::<Ty>(slot, head),
-            None => match (self.once::<Ty>(slot, head, false), trimtail, space) {
-                (None, _, _) => Failable::Miss,
-                (Some(_), true, Some(rx)) => self.space(rx),
-                (Some(_), _, _) => Failable::Pass,
-            },
+            self.pos = start;
+            return Failable::Miss;
+        }
+        if group.grow {
+            self.stk.push(Frame { kind: group.kind, head, seed: None });
+        }
+        let mut token = self.rpn.open(false);
+        let done = loop {
+            self.pos = head;
+            let won = self.round::<Ty>(slot);
+            if group.grow && let Some((_, end, hold)) = self.stk[place].seed.take() {
+                let grew = won.is_some() && self.pos > end;
+                token = self.rpn.settle(token, hold, grew);
+                if !grew {
+                    self.pos = end;
+                    break Failable::Pass;
+                }
+            }
+            let Some(numb) = won else { break Failable::Miss };
+            if !group.grow {
+                break Failable::Pass;
+            }
+            self.stk[place].seed = Some((numb, self.pos, self.rpn.stash(token)));
+            token = self.rpn.open(false);
         };
-        self.rpn.close(call, done == Failable::Miss);
+        if group.grow {
+            self.stk.pop();
+        }
+        self.rpn.close(token, done == Failable::Miss);
         if done == Failable::Miss {
             self.pos = start;
         }
@@ -237,21 +235,17 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
         Failable::Pass
     }
 
-    /// **once** records the first variant of the call's group that matches at `head`, running only those its
-    /// predictors let through: `leadbyte` holds the byte at `head`; and, in a round of `grow` where the head skip eats
-    /// nothing, a variant with a `leadcall` needs a seed that one of those calls lists, and the byte past that seed in
-    /// the call's `nextbyte`; at the end of the input, a byte set holds the end only if it holds every byte
+    /// **round** tries the predicted variants in order and applies the tail skip to the first match.
+    /// A failed tail skip ends this round. `choose` restores the previous seed or rolls the call back.
     /// - `Ty` the called type
-    /// - `slot` the call's group, in `P::GROUP`
-    /// - `head` where its variants start
-    /// - `grow` whether a round of `grow` runs it; then that growth's frame is on top of `stk`
-    /// - `@return` that variant's `numb`, with `pos` past it; none if none matched, with `pos` at `head`
-    fn once<Ty: PatternInfo>(&mut self, slot: usize, head: usize, grow: bool) -> Option<u8> {
-        let (trimhead, space) = const {
+    /// - `slot` the call's group in `P::GROUP`
+    /// - `@return` the recorded variant number with `pos` past the tail skip, or none on a miss
+    fn round<Ty: PatternInfo>(&mut self, slot: usize) -> Option<u8> {
+        let (trimhead, trimtail, space) = const {
             let ty = TypeInfo::of::<Ty>();
-            (ty.trimhead, ty.space)
+            (ty.trimhead, ty.trimtail, ty.space)
         };
-        let inp = self.inp;
+        let (inp, head, group) = (self.inp, self.pos, &P::GROUP[slot]);
         let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(&inp[at..]));
         // [1] byte membership
         let holds = |bits: &[u8; 32], at: usize| match inp.as_bytes().get(at) {
@@ -259,27 +253,23 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
             None => *bits == [u8::MAX; 32],
         };
         // [2] seed readers
-        let read = grow && (!trimhead || eats(head) == Some(0));
+        let read = group.grow && (!trimhead || eats(head) == Some(0));
         let seed = self
             .stk
             .last()
-            .and_then(|frame| frame.seed)
-            .filter(|_| read);
-        // [3] reader's next byte
+            .filter(|_| read)
+            .and_then(|frame| frame.seed.as_ref())
+            .map(|&(numb, end, _)| (numb, end));
         let past = seed.map(|(_, end)| end);
         let glue = past.and_then(|at| eats(at).map(|size| at + size));
         let takes = |call: &CallPredictor| {
-            let listed = |numb: u8| {
-                P::GROUP[call.callslot]
-                    .list
-                    .iter()
-                    .any(|var| var.casenumb == numb)
-            };
+            let Some((numb, _)) = seed else { return false };
+            let list = P::GROUP[call.callslot].list;
             let next = if call.gluetrim { glue } else { past };
-            seed.is_some_and(|(numb, _)| listed(numb))
+            list.iter().any(|var| var.casenumb == numb)
                 && next.is_some_and(|at| holds(&call.nextbyte, at))
         };
-        for item in P::GROUP[slot].list {
+        for item in group.list {
             let starve = read && !item.leadcall.is_empty() && !item.leadcall.iter().any(takes);
             if starve || !holds(&item.leadbyte, head) {
                 continue;
@@ -288,62 +278,14 @@ impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
             let done = Ty::variant::<P>(self, item.casenumb);
             self.rpn.close(token, done == Failable::Miss);
             if done == Failable::Pass {
+                if let (true, Some(rx)) = (trimtail, space) && self.space(rx) == Failable::Miss {
+                    return None;
+                }
                 self.rpn.push(Tag::Case(item.casenumb));
                 return Some(item.casenumb);
             }
             self.pos = head;
         }
         None
-    }
-
-    /// **grow** grows a seed at `head`: each round stashes the last round's records, runs `once`, then the tail skip
-    /// of `Ty`, and settles, so a seed ends where a call returns; it stops at the first round that misses, whose tail
-    /// skip misses, or that does not end past the seed, which then goes back in
-    /// - `Ty` the called type
-    /// - `slot` the call's group, in `P::GROUP`
-    /// - `head` where its variants start
-    /// - `@return` whether round 1 matched; then `pos` is past the seed and its tail skip, which is all `rpn` keeps
-    fn grow<Ty: PatternInfo>(&mut self, slot: usize, head: usize) -> Failable {
-        let (trimtail, space) = const {
-            let ty = TypeInfo::of::<Ty>();
-            (ty.trimtail, ty.space)
-        };
-        let (place, kind) = (self.stk.len(), P::GROUP[slot].kind);
-        self.stk.push(Frame {
-            kind,
-            head,
-            seed: None,
-            hold: None,
-        });
-        let mut grow = self.rpn.open(false);
-        loop {
-            self.stk[place].hold = Some(self.rpn.stash(grow));
-            let round = self.rpn.open(false);
-            let won = match (self.once::<Ty>(slot, head, true), trimtail, space) {
-                (Some(numb), true, Some(rx)) => (self.space(rx) == Failable::Pass).then_some(numb),
-                (won, _, _) => won,
-            };
-            let end = self.pos;
-            let grew = won.is_some() && self.stk[place].seed.is_none_or(|(_, last)| end > last);
-            let hold = self.stk[place]
-                .hold
-                .take()
-                .expect("peggen: a round holds its stash");
-            grow = self.rpn.settle(round, hold, grew);
-            self.pos = head;
-            match won {
-                Some(numb) if grew => self.stk[place].seed = Some((numb, end)),
-                _ => break,
-            }
-        }
-        let frame = self.stk.pop().expect("peggen: `grow` pushed its frame");
-        self.rpn.close(grow, frame.seed.is_none());
-        match frame.seed {
-            Some((_, end)) => {
-                self.pos = end;
-                Failable::Pass
-            }
-            None => Failable::Miss,
-        }
     }
 }
