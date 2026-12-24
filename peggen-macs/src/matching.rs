@@ -60,7 +60,13 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         let number = Literal::u8_unsuffixed(numb as u8);
         let mode = if case.fault.is_some() { Mode::Error } else { Mode::Plain };
         let steps = sequence(grammar, &case.parse.items, mode, &mut sets);
-        arms.push(quote!(#number => { #steps ::peggen::Failable::Pass }));
+        arms.push(quote!(#number => {
+            fn rule<PeggenRoot: ::peggen::Pattern>(m: &mut ::peggen::Matcher<'_, PeggenRoot>) -> ::peggen::Failable {
+                #steps
+                ::peggen::Failable::Pass
+            }
+            rule(m)
+        }));
         if case.fault.is_some() {
             continue;
         }
