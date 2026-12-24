@@ -158,17 +158,23 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         &P::GROUP[P::HELPERTYPE.place(TypeInfo::of::<Ty>(), G::NAMES)]
     }
 
-    /// **choose** reads an active seed or runs rounds while the match grows
+    /// **choose** rejects impossible starts, then reads an active seed or runs rounds while the match grows
     /// - `Ty` the called type
     /// - `G` the selected variants
     /// - `@return` a pass after the tail skip, a miss before the head skip, or an escalation even if a seed matched
+    ///
+    /// SHAME(TALLFUNC)
     #[inline]
     pub fn choose<Ty: PatternInfo, G: GroupSelector>(&mut self) -> Failable {
+        let group = const { Self::group::<Ty, G>() };
+        if !holds(&group.lead, self.inp, self.pos) {
+            return Failable::Miss;
+        }
         let (ty, start) = (const { TypeInfo::of::<Ty>() }, self.pos);
         if let (true, Some(rx)) = (ty.trimhead, ty.space) && self.space(rx) == Failable::Miss {
             return Failable::Miss;
         }
-        let (head, group, place) = (self.pos, const { Self::group::<Ty, G>() }, self.stk.len());
+        let (head, place) = (self.pos, self.stk.len());
         let mut frames = self.stk.iter().rev().take_while(|frame| frame.head == head);
         if let Some(frame) = frames.find(|frame| frame.kind == group.kind) {
             if let Some((numb, end, hold)) = &frame.seed && group.list.iter().any(|item| item.casenumb == *numb) {
@@ -294,12 +300,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         };
         let (inp, head, group) = (self.inp, self.pos, const { Self::group::<Ty, G>() });
         let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(inp.get(at..)?));
-        // [1] byte membership
-        let holds = |bits: &[u8; 32], at: usize| match inp.as_bytes().get(at) {
-            Some(&byte) => bits[usize::from(byte / 8)] >> (byte % 8) & 1 == 1,
-            None => *bits == [u8::MAX; 32],
-        };
-        // [2] seed readers
+        // [1] seed readers
         let read = group.grow && (!trimhead || eats(head) == Some(0));
         let seed = self.stk.last().filter(|_| read)
             .and_then(|frame| frame.seed.as_ref()).map(|&(numb, end, _)| (numb, end));
@@ -310,7 +311,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             let list = P::GROUP[call.callslot].list;
             let next = if call.gluetrim { glue } else { past };
             list.iter().any(|var| var.casenumb == numb)
-                && next.is_some_and(|at| holds(&call.nextbyte, at))
+                && next.is_some_and(|at| holds(&call.nextbyte, inp, at))
         };
         let run = |m: &mut Self, case| {
             m.pos = head;
@@ -326,7 +327,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
                     continue;
                 }
                 let starve = read && !item.leadcall.is_empty() && !item.leadcall.iter().any(takes);
-                if starve || !holds(&item.leadbyte, head) {
+                if starve || !holds(&item.leadbyte, inp, head) {
                     continue;
                 }
                 let done = run(self, item.casenumb);
@@ -339,7 +340,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         };
         let mut case = item.casenumb;
         if done == Failable::Esca {
-            // [3] original failure
+            // [2] original failure
             let (at, keep) = (self.pos, self.err.len());
             loop {
                 case += 1;
@@ -362,5 +363,18 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         *fresh = if item.leadself { fresh.start.max(index + 1)..fresh.end } else { index..index };
         self.rpn.push(Tag::Case(case));
         Ok(Some(item.casenumb))
+    }
+}
+
+/// **holds** tests membership in a set of possible first bytes
+/// - `bits` the byte set
+/// - `inp` the input
+/// - `at` the offset to test
+/// - `@return` whether the set holds the byte, or every byte at the end of the input
+#[inline]
+fn holds(bits: &[u8; 32], inp: &str, at: usize) -> bool {
+    match inp.as_bytes().get(at) {
+        Some(&byte) => bits[usize::from(byte / 8)] >> (byte % 8) & 1 == 1,
+        None => *bits == [u8::MAX; 32],
     }
 }

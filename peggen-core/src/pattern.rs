@@ -158,10 +158,12 @@ pub struct VariantAnalysis {
 /// **GroupPredictor** what `choose` reads of one group of `Pattern::GROUP`
 /// - `kind` which type it is of: the place of that type's first group in `GROUP`
 /// - `grow` whether it reaches its own type before it eats input, so that a call of it grows
+/// - `lead` the group's possible first bytes, including its head skip
 /// - `list` its variants' predictors, in order: a segment of `Pattern::VARIANT`
 pub struct GroupPredictor {
     pub kind: usize,
     pub grow: bool,
+    pub lead: [u8; 32],
     pub list: &'static [VariantPredictor],
 }
 
@@ -413,11 +415,11 @@ impl GroupPredictor {
     /// **pool** the predictor of each group of `P::HELPERGROUP`, in order, at compile time
     /// - `P` the root type, whose `VARIANT` holds each group's `list` in turn
     /// - `N` how many: `HELPERTYPE.groupsize`; else it panics
-    /// - `@return` per group, its `kind`, its `grow` as it `reaches` its own `path`, and its `list`
+    /// - `@return` per group, its type, growth flag, first bytes and variants
     pub const fn pool<P: Pattern, const N: usize>() -> [GroupPredictor; N] {
         let (groups, vars) = (P::HELPERGROUP, P::VARIANT);
         assert!(N == groups.len(), "peggen: `GroupPredictor::pool` takes `groupsize` as its length");
-        let mut found = [const { GroupPredictor { kind: 0, grow: false, list: &[] } }; N];
+        let mut found = [const { GroupPredictor { kind: 0, grow: false, lead: [0; 32], list: &[] } }; N];
         let (mut place, mut done) = (0, 0);
         while place < N {
             let group = &groups[place];
@@ -426,7 +428,7 @@ impl GroupPredictor {
                 kind += 1;
             }
             let list = vars.split_at(done).1.split_at(group.size).0;
-            found[place] = GroupPredictor { kind, grow: group.reaches(group.r#type.path), list };
+            found[place] = GroupPredictor { kind, grow: group.reaches(group.r#type.path), lead: group.leadbyte, list };
             (place, done) = (place + 1, done + group.size);
         }
         found
