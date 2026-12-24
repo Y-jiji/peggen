@@ -7,30 +7,28 @@ peggen parses in two stages:
 ## Match
 
 `Matcher` matches a root type marked `#[peggen(root)]`. The macro generates
-`PatternInfo::variant(m, pos, numb)` to match one variant starting at byte `pos`.
+`PatternInfo::variant(m, numb)` to match one variant at the matcher's current position.
 
-The matcher keeps four pieces of state.
+The matcher keeps five pieces of state.
 
 - `inp` holds the input.
+- `pos` is the current byte offset in `inp`.
 - `rpn` holds the tags of what matched ([RPN](../peggen-core/src/rpn.rs)).
 - `stk` holds active calls that grow a seed ([LEFTREC](./ARCH_LEFTREC.md)).
 - `err` holds the messages on the current path ([ERROR](./ARCH_ERROR.md)).
 
-Each operation takes an absolute byte offset `pos`. On success, `Failable::Pass(end)` gives the next byte
-to read. A match that consumes nothing returns `Pass(pos)`. On failure, `Failable::Miss(pos)` gives the
-operation's starting offset and the operation discards its records. After a commit point `%`, a missed
-element gives `Failable::Esca(at)` with the offset where it failed. A nested escalation propagates until
-a variant's `#[error]` rule matches or the root returns it.
+On `Failable::Pass`, `pos` is at the end of the match. On `Miss`, the enclosing operation restores its
+starting position and discards the attempt's records. After `%`, a miss becomes `Esca`. If no handler
+matches, `pos` stays at the original failure.
 
-- **Terminal** `m.literal(pos, text)` matches a literal without recording it. `m.regex(pos, &regex)` records `Text`.
-- **Space** `m.space(pos, &regex)` matches space between elements unless joined by `_`. It records nothing
+- **Terminal** `m.literal(text)` matches a literal without recording it. `m.regex(&regex)` records `Text`.
+- **Space** `m.space(&regex)` matches space between elements unless joined by `_`. It records nothing
   and can miss, for example when `r" +"` requires a space.
-- **Choice** `m.choose::<Type>(pos, slot)` matches `Type` or `Type@{V1, V2}`. The `slot` selects a group
+- **Choice** `m.choose::<Type>(slot)` matches `Type` or `Type@{V1, V2}`. The `slot` selects a group
   ([REACH](./ARCH_REACH.md)). A fresh call tries its variants in order, records `Case`, and grows a seed
-  when the group reaches its own type ([LEFTREC](./ARCH_LEFTREC.md)). A miss returns the offset before
-  the head skip.
-- **Option** `m.maybe(pos, |m, pos| …)` matches `(…)?` and records `Many` of 0 or 1.
-- **Repetition** `m.repeat(pos, least, |m, pos| m.skip(pos, |m, pos| …), |m, pos| …)` matches
+  when the group reaches its own type ([LEFTREC](./ARCH_LEFTREC.md)). A miss restores `pos` before the head skip.
+- **Option** `m.maybe(|m| …)` matches `(…)?` and records `Many` of 0 or 1.
+- **Repetition** `m.repeat(least, |m| m.skip(|m| …), |m| …)` matches
   `(…) sep *` or `(…) sep +` and records `Many` of the count. `skip` discards the separator's records.
   If the next item misses, the repetition ends before its separator.
 

@@ -10,12 +10,14 @@ use core::ops::Range;
 /// - `'a` the input's lifetime
 /// - `P` the root type supplying the groups
 /// - `inp` the input
+/// - `pos` the current byte offset in the input
 /// - `rpn` each matched element after its children
 /// - `stk` active growth frames, innermost last
 /// - `err` messages retained by the current match
 /// - `pat` the root type, of which the matcher holds no value
 pub struct Matcher<'a, P> {
     inp: &'a str,
+    pos: usize,
     rpn: RPNWriter<Tag<'a>>,
     stk: Vec<Frame>,
     err: Vec<ErrorMsg<'a>>,
@@ -44,15 +46,15 @@ pub enum Tag<'a> {
     Many(usize),
 }
 
-/// **Failable** the outcome and byte position after matching an element
-/// - `Pass` the byte immediately after the match
-/// - `Miss` the byte where this operation started
-/// - `Esca` the byte where a committed element failed
+/// **Failable** how matching an element ended
+/// - `Pass` the matcher continues from the end of the match
+/// - `Miss` the enclosing operation restores its starting position
+/// - `Esca` the matcher keeps the position where a committed element failed
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failable {
-    Pass(usize),
-    Miss(usize),
-    Esca(usize),
+    Pass,
+    Miss,
+    Esca,
 }
 
 /// **ErrorMsg** a diagnostic produced during matching
@@ -86,90 +88,88 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     pub(crate) fn run(input: &'a str) -> Result<(Assembler<'a>, Vec<ErrorMsg<'a>>), Vec<ErrorMsg<'a>>> {
         let mut m = Self {
             inp: input,
+            pos: 0,
             rpn: RPNWriter::new(),
             stk: Vec::new(),
             err: Vec::new(),
             pat: PhantomData,
         };
-        match m.choose::<P>(0, 0) {
-            Failable::Pass(end) if end == input.len() => Ok((Assembler::new(m.rpn.finalize()), m.err)),
-            Failable::Pass(pos) | Failable::Miss(pos) | Failable::Esca(pos) => {
-                m.err.push(ErrorMsg { span: &input[pos..], text: "parsing stops here" });
-                Err(m.err)
-            }
+        if m.choose::<P>(0) == Failable::Pass && m.pos == input.len() {
+            Ok((Assembler::new(m.rpn.finalize()), m.err))
+        } else {
+            m.err.push(ErrorMsg { span: &input[m.pos..], text: "parsing stops here" });
+            Err(m.err)
         }
     }
 
     /// **literal** matches `lit` without recording it
-    /// - `pos` the starting byte
     /// - `lit` the literal
-    /// - `@return` the end position or a miss
-    pub fn literal(&self, pos: usize, lit: &str) -> Failable {
-        if self.inp.get(pos..).is_some_and(|text| text.starts_with(lit)) {
-            Failable::Pass(pos + lit.len())
-        } else {
-            Failable::Miss(pos)
+    /// - `@return` whether the next bytes match `lit`
+    pub fn literal(&mut self, lit: &str) -> Failable {
+        if !self.inp[self.pos..].starts_with(lit) {
+            return Failable::Miss;
         }
+        self.pos += lit.len();
+        Failable::Pass
     }
 
     /// **regex** records the text matched by `rx`
-    /// - `pos` the starting byte
     /// - `rx` the regex
-    /// - `@return` the end position or a miss
-    pub fn regex(&mut self, pos: usize, rx: &Regex) -> Failable {
-        let done = self.space(pos, rx);
-        if let Failable::Pass(end) = done {
-            self.rpn.push(Tag::Text(&self.inp[pos..end]));
+    /// - `@return` whether `rx` matched
+    pub fn regex(&mut self, rx: &Regex) -> Failable {
+        let start = self.pos;
+        let done = self.space(rx);
+        if done == Failable::Pass {
+            self.rpn.push(Tag::Text(&self.inp[start..self.pos]));
         }
         done
     }
 
     /// **space** matches space without recording it
-    /// - `pos` the starting byte
     /// - `rx` the space regex
-    /// - `@return` the end position or a miss
-    pub fn space(&self, pos: usize, rx: &Regex) -> Failable {
-        match self.inp.get(pos..).and_then(|text| rx.find(text)) {
-            Some(size) => Failable::Pass(pos + size),
-            None => Failable::Miss(pos),
-        }
+    /// - `@return` whether `rx` matched, including an empty match
+    pub fn space(&mut self, rx: &Regex) -> Failable {
+        let Some(size) = rx.find(&self.inp[self.pos..]) else { return Failable::Miss };
+        self.pos += size;
+        Failable::Pass
     }
 
     /// **skip** matches `item` with recording sealed
     /// - `Fx` the type of `item`
-    /// - `pos` the starting byte
     /// - `item` what to skip
     /// - `@return` the item's outcome, including any escalation
-    pub fn skip<Fx: FnOnce(&mut Self, usize) -> Failable>(&mut self, pos: usize, item: Fx) -> Failable {
+    pub fn skip<Fx: FnOnce(&mut Self) -> Failable>(&mut self, item: Fx) -> Failable {
+        let (start, mark) = (self.pos, self.err.len());
         let token = self.rpn.open(true);
-        let done = item(self, pos);
+        let done = item(self);
         self.rpn.close(token, true);
+        if done == Failable::Miss {
+            self.pos = start;
+            self.err.truncate(mark);
+        }
         done
     }
 
     /// **choose** reads an active seed or runs rounds while the match grows
     /// - `Ty` the called type
-    /// - `pos` the byte before the head skip
     /// - `slot` the call's group in `P::GROUP`
-    /// - `@return` the end after the tail skip, a miss at `pos`, or an escalation even if a seed matched
+    /// - `@return` a pass after the tail skip, a miss before the head skip, or an escalation even if a seed matched
     #[inline]
-    pub fn choose<Ty: PatternInfo>(&mut self, pos: usize, slot: usize) -> Failable {
-        let ty = const { TypeInfo::of::<Ty>() };
-        let mut head = pos;
-        if let (true, Some(rx)) = (ty.trimhead, ty.space) {
-            let Failable::Pass(end) = self.space(pos, rx) else { return Failable::Miss(pos) };
-            head = end;
+    pub fn choose<Ty: PatternInfo>(&mut self, slot: usize) -> Failable {
+        let (ty, start) = (const { TypeInfo::of::<Ty>() }, self.pos);
+        if let (true, Some(rx)) = (ty.trimhead, ty.space) && self.space(rx) == Failable::Miss {
+            return Failable::Miss;
         }
-        let (group, place) = (&P::GROUP[slot], self.stk.len());
+        let (head, group, place) = (self.pos, &P::GROUP[slot], self.stk.len());
         let mut frames = self.stk.iter().rev().take_while(|frame| frame.head == head);
         if let Some(frame) = frames.find(|frame| frame.kind == group.kind) {
-            if let Some((numb, end, hold)) = &frame.seed
-                && group.list.iter().any(|item| item.casenumb == *numb)
-            {
+            if let Some((numb, end, hold)) = &frame.seed && group.list.iter().any(|item| item.casenumb == *numb) {
                 self.rpn.attach(hold);
-                return Failable::Pass(*end);
+                self.pos = *end;
+                return Failable::Pass;
             }
-            return Failable::Miss(pos);
+            self.pos = start;
+            return Failable::Miss;
         }
         if group.grow {
             self.stk.push(Frame { kind: group.kind, head, seed: None });
@@ -177,118 +177,114 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         let (mut fresh, mut token) = (0..group.list.len(), self.rpn.open(false));
         let done = loop {
             let mark = self.err.len();
-            let won = self.round::<Ty>(head, slot, &mut fresh);
+            let won = self.round::<Ty>(slot, &mut fresh);
             if group.grow && let Some((_, last, hold)) = self.stk[place].seed.take() {
-                let grew = matches!(won, Ok(Some((_, end))) if end > last);
+                let grew = matches!(won, Ok(Some(_))) && self.pos > last;
                 token = self.rpn.settle(token, hold, grew);
                 if !grew && won.is_ok() {
+                    self.pos = last;
                     self.err.truncate(mark);
-                    break Failable::Pass(last);
+                    break Failable::Pass;
                 }
             }
-            let (numb, end) = match won {
-                Ok(Some((_, end))) if !group.grow || fresh.end == 0 => break Failable::Pass(end),
-                Ok(Some(pair)) => pair,
-                Ok(None) => break Failable::Miss(pos),
-                Err(at) => break Failable::Esca(at),
+            let numb = match won {
+                Ok(Some(_)) if !group.grow || fresh.end == 0 => break Failable::Pass,
+                Ok(Some(numb)) => numb,
+                Ok(None) => {
+                    self.pos = start;
+                    break Failable::Miss;
+                }
+                Err(()) => break Failable::Esca,
             };
-            self.stk[place].seed = Some((numb, end, self.rpn.stash(token)));
+            self.stk[place].seed = Some((numb, self.pos, self.rpn.stash(token)));
+            self.pos = head;
             token = self.rpn.open(false);
         };
-        if group.grow {
-            self.stk.pop();
-        }
-        self.rpn.close(token, !matches!(done, Failable::Pass(_)));
+        self.stk.truncate(place);
+        self.rpn.close(token, done != Failable::Pass);
         done
     }
 
     /// **maybe** records whether `item` matched
     /// - `Fx` the type of `item`
-    /// - `pos` the starting byte
     /// - `item` what to try
-    /// - `@return` the item's end or escalation, or a pass at `pos` if absent
-    pub fn maybe<Fx: FnOnce(&mut Self, usize) -> Failable>(&mut self, pos: usize, item: Fx) -> Failable {
-        let mark = self.err.len();
+    /// - `@return` a pass even if the item is absent, or the item's escalation
+    pub fn maybe<Fx: FnOnce(&mut Self) -> Failable>(&mut self, item: Fx) -> Failable {
+        let (start, mark) = (self.pos, self.err.len());
         let token = self.rpn.open(false);
-        let done = item(self, pos);
-        self.rpn.close(token, !matches!(done, Failable::Pass(_)));
-        let (count, end) = match done {
-            Failable::Pass(end) => (1, end),
-            Failable::Miss(start) => {
+        let done = item(self);
+        self.rpn.close(token, done != Failable::Pass);
+        let count = match done {
+            Failable::Pass => 1,
+            Failable::Miss => {
+                self.pos = start;
                 self.err.truncate(mark);
-                (0, start)
+                0
             }
-            Failable::Esca(_) => return done,
+            Failable::Esca => return done,
         };
         self.rpn.push(Tag::Many(count));
-        Failable::Pass(end)
+        Failable::Pass
     }
 
     /// **repeat** accepts each advancing item along with its preceding separator
     /// - `Sx` the type of `sep`
     /// - `Ix` the type of `item`
-    /// - `pos` the starting byte
     /// - `least` the minimum item count
     /// - `sep` what to match between items
     /// - `item` what to repeat
-    /// - `@return` the end, a miss if too few matched, or an escalation from a separator or item
-    pub fn repeat<Sx, Ix>(&mut self, pos: usize, least: usize, mut sep: Sx, mut item: Ix) -> Failable
+    /// - `@return` a pass, a miss if too few matched, or an escalation from a separator or item
+    pub fn repeat<Sx, Ix>(&mut self, least: usize, mut sep: Sx, mut item: Ix) -> Failable
     where
-        Sx: FnMut(&mut Self, usize) -> Failable,
-        Ix: FnMut(&mut Self, usize) -> Failable,
+        Sx: FnMut(&mut Self) -> Failable,
+        Ix: FnMut(&mut Self) -> Failable,
     {
-        let (mut end, mut count) = (pos, 0);
-        let base = self.err.len();
+        let (start, base, mut count) = (self.pos, self.err.len(), 0);
         let whole = self.rpn.open(false);
         loop {
-            let mark = self.err.len();
+            let (end, mark) = (self.pos, self.err.len());
             let round = self.rpn.open(false);
             self.rpn.rewind();
-            let gap = if count == 0 { Failable::Pass(end) } else { sep(self, end) };
-            let step = match gap {
-                Failable::Pass(at) => item(self, at),
-                other => other,
-            };
-            if let Failable::Pass(next) = step && next > end {
-                self.rpn.close(round, false);
-                end = next;
+            let gap = if count == 0 { Failable::Pass } else { sep(self) };
+            let step = if gap == Failable::Pass { item(self) } else { gap };
+            let grew = step == Failable::Pass && self.pos > end;
+            self.rpn.close(round, !grew);
+            if grew {
                 count += 1;
-            } else {
-                self.rpn.close(round, true);
-                if let Failable::Esca(_) = step {
-                    self.rpn.close(whole, true);
-                    return step;
-                }
-                self.err.truncate(mark);
-                break;
+                continue;
             }
+            if step == Failable::Esca {
+                self.rpn.close(whole, true);
+                return step;
+            }
+            self.pos = end;
+            self.err.truncate(mark);
+            break;
         }
         let short = count < least;
         self.rpn.close(whole, short);
         if short {
+            self.pos = start;
             self.err.truncate(base);
-            return Failable::Miss(pos);
+            return Failable::Miss;
         }
         self.rpn.push(Tag::Many(count));
-        Failable::Pass(end)
+        Failable::Pass
     }
 
     /// **round** tries predicted variants in order and their handlers on escalation
     /// A failed tail skip ends the round.
     /// - `Ty` the called type
-    /// - `head` the byte after the head skip
     /// - `slot` the call's group in `P::GROUP`
     /// - `fresh` the untried range, after known independent misses and before any independent winner
-    /// - `@return` the ordinary variant and its end, none on a miss, or the original escalation position
+    /// - `@return` the winning ordinary variant, none on a miss, or an error on escalation
     /// SHAME(TALLFUNC)
-    fn round<Ty: PatternInfo>(
-        &mut self, head: usize, slot: usize, fresh: &mut Range<usize>,
-    ) -> Result<Option<(u8, usize)>, usize> {
+    fn round<Ty: PatternInfo>(&mut self, slot: usize, fresh: &mut Range<usize>) -> Result<Option<u8>, ()> {
         let (trimhead, trimtail, space) = const {
             let ty = TypeInfo::of::<Ty>();
             (ty.trimhead, ty.trimtail, ty.space)
         };
-        let (inp, group) = (self.inp, &P::GROUP[slot]);
+        let (inp, head, group) = (self.inp, self.pos, &P::GROUP[slot]);
         let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(inp.get(at..)?));
         // [1] byte membership
         let holds = |bits: &[u8; 32], at: usize| match inp.as_bytes().get(at) {
@@ -318,42 +314,43 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             }
             let (mut case, mark) = (item.casenumb, self.err.len());
             let run = |m: &mut Self, case| {
+                m.pos = head;
                 let token = m.rpn.open(false);
-                let done = Ty::variant::<P>(m, head, case);
-                m.rpn.close(token, !matches!(done, Failable::Pass(_)));
+                let done = Ty::variant::<P>(m, case);
+                m.rpn.close(token, done != Failable::Pass);
                 done
             };
-            let mut end = match run(self, case) {
-                Failable::Pass(end) => end,
-                Failable::Miss(_) => {
+            match run(self, case) {
+                Failable::Pass => {}
+                Failable::Miss => {
                     self.err.truncate(mark);
                     continue;
                 }
-                Failable::Esca(at) => {
-                    // [3] original diagnostics
-                    let keep = self.err.len();
+                Failable::Esca => {
+                    // [3] original failure
+                    let (at, keep) = (self.pos, self.err.len());
                     loop {
                         case += 1;
-                        let Some(&Some(text)) = Ty::ERRORS.get(usize::from(case)) else { return Err(at) };
-                        if let Failable::Pass(end) = run(self, case) {
+                        let Some(&Some(text)) = Ty::ERRORS.get(usize::from(case)) else {
+                            self.pos = at;
+                            return Err(());
+                        };
+                        if run(self, case) == Failable::Pass {
                             self.err.drain(mark..keep);
-                            self.err.push(ErrorMsg { span: &inp[head..end], text });
-                            break end;
+                            self.err.push(ErrorMsg { span: &inp[head..self.pos], text });
+                            break;
                         }
                         self.err.truncate(keep);
                     }
                 }
-            };
-            if let (true, Some(rx)) = (trimtail, space) {
-                let Failable::Pass(tail) = self.space(end, rx) else {
-                    self.err.truncate(mark);
-                    return Ok(None);
-                };
-                end = tail;
+            }
+            if let (true, Some(rx)) = (trimtail, space) && self.space(rx) == Failable::Miss {
+                self.err.truncate(mark);
+                return Ok(None);
             }
             *fresh = if item.leadself { fresh.start.max(index + 1)..fresh.end } else { index..index };
             self.rpn.push(Tag::Case(case));
-            return Ok(Some((item.casenumb, end)));
+            return Ok(Some(item.casenumb));
         }
         Ok(None)
     }

@@ -57,7 +57,7 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         let number = Literal::u8_unsuffixed(numb as u8);
         let mode = if case.fault.is_some() { Mode::Error } else { Mode::Plain };
         let steps = sequence(grammar, &case.parse.items, mode);
-        arms.push(quote!(#number => { #steps ::peggen::Failable::Pass(pos) }));
+        arms.push(quote!(#number => { #steps ::peggen::Failable::Pass }));
         if case.fault.is_some() {
             continue;
         }
@@ -113,9 +113,8 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
             const INFO: *const ::peggen::TypeInfo = &raw const PEGGEN_INFO;
             #errors
             fn variant<PeggenRoot: ::peggen::Pattern>(
-                m: &mut ::peggen::Matcher<'_, PeggenRoot>, pos: usize, numb: u8,
+                m: &mut ::peggen::Matcher<'_, PeggenRoot>, numb: u8,
             ) -> ::peggen::Failable {
-                let start = pos;
                 match numb {
                     #(#arms)*
                     _ => ::core::unreachable!("peggen: a variant `numb` past the type's variants"),
@@ -175,24 +174,19 @@ fn callinfo(grammar: &Grammar, callee: &Callee, next: &Next, head: bool) -> Toke
     })
 }
 
-/// **advance** binds the next position or returns the failure appropriate to the sequence
+/// **advance** continues on a match or returns the failure appropriate to the sequence
 /// - `step` a generated matcher call
 /// - `mode` how to handle a miss or escalation
-/// - `@return` a statement binding the next `pos`
+/// - `@return` a statement matching one step
 fn advance(step: TokenStream, mode: Mode) -> TokenStream {
     let fail = match mode {
-        Mode::Plain => quote! {
-            ::peggen::Failable::Miss(_) => return ::peggen::Failable::Miss(start),
-            esca => return esca,
-        },
-        Mode::After => quote! {
-            ::peggen::Failable::Miss(at) | ::peggen::Failable::Esca(at) => return ::peggen::Failable::Esca(at),
-        },
-        Mode::Error => quote!(_ => return ::peggen::Failable::Miss(start),),
+        Mode::Plain => quote!(failure => return failure,),
+        Mode::After => quote!(_ => return ::peggen::Failable::Esca,),
+        Mode::Error => quote!(_ => return ::peggen::Failable::Miss,),
     };
     quote! {
-        let pos = match #step {
-            ::peggen::Failable::Pass(end) => end,
+        match #step {
+            ::peggen::Failable::Pass => {}
             #fail
         };
     }
@@ -202,7 +196,7 @@ fn advance(step: TokenStream, mode: Mode) -> TokenStream {
 /// - `grammar` the checked grammar
 /// - `elems` the sequence
 /// - `mode` the initial mode, changed by `%` only in an ordinary rule
-/// - `@return` statements that advance `pos`
+/// - `@return` statements that advance the matcher
 fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode) -> TokenStream {
     let (mut glued, mut steps) = (true, TokenStream::new());
     for elem in elems {
@@ -217,7 +211,7 @@ fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode) -> TokenStream {
             continue;
         }
         if !glued && grammar.setup.space.is_some() {
-            steps.extend(advance(quote!(m.space(pos, &PEGGEN_SPACE)), mode));
+            steps.extend(advance(quote!(m.space(&PEGGEN_SPACE)), mode));
         }
         steps.extend(advance(express(grammar, elem, mode), mode));
         glued = false;
@@ -225,7 +219,7 @@ fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode) -> TokenStream {
     steps
 }
 
-/// **express** generates one matcher call at `pos`
+/// **express** generates one matcher call
 /// - `grammar` the checked grammar
 /// - `elem` the element
 /// - `mode` the enclosing sequence's mode
@@ -235,27 +229,27 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
         let slot = quote_spanned!(ty.span()=> const {
             <PeggenRoot as ::peggen::Pattern>::HELPERTYPE.place(::peggen::TypeInfo::of::<#ty>(), &[#(#names),*])
         });
-        return quote!(m.choose::<#ty>(pos, #slot));
+        return quote!(m.choose::<#ty>(#slot));
     }
     match elem {
-        Elem::Plain(text) => quote!(m.literal(pos, #text)),
+        Elem::Plain(text) => quote!(m.literal(#text)),
         Elem::Regex(text) => {
             let regex = automaton::compile(text).unwrap_or_else(syn::Error::into_compile_error);
             quote!({
                 static PEGGEN_REGEX: ::peggen::Regex = #regex;
-                m.regex(pos, &PEGGEN_REGEX)
+                m.regex(&PEGGEN_REGEX)
             })
         }
         Elem::Bound(_, group) | Elem::Group(group) => grouped(grammar, group, mode),
-        _ => quote!(::peggen::Failable::Pass(pos)),
+        _ => quote!(::peggen::Failable::Pass),
     }
 }
 
-/// **grouped** matches a group starting at `pos`
+/// **grouped** matches a group at the matcher's current position
 /// - `grammar` the checked grammar
 /// - `group` the group
 /// - `mode` inherited by plain groups, reset for each optional or repeated attempt except in handlers
-/// - `@return` the group expression with explicit positions for items and separators
+/// - `@return` the group expression with matcher closures for items and separators
 fn grouped(grammar: &Grammar, group: &Group, mode: Mode) -> TokenStream {
     let mode = match group.apply {
         Apply::Plain | Apply::Close(_) => mode,
@@ -263,27 +257,26 @@ fn grouped(grammar: &Grammar, group: &Group, mode: Mode) -> TokenStream {
         _ => Mode::Plain,
     };
     let inner = sequence(grammar, &group.inner, mode);
-    let item = quote!(|m, pos| { let start = pos; #inner ::peggen::Failable::Pass(pos) });
+    let item = quote!(|m| { #inner ::peggen::Failable::Pass });
     let fold = match &group.apply {
-        Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass(pos) }),
-        Apply::Maybe(_) => return quote!(m.maybe(pos, #item)),
+        Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass }),
+        Apply::Maybe(_) => return quote!(m.maybe(#item)),
         Apply::Folds(fold) => fold,
     };
     let sep = match &fold.delim {
-        None if grammar.setup.space.is_some() => quote!(|m, pos| m.space(pos, &PEGGEN_SPACE)),
-        None => quote!(|_, pos| ::peggen::Failable::Pass(pos)),
+        None if grammar.setup.space.is_some() => quote!(|m| m.space(&PEGGEN_SPACE)),
+        None => quote!(|_| ::peggen::Failable::Pass),
         Some(delim) => {
-            let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(pos, &PEGGEN_SPACE)), mode));
+            let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(&PEGGEN_SPACE)), mode));
             let step = advance(express(grammar, delim, mode), mode);
-            quote!(|m, pos| m.skip(pos, |m, pos| {
-                let start = pos;
+            quote!(|m| m.skip(|m| {
                 #skip #step #skip
-                ::peggen::Failable::Pass(pos)
+                ::peggen::Failable::Pass
             }))
         }
     };
     let least = fold.least;
-    quote!(m.repeat(pos, #least, #sep, #item))
+    quote!(m.repeat(#least, #sep, #item))
 }
 
 /// **own** the type as its calls write it: each lifetime `'static`, as a static needs

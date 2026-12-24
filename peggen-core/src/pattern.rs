@@ -40,10 +40,9 @@ pub unsafe trait PatternInfo {
     /// **variant** matches one ordinary variant or error handler
     /// - `P` the root type
     /// - `m` the matcher
-    /// - `pos` the starting byte
     /// - `numb` the variant number
-    /// - `@return` the end position, a miss at `pos`, or an escalation at the failing element
-    fn variant<P: Pattern>(m: &mut Matcher<'_, P>, pos: usize, numb: u8) -> Failable;
+    /// - `@return` the outcome, leaving rollback on a miss to the matcher
+    fn variant<P: Pattern>(m: &mut Matcher<'_, P>, numb: u8) -> Failable;
 }
 
 /// **Pattern** what `#[peggen(root)]` generates for a type fed into `parse`: each group a bare call of it reaches

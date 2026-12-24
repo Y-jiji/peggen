@@ -4,7 +4,7 @@ In [vanilla PEG](./ARCH_PEG.md), `A <- "a" "b" / "a" "c"` accepts `ac`.
 When `"b"` misses, the parser goes back to the start and tries the second alternative.
 
 In `A <- "a" % "b" / "a" "c"`, `%` commits the first alternative after `"a"`.
-On `ac`, the miss at `c` becomes `Esca(1)`. A handler such as
+On `ac`, the miss at `c` becomes `Esca` with `pos` at byte 1. A handler such as
 `#[error("expected b" : "a" "c")]` can recover from byte 0.
 
 ```
