@@ -272,7 +272,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         Failable::Pass
     }
 
-    /// **round** tries predicted variants in order and their handlers on escalation
+    /// **round** selects the first non-missing variant, then tries its handlers on escalation
     /// A failed tail skip ends the round.
     /// - `Ty` the called type
     /// - `slot` the call's group in `P::GROUP`
@@ -304,54 +304,55 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             list.iter().any(|var| var.casenumb == numb)
                 && next.is_some_and(|at| holds(&call.nextbyte, at))
         };
-        for (index, item) in group.list[..fresh.end].iter().enumerate() {
-            if index < fresh.start && !item.leadself {
-                continue;
-            }
-            let starve = read && !item.leadcall.is_empty() && !item.leadcall.iter().any(takes);
-            if starve || !holds(&item.leadbyte, head) {
-                continue;
-            }
-            let (mut case, mark) = (item.casenumb, self.err.len());
-            let run = |m: &mut Self, case| {
-                m.pos = head;
-                let token = m.rpn.open(false);
-                let done = Ty::variant::<P>(m, case);
-                m.rpn.close(token, done != Failable::Pass);
-                done
-            };
-            match run(self, case) {
-                Failable::Pass => {}
-                Failable::Miss => {
-                    self.err.truncate(mark);
+        let run = |m: &mut Self, case| {
+            m.pos = head;
+            let token = m.rpn.open(false);
+            let done = Ty::variant::<P>(m, case);
+            m.rpn.close(token, done != Failable::Pass);
+            done
+        };
+        let mark = self.err.len();
+        let (index, item, done) = 'choice: {
+            for (index, item) in group.list[..fresh.end].iter().enumerate() {
+                if index < fresh.start && !item.leadself {
                     continue;
                 }
-                Failable::Esca => {
-                    // [3] original failure
-                    let (at, keep) = (self.pos, self.err.len());
-                    loop {
-                        case += 1;
-                        let Some(&Some(text)) = Ty::ERRORS.get(usize::from(case)) else {
-                            self.pos = at;
-                            return Err(());
-                        };
-                        if run(self, case) == Failable::Pass {
-                            self.err.drain(mark..keep);
-                            self.err.push(ErrorMsg { span: &inp[head..self.pos], text });
-                            break;
-                        }
-                        self.err.truncate(keep);
-                    }
+                let starve = read && !item.leadcall.is_empty() && !item.leadcall.iter().any(takes);
+                if starve || !holds(&item.leadbyte, head) {
+                    continue;
                 }
-            }
-            if let (true, Some(rx)) = (trimtail, space) && self.space(rx) == Failable::Miss {
+                let done = run(self, item.casenumb);
+                if done != Failable::Miss {
+                    break 'choice (index, item, done);
+                }
                 self.err.truncate(mark);
-                return Ok(None);
             }
-            *fresh = if item.leadself { fresh.start.max(index + 1)..fresh.end } else { index..index };
-            self.rpn.push(Tag::Case(case));
-            return Ok(Some(item.casenumb));
+            return Ok(None);
+        };
+        let mut case = item.casenumb;
+        if done == Failable::Esca {
+            // [3] original failure
+            let (at, keep) = (self.pos, self.err.len());
+            loop {
+                case += 1;
+                let Some(&Some(text)) = Ty::ERRORS.get(usize::from(case)) else {
+                    self.pos = at;
+                    return Err(());
+                };
+                if run(self, case) == Failable::Pass {
+                    self.err.drain(mark..keep);
+                    self.err.push(ErrorMsg { span: &inp[head..self.pos], text });
+                    break;
+                }
+                self.err.truncate(keep);
+            }
         }
-        Ok(None)
+        if let (true, Some(rx)) = (trimtail, space) && self.space(rx) == Failable::Miss {
+            self.err.truncate(mark);
+            return Ok(None);
+        }
+        *fresh = if item.leadself { fresh.start.max(index + 1)..fresh.end } else { index..index };
+        self.rpn.push(Tag::Case(case));
+        Ok(Some(item.casenumb))
     }
 }

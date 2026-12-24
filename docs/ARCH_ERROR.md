@@ -9,15 +9,17 @@ On `ac`, the miss at `c` becomes `Esca` with `pos` at byte 1. A handler such as
 
 ```
 def choice(A, input, pos):
+    res = Miss
     for var in A.variants:
         res = var(input, pos)
-        if res is Pass: return res
-        if res is Miss: continue
+        if res is not Miss: break
+
+    if res is Esca:
         for err in var.errors:
             fixed = err(input, pos)
             if fixed is Pass: return fixed
-        return res
-    return Miss(pos)
+
+    return res
 ```
 
 `A.variants` lists the `#[parse]` variants. Each one's `var.errors` lists the
