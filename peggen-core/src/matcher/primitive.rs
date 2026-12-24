@@ -1,7 +1,7 @@
-use crate::assembler::Assembler;
-use crate::grammar::{CallPredictor, Pattern, PatternInfo, TypeInfo};
-use crate::rpn::{RPNStash, RPNWriter};
 use crate::Regex;
+use crate::assembler::Assembler;
+use crate::pattern::{CallPredictor, Pattern, PatternInfo, TypeInfo};
+use crate::rpn::{RPNStash, RPNWriter};
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 /// - `rpn` what matched so far, each element after the elements inside it
 /// - `stk` each call that grows and has not returned, innermost last; those at one position are on top together
 /// - `pat` the root type, of which it holds no value
-pub struct Matcher<'a, P> {
+pub struct PrimitiveMatcher<'a, P> {
     inp: &'a str,
     pos: usize,
     rpn: RPNWriter<Tag<'a>>,
@@ -39,7 +39,7 @@ struct Frame {
 /// - `Case` a variant match: its variant's `numb`; its type follows from where it is read
 /// - `Many` how many items an option or a repetition matched; read before its items, which come first to last
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Tag<'a> {
+pub enum Tag<'a> {
     Text(&'a str),
     Case(u8),
     Many(usize),
@@ -54,12 +54,18 @@ pub enum Failable {
     Miss,
 }
 
-impl<'a, P: Pattern> Matcher<'a, P> {
+impl<'a, P: Pattern> PrimitiveMatcher<'a, P> {
     /// **run** matches all of `input` as one `P`, by a bare call of it: the first place of `P::GROUP`
     /// - `input` the text
     /// - `@return` what matched, to assemble; or the input left where the match ended, all of it if `P` missed
     pub(crate) fn run(input: &'a str) -> Result<Assembler<'a>, &'a str> {
-        let mut m = Self { inp: input, pos: 0, rpn: RPNWriter::new(), stk: Vec::new(), pat: PhantomData };
+        let mut m = Self {
+            inp: input,
+            pos: 0,
+            rpn: RPNWriter::new(),
+            stk: Vec::new(),
+            pat: PhantomData,
+        };
         match m.choose::<P>(0) {
             Failable::Pass if m.pos == input.len() => Ok(Assembler::new(m.rpn.finalize())),
             _ => Err(&input[m.pos..]),
@@ -84,7 +90,8 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         let Some(end) = rx.find(&self.inp[self.pos..]) else {
             return Failable::Miss;
         };
-        self.rpn.push(Tag::Text(&self.inp[self.pos..self.pos + end]));
+        self.rpn
+            .push(Tag::Text(&self.inp[self.pos..self.pos + end]));
         self.pos += end;
         Failable::Pass
     }
@@ -136,11 +143,23 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         }
         let (head, group, call) = (self.pos, &P::GROUP[slot], self.rpn.open(false));
         // [1] the innermost call of this type growing here
-        let frames = self.stk.iter().enumerate().rev().take_while(|(_, frame)| frame.head == head);
-        let found = frames.into_iter().find(|(_, frame)| frame.kind == group.kind);
+        let frames = self
+            .stk
+            .iter()
+            .enumerate()
+            .rev()
+            .take_while(|(_, frame)| frame.head == head);
+        let found = frames
+            .into_iter()
+            .find(|(_, frame)| frame.kind == group.kind);
         let done = match found.map(|(place, frame)| (place, frame.seed)) {
-            Some((place, Some((numb, end)))) if group.list.iter().any(|item| item.casenumb == numb) => {
-                let hold = self.stk[place].hold.as_ref().expect("peggen: a seed is read only during a round");
+            Some((place, Some((numb, end))))
+                if group.list.iter().any(|item| item.casenumb == numb) =>
+            {
+                let hold = self.stk[place]
+                    .hold
+                    .as_ref()
+                    .expect("peggen: a seed is read only during a round");
                 self.rpn.attach(hold);
                 self.pos = end;
                 Failable::Pass
@@ -198,7 +217,9 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             let pos = self.pos;
             let round = self.rpn.open(false);
             self.rpn.rewind();
-            let done = (count == 0 || sep(self) == Failable::Pass) && item(self) == Failable::Pass && self.pos != pos;
+            let done = (count == 0 || sep(self) == Failable::Pass)
+                && item(self) == Failable::Pass
+                && self.pos != pos;
             self.rpn.close(round, !done);
             if !done {
                 self.pos = pos;
@@ -239,14 +260,24 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         };
         // [2] seed readers
         let read = grow && (!trimhead || eats(head) == Some(0));
-        let seed = self.stk.last().and_then(|frame| frame.seed).filter(|_| read);
+        let seed = self
+            .stk
+            .last()
+            .and_then(|frame| frame.seed)
+            .filter(|_| read);
         // [3] reader's next byte
         let past = seed.map(|(_, end)| end);
         let glue = past.and_then(|at| eats(at).map(|size| at + size));
         let takes = |call: &CallPredictor| {
-            let listed = |numb: u8| P::GROUP[call.callslot].list.iter().any(|var| var.casenumb == numb);
+            let listed = |numb: u8| {
+                P::GROUP[call.callslot]
+                    .list
+                    .iter()
+                    .any(|var| var.casenumb == numb)
+            };
             let next = if call.gluetrim { glue } else { past };
-            seed.is_some_and(|(numb, _)| listed(numb)) && next.is_some_and(|at| holds(&call.nextbyte, at))
+            seed.is_some_and(|(numb, _)| listed(numb))
+                && next.is_some_and(|at| holds(&call.nextbyte, at))
         };
         for item in P::GROUP[slot].list {
             let starve = read && !item.leadcall.is_empty() && !item.leadcall.iter().any(takes);
@@ -278,7 +309,12 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             (ty.trimtail, ty.space)
         };
         let (place, kind) = (self.stk.len(), P::GROUP[slot].kind);
-        self.stk.push(Frame { kind, head, seed: None, hold: None });
+        self.stk.push(Frame {
+            kind,
+            head,
+            seed: None,
+            hold: None,
+        });
         let mut grow = self.rpn.open(false);
         loop {
             self.stk[place].hold = Some(self.rpn.stash(grow));
@@ -289,7 +325,10 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             };
             let end = self.pos;
             let grew = won.is_some() && self.stk[place].seed.is_none_or(|(_, last)| end > last);
-            let hold = self.stk[place].hold.take().expect("peggen: a round holds its stash");
+            let hold = self.stk[place]
+                .hold
+                .take()
+                .expect("peggen: a round holds its stash");
             grow = self.rpn.settle(round, hold, grew);
             self.pos = head;
             match won {

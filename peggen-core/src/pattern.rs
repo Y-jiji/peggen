@@ -3,7 +3,7 @@
 //! - `Analysis` suffix on type name => contains fields generated using compile-time constants
 //! - `Predictor` suffix on type name => can directly be used to skip branches
 
-use crate::matcher::{Failable, Matcher};
+use crate::matcher::{Failable, PrimitiveMatcher};
 use crate::Regex;
 
 /// **WALKCAP** the most groups a `TypeAnalysis` lists
@@ -40,7 +40,7 @@ pub unsafe trait PatternInfo {
     /// - `m` the matcher
     /// - `numb` the variant's `numb`; on Miss, what it took may stay, and `choose` undoes it
     /// - `@return` whether it matched
-    fn variant<P: Pattern>(m: &mut Matcher<'_, P>, numb: u8) -> Failable;
+    fn variant<P: Pattern>(m: &mut PrimitiveMatcher<'_, P>, numb: u8) -> Failable;
 }
 
 /// **Pattern** what `#[peggen(root)]` generates for a type fed into `parse`: each group a bare call of it reaches
