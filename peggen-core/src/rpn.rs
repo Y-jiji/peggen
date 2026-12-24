@@ -144,6 +144,29 @@ impl<V: Copy> RPNWriter<V> {
         RPNToken(())
     }
 
+    /// **reset** discards the innermost segment's values and detaches its stashes, leaving it open for another
+    /// attempt. A sealed segment has nothing to undo. Panics if the segment made a stash.
+    pub(crate) fn reset(&mut self) {
+        if self.seal > 0 {
+            return;
+        }
+        let [.., seg] = &mut self.span[..] else { unreachable!("peggen: the outermost segment never closes") };
+        assert!(seg.stow == SENTINEL, "peggen: cannot reset a stash's origin");
+        if self.node.len() == seg.size && self.tied.len() == seg.mark {
+            return;
+        }
+        for &each in &self.tied[seg.mark..] {
+            self.held[each].seat = SENTINEL;
+        }
+        self.tied.truncate(seg.mark);
+        self.node.truncate(seg.size);
+        match seg.next {
+            SENTINEL => self.last = seg.prev,
+            next => self.node[next].prv = seg.prev,
+        }
+        seg.head = SENTINEL;
+    }
+
     /// **close** closes the innermost segment; panics if only the outermost one is open, if it made a stash, or if
     /// it sits right inside one that did, as `settle` closes it
     /// - `token` what its `open` gave; `close` forgets it before any check that can panic
@@ -157,21 +180,12 @@ impl<V: Copy> RPNWriter<V> {
             return;
         }
         assert!(self.span.len() > 1, "peggen: `RPNWriter::close` found no segment to close");
-        let RPNSegment { size, prev, next, head, mark, stow } = self.span[self.span.len() - 1];
+        let RPNSegment { next, head, stow, .. } = self.span[self.span.len() - 1];
         assert!(stow == SENTINEL, "peggen: `RPNWriter::close` found a segment that made a stash; `settle` closes it");
         let inner = self.span[self.span.len() - 2].stow == SENTINEL;
         assert!(inner, "peggen: `RPNWriter::close` found it right inside a stash's origin; `settle` closes it");
         if reset {
-            // [1] stashes attached here
-            for &each in &self.tied[mark..] {
-                self.held[each].seat = SENTINEL;
-            }
-            self.tied.truncate(mark);
-            self.node.truncate(size);
-            match next {
-                SENTINEL => self.last = prev,
-                next => self.node[next].prv = prev,
-            }
+            self.reset();
         } else {
             let [.., outer, _] = &mut self.span[..] else { unreachable!("peggen: two segments are open") };
             if head != SENTINEL && (outer.head == SENTINEL || next == outer.head) {
@@ -293,8 +307,11 @@ impl<V: Copy> RPNWriter<V> {
         let fits = depth >= 2 && self.span[origin].stow == id && self.span[depth].stow == SENTINEL;
         assert!(fits, "peggen: `RPNWriter::settle` wants its segment right inside the stash's origin");
         let RPNHold { head, tail, base, seat, .. } = self.held[id];
-        let RPNSegment { size, prev, next, head: top, mark, .. } = self.span[depth];
+        let RPNSegment { next, head: top, .. } = self.span[depth];
         let inside = grew && seat != SENTINEL;
+        if !grew {
+            self.reset();
+        }
         self.span.pop();
         let outer = &mut self.span[origin];
         if grew && top != SENTINEL && (outer.head == SENTINEL || next == outer.head) {
@@ -330,17 +347,6 @@ impl<V: Copy> RPNWriter<V> {
             }
             for seg in &mut self.span {
                 (seg.prev, seg.next, seg.head) = (shift(seg.prev), shift(seg.next), shift(seg.head));
-            }
-        } else {
-            // [3] dropped, as a reset
-            for &each in &self.tied[mark..] {
-                self.held[each].seat = SENTINEL;
-            }
-            self.tied.truncate(mark);
-            self.node.truncate(size);
-            match next {
-                SENTINEL => self.last = prev,
-                next => self.node[next].prv = prev,
             }
         }
         if !grew && head != SENTINEL {
@@ -469,14 +475,12 @@ mod correct {
                 Run::Many(items) => {
                     let whole = list.open(false);
                     for item in items {
-                        if roll(seed, 3) == 0 {
-                            let token = list.open(false);
-                            list.rewind();
-                            play(list, &build(seed, 3), seed);
-                            list.close(token, true);
-                        }
                         let round = list.open(false);
                         list.rewind();
+                        if roll(seed, 3) == 0 {
+                            play(list, &build(seed, 3), seed);
+                            list.reset();
+                        }
                         play(list, item, seed);
                         list.close(round, false);
                     }

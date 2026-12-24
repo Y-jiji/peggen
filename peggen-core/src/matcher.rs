@@ -287,7 +287,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     }
 
     /// **round** selects the first non-missing variant, then tries its handlers on escalation
-    /// A failed tail skip ends the round.
+    /// Each attempt starts with the round's open segment empty. A failed tail skip ends the round.
     /// - `Ty` the called type
     /// - `G` the selected variants
     /// - `fresh` the untried range, after known independent misses and before any independent winner
@@ -315,9 +315,10 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         };
         let run = |m: &mut Self, case| {
             m.pos = head;
-            let token = m.rpn.open(false);
             let done = Ty::variant::<P>(m, case);
-            m.rpn.close(token, done != Failable::Pass);
+            if done != Failable::Pass {
+                m.rpn.reset();
+            }
             done
         };
         let mark = self.err.len();
