@@ -9,13 +9,14 @@ peggen parses in two stages:
 `Matcher` matches a root type marked `#[peggen(root)]`. The macro generates
 `PatternInfo::variant(m, numb)` to match one variant at the matcher's current position.
 
-The matcher keeps five pieces of state.
+The matcher keeps six pieces of state.
 
 - `inp` holds the input.
 - `pos` is the current byte offset in `inp`.
 - `rpn` holds the tags of what matched ([RPN](../peggen-core/src/rpn.rs)).
 - `stk` holds active calls that grow a seed ([LEFTREC](./ARCH_LEFTREC.md)).
 - `err` holds the messages on the current path ([ERROR](./ARCH_ERROR.md)).
+- `neg` remembers up to 64 failed choices.
 
 On `Failable::Pass`, `pos` is at the end of the match. On `Miss`, the enclosing operation restores its
 starting position and discards the attempt's records. After `%`, a miss becomes `Esca`. If no handler
@@ -49,7 +50,9 @@ matches, `pos` stays at the original failure.
 
 - **FIRST Set** [FIRST](./ARCH_FIRST.md)
 
-Memorization remains unimplemented.
+For a group with multiple variants, `choose` remembers a `Miss` by group and position after the head skip.
+It bypasses the cache if a growth frame starts there, since a later round can supply a different seed.
+A hit restores the position before the skip. Only misses are stored, so no tags or messages need replay.
 
 ## Assemble
 

@@ -6,6 +6,9 @@ use alloc::vec::Vec;
 use core::marker::PhantomData;
 use core::ops::Range;
 
+/// **MISSCAP** how many independent misses one parse can remember
+const MISSCAP: usize = 64;
+
 /// **Matcher** matches a root pattern and records the matches for assembly
 /// - `'a` the input's lifetime
 /// - `P` the root type supplying the groups
@@ -14,6 +17,7 @@ use core::ops::Range;
 /// - `rpn` each matched element after its children
 /// - `stk` active growth frames, innermost last
 /// - `err` messages retained by the current match
+/// - `neg` missed choices by head offset and group slot, both `usize::MAX` while empty
 /// - `pat` the root type, of which the matcher holds no value
 pub struct Matcher<'a, P> {
     inp: &'a str,
@@ -21,6 +25,7 @@ pub struct Matcher<'a, P> {
     rpn: RPNWriter<Tag<'a>>,
     stk: Vec<Frame>,
     err: Vec<ErrorMsg<'a>>,
+    neg: [(usize, usize); MISSCAP],
     pat: PhantomData<P>,
 }
 
@@ -92,6 +97,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             rpn: RPNWriter::new(),
             stk: Vec::new(),
             err: Vec::new(),
+            neg: [(usize::MAX, usize::MAX); MISSCAP],
             pat: PhantomData,
         };
         if m.choose::<P, ()>() == Failable::Pass && m.pos == input.len() {
@@ -153,12 +159,15 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// **group** resolves the called group at compile time
     /// - `Ty` the called type
     /// - `G` the selected variants
-    /// - `@return` the group's predictor
-    const fn group<Ty: PatternInfo, G: GroupSelector>() -> &'static GroupPredictor {
-        &P::GROUP[P::HELPERTYPE.place(TypeInfo::of::<Ty>(), G::NAMES)]
+    /// - `@return` the group's slot and predictor
+    const fn group<Ty: PatternInfo, G: GroupSelector>() -> (usize, &'static GroupPredictor) {
+        let slot = P::HELPERTYPE.place(TypeInfo::of::<Ty>(), G::NAMES);
+        (slot, &P::GROUP[slot])
     }
 
     /// **choose** rejects impossible starts, then reads an active seed or runs rounds while the match grows
+    /// A multi-variant call can reuse a miss only when no frame starts at its head. Earlier frames start
+    /// no later than the innermost one, and a call cannot read a seed behind its head.
     /// - `Ty` the called type
     /// - `G` the selected variants
     /// - `@return` a pass after the tail skip, a miss before the head skip, or an escalation even if a seed matched
@@ -166,7 +175,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// SHAME(TALLFUNC)
     #[inline]
     pub fn choose<Ty: PatternInfo, G: GroupSelector>(&mut self) -> Failable {
-        let group = const { Self::group::<Ty, G>() };
+        let (slot, group) = const { Self::group::<Ty, G>() };
         if !holds(&group.lead, self.inp, self.pos) {
             return Failable::Miss;
         }
@@ -182,6 +191,12 @@ impl<'a, P: Pattern> Matcher<'a, P> {
                 self.pos = *end;
                 return Failable::Pass;
             }
+            self.pos = start;
+            return Failable::Miss;
+        }
+        let index = (head ^ slot.wrapping_mul(37)) % MISSCAP;
+        let free = group.list.len() > 1 && self.stk.last().is_none_or(|frame| frame.head != head);
+        if free && self.neg[index] == (head, slot) {
             self.pos = start;
             return Failable::Miss;
         }
@@ -214,6 +229,9 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             self.pos = head;
             token = self.rpn.open(false);
         };
+        if free && done == Failable::Miss {
+            self.neg[index] = (head, slot);
+        }
         self.stk.truncate(place);
         self.rpn.close(token, done != Failable::Pass);
         done
@@ -298,7 +316,8 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             let ty = TypeInfo::of::<Ty>();
             (ty.trimhead, ty.trimtail, ty.space)
         };
-        let (inp, head, group) = (self.inp, self.pos, const { Self::group::<Ty, G>() });
+        let (inp, head) = (self.inp, self.pos);
+        let (_, group) = const { Self::group::<Ty, G>() };
         let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(inp.as_bytes().get(at..)?));
         // [1] seed readers
         let read = group.grow && (!trimhead || eats(head) == Some(0));
