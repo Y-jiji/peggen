@@ -129,7 +129,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// - `rx` the space regex
     /// - `@return` whether `rx` matched, including an empty match
     pub fn space(&mut self, rx: &Regex) -> Failable {
-        let Some(size) = rx.find(&self.inp[self.pos..]) else { return Failable::Miss };
+        let Some(size) = rx.find(&self.inp.as_bytes()[self.pos..]) else { return Failable::Miss };
         self.pos += size;
         Failable::Pass
     }
@@ -299,7 +299,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             (ty.trimhead, ty.trimtail, ty.space)
         };
         let (inp, head, group) = (self.inp, self.pos, const { Self::group::<Ty, G>() });
-        let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(inp.get(at..)?));
+        let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(inp.as_bytes().get(at..)?));
         // [1] seed readers
         let read = group.grow && (!trimhead || eats(head) == Some(0));
         let seed = self.stk.last().filter(|_| read)

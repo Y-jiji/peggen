@@ -15,29 +15,30 @@ const DFALIMIT: usize = 1 << 22;
 /// - `@return` the expression
 pub fn compile(text: &LitStr) -> syn::Result<TokenStream> {
     let (dfa, first) = build(text)?;
-    let order = states(&dfa, first);
+    let mut order = states(&dfa, first);
     if order.iter().any(|&id| dfa.is_quit_state(id)) {
         let message = "peggen cannot build this regex's DFA: it gives up on some input";
         return Err(syn::Error::new(text.span(), message));
     }
-    let number: HashMap<StateID, u32> = order.iter().enumerate().map(|(place, &id)| (id, place as u32 + 1)).collect();
-    let index = |id: StateID| if dfa.is_dead_state(id) { 0 } else { number[&id] };
     let classes = dfa.byte_classes();
     let width = classes.alphabet_len();
+    order.sort_by_key(|&id| dfa.is_match_state(id));
+    let row = |i: usize| ((i + 1) * width) as u32;
+    let marks = row(order.partition_point(|&id| !dfa.is_match_state(id)));
+    let rows: HashMap<_, _> = order.iter().enumerate().map(|(i, &id)| (id, row(i))).collect();
+    let index = |id: StateID| if dfa.is_dead_state(id) { 0 } else { rows[&id] };
     let class: Vec<u8> = (0..=255u8).map(|byte| classes.get(byte)).collect();
     let samples: Vec<u8> = (0..width - 1)
         .map(|wanted| (0..=255u8).find(|&byte| usize::from(classes.get(byte)) == wanted))
         .map(|byte| byte.expect("peggen: every byte class has a byte"))
         .collect();
     let mut table: Vec<u32> = vec![0; width];
-    let mut marks = vec![false];
     for &id in &order {
         table.extend(samples.iter().map(|&byte| index(dfa.next_state(id, byte))));
         table.push(index(dfa.next_eoi_state(id)));
-        marks.push(dfa.is_match_state(id));
     }
     let (width, start) = (Literal::usize_unsuffixed(width), index(first));
-    Ok(quote!(::peggen::Regex::new(&[#(#class),*], &[#(#table),*], #width, #start, &[#(#marks),*])))
+    Ok(quote!(::peggen::Regex::new(&[#(#class),*], &[#(#table),*], #width, #start, #marks)))
 }
 
 /// **leadbyte** each byte that a match of `text`, other than an empty one, can start with
@@ -102,7 +103,7 @@ fn build(text: &LitStr) -> syn::Result<(dense::DFA<Vec<u32>>, StateID)> {
 /// **states** the live states of `dfa` reachable from `start`, breadth first, `start` first
 /// - `dfa` the DFA
 /// - `start` its start state
-/// - `@return` the states, which `compile` numbers from 1, after the dead state 0
+/// - `@return` the states, which `compile` lays out after the dead row, with match rows last
 fn states(dfa: &dense::DFA<Vec<u32>>, start: StateID) -> Vec<StateID> {
     let mut order = Vec::new();
     let mut seen = HashSet::new();
