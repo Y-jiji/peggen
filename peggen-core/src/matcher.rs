@@ -148,7 +148,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         let (start, mark) = (self.pos, self.err.len());
         let token = self.rpn.open(true);
         let done = item(self);
-        self.rpn.close(token, true);
+        self.rpn.close(token);
         if done == Failable::Miss {
             self.pos = start;
             self.err.truncate(mark);
@@ -233,7 +233,10 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             self.neg[index] = (head, slot);
         }
         self.stk.truncate(place);
-        self.rpn.close(token, done != Failable::Pass);
+        if done != Failable::Pass {
+            self.rpn.reset();
+        }
+        self.rpn.close(token);
         done
     }
 
@@ -245,7 +248,10 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         let (start, mark) = (self.pos, self.err.len());
         let token = self.rpn.open(false);
         let done = item(self);
-        self.rpn.close(token, done != Failable::Pass);
+        if done != Failable::Pass {
+            self.rpn.reset();
+        }
+        self.rpn.close(token);
         let count = match done {
             Failable::Pass => 1,
             Failable::Miss => {
@@ -280,13 +286,17 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             let gap = if count == 0 { Failable::Pass } else { sep(self) };
             let step = if gap == Failable::Pass { item(self) } else { gap };
             let grew = step == Failable::Pass && self.pos > end;
-            self.rpn.close(round, !grew);
+            if !grew {
+                self.rpn.reset();
+            }
+            self.rpn.close(round);
             if grew {
                 count += 1;
                 continue;
             }
             if step == Failable::Esca {
-                self.rpn.close(whole, true);
+                self.rpn.reset();
+                self.rpn.close(whole);
                 return step;
             }
             self.pos = end;
@@ -294,7 +304,10 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             break;
         }
         let short = count < least;
-        self.rpn.close(whole, short);
+        if short {
+            self.rpn.reset();
+        }
+        self.rpn.close(whole);
         if short {
             self.pos = start;
             self.err.truncate(base);

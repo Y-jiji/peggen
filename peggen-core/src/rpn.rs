@@ -167,15 +167,12 @@ impl<V: Copy> RPNWriter<V> {
         seg.head = SENTINEL;
     }
 
-    /// **close** closes the innermost segment; panics if only the outermost one is open, if it made a stash, or if
-    /// it sits right inside one that did, as `settle` closes it
+    /// **close** closes the innermost segment, keeping its remaining values in the surrounding segment.
+    /// Panics on the outermost segment or either segment that `settle` must handle.
     /// - `token` what its `open` gave; `close` forgets it before any check that can panic
-    /// - `reset` whether its values go, and each stash attached in it is unlinked; else they stay, in the segment
-    ///   around it; true to end a seal, else it panics
-    pub(crate) fn close(&mut self, token: RPNToken, reset: bool) {
+    pub(crate) fn close(&mut self, token: RPNToken) {
         core::mem::forget(token);
         if self.seal > 0 {
-            assert!(self.seal > 1 || reset, "peggen: `RPNWriter::close` ends a seal only with a reset");
             self.seal -= 1;
             return;
         }
@@ -184,13 +181,9 @@ impl<V: Copy> RPNWriter<V> {
         assert!(stow == SENTINEL, "peggen: `RPNWriter::close` found a segment that made a stash; `settle` closes it");
         let inner = self.span[self.span.len() - 2].stow == SENTINEL;
         assert!(inner, "peggen: `RPNWriter::close` found it right inside a stash's origin; `settle` closes it");
-        if reset {
-            self.reset();
-        } else {
-            let [.., outer, _] = &mut self.span[..] else { unreachable!("peggen: two segments are open") };
-            if head != SENTINEL && (outer.head == SENTINEL || next == outer.head) {
-                outer.head = head;
-            }
+        let [.., outer, _] = &mut self.span[..] else { unreachable!("peggen: two segments are open") };
+        if head != SENTINEL && (outer.head == SENTINEL || next == outer.head) {
+            outer.head = head;
         }
         self.span.pop();
     }
@@ -405,7 +398,7 @@ mod correct {
     /// - `Leaf` a value pushed
     /// - `Many` a repetition, each item a run
     /// - `Fail` a run pushed, then undone
-    /// - `Skip` a run pushed in a sealed segment, closed with a reset, which leaves nothing
+    /// - `Skip` a run in a sealed segment, which records nothing
     enum Run {
         Leaf(u32),
         Many(Vec<Vec<Run>>),
@@ -465,12 +458,13 @@ mod correct {
                 Run::Fail(inner) => {
                     let token = list.open(false);
                     play(list, inner, seed);
-                    list.close(token, true);
+                    list.reset();
+                    list.close(token);
                 }
                 Run::Skip(inner) => {
                     let token = list.open(true);
                     play(list, inner, seed);
-                    list.close(token, true);
+                    list.close(token);
                 }
                 Run::Many(items) => {
                     let whole = list.open(false);
@@ -482,22 +476,13 @@ mod correct {
                             list.reset();
                         }
                         play(list, item, seed);
-                        list.close(round, false);
+                        list.close(round);
                     }
-                    list.close(whole, false);
+                    list.close(whole);
                     list.push(1000 + items.len() as u32);
                 }
             }
         }
-    }
-
-    /// **unsealed** closing a seal without a reset panics
-    #[test]
-    #[should_panic]
-    fn unsealed() {
-        let mut list = RPNWriter::<u32>::new();
-        let token = list.open(true);
-        list.close(token, false);
     }
 
     /// **dropped** dropping a token, not closing it, panics with debug assertions
@@ -652,15 +637,15 @@ mod correct {
                         }
                     }
                     _ => {
-                        let reset = ends || roll(seed, 2) == 0;
-                        list.close(token, reset);
-                        if reset {
+                        if roll(seed, 2) == 0 {
+                            list.reset();
                             untie(held, &round.kids);
                         } else if round.back {
                             origin.kids.splice(0..0, round.kids);
                         } else {
                             origin.kids.extend(round.kids);
                         }
+                        list.close(token);
                     }
                 }
             }
