@@ -2,11 +2,13 @@ use crate::automaton;
 use crate::check;
 use crate::syntax::{Apply, Elem, Grammar, Group};
 use proc_macro2::{Ident, Literal, TokenStream, TokenTree};
-use quote::{quote, quote_spanned};
-use syn::spanned::Spanned;
+use quote::{format_ident, quote};
 
 /// **Callee** a call's type, each lifetime `'static`, and its `@{…}` names
 type Callee = (TokenStream, Vec<String>);
+
+/// **Selections** a marker type for each distinct list of variant names in one grammar
+type Selections = Vec<(Ident, Vec<String>)>;
 
 /// **Skip** what a skip can start with, as `VariantInfo::leadbyte`, and whether it can eat nothing
 type Skip = ([u8; 32], bool);
@@ -53,10 +55,11 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
         None => (TokenStream::new(), quote!(::core::option::Option::None), ([0; 32], true)),
     };
     let (own, mut vars, mut arms) = (own(grammar).to_string(), Vec::new(), Vec::new());
+    let mut sets = Selections::new();
     for (numb, case) in grammar.cases.iter().enumerate() {
         let number = Literal::u8_unsuffixed(numb as u8);
         let mode = if case.fault.is_some() { Mode::Error } else { Mode::Plain };
-        let steps = sequence(grammar, &case.parse.items, mode);
+        let steps = sequence(grammar, &case.parse.items, mode, &mut sets);
         arms.push(quote!(#number => { #steps ::peggen::Failable::Pass }));
         if case.fault.is_some() {
             continue;
@@ -98,8 +101,15 @@ pub fn emit(grammar: &Grammar) -> syn::Result<TokenStream> {
     });
     let (name, trimhead, trimtail) = (title.to_string(), setup.start, setup.trail);
     let ((skipbyte, skipnone), pattern) = (skip, pattern(grammar));
+    let selectors = sets.iter().map(|(marker, names)| quote! {
+        struct #marker;
+        impl ::peggen::GroupSelector for #marker {
+            const NAMES: &'static [&'static str] = &[#(#names),*];
+        }
+    });
     Ok(quote! {
         #decl
+        #(#selectors)*
         static PEGGEN_INFO: ::peggen::TypeInfo = ::peggen::TypeInfo {
             path: ::core::concat!(::core::module_path!(), "::", #name, "@", ::core::line!(), ":", ::core::column!()),
             vars: &[#(#vars),*],
@@ -192,12 +202,29 @@ fn advance(step: TokenStream, mode: Mode) -> TokenStream {
     }
 }
 
+/// **selection** finds or registers the selector of a call
+/// - `names` the selected variants
+/// - `sets` the grammar's selections
+/// - `@return` the marker type, or `()` for a bare call
+fn selection(names: Vec<String>, sets: &mut Selections) -> TokenStream {
+    if names.is_empty() {
+        return quote!(());
+    }
+    if let Some((marker, _)) = sets.iter().find(|(_, list)| *list == names) {
+        return quote!(#marker);
+    }
+    let marker = format_ident!("__PeggenSelector{}", sets.len());
+    sets.push((marker.clone(), names));
+    quote!(#marker)
+}
+
 /// **sequence** generates a sequence with space between unglued elements
 /// - `grammar` the checked grammar
 /// - `elems` the sequence
 /// - `mode` the initial mode, changed by `%` only in an ordinary rule
+/// - `sets` the grammar's selections
 /// - `@return` statements that advance the matcher
-fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode) -> TokenStream {
+fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode, sets: &mut Selections) -> TokenStream {
     let (mut glued, mut steps) = (true, TokenStream::new());
     for elem in elems {
         if let Elem::Point = elem {
@@ -213,7 +240,7 @@ fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode) -> TokenStream {
         if !glued && grammar.setup.space.is_some() {
             steps.extend(advance(quote!(m.space(&PEGGEN_SPACE)), mode));
         }
-        steps.extend(advance(express(grammar, elem, mode), mode));
+        steps.extend(advance(express(grammar, elem, mode, sets), mode));
         glued = false;
     }
     steps
@@ -223,13 +250,12 @@ fn sequence(grammar: &Grammar, elems: &[Elem], mut mode: Mode) -> TokenStream {
 /// - `grammar` the checked grammar
 /// - `elem` the element
 /// - `mode` the enclosing sequence's mode
+/// - `sets` the grammar's selections
 /// - `@return` the match expression
-fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
+fn express(grammar: &Grammar, elem: &Elem, mode: Mode, sets: &mut Selections) -> TokenStream {
     if let Some((ty, names)) = callee(grammar, elem) {
-        let slot = quote_spanned!(ty.span()=> const {
-            <PeggenRoot as ::peggen::Pattern>::HELPERTYPE.place(::peggen::TypeInfo::of::<#ty>(), &[#(#names),*])
-        });
-        return quote!(m.choose::<#ty>(#slot));
+        let selector = selection(names, sets);
+        return quote!(m.choose::<#ty, #selector>());
     }
     match elem {
         Elem::Plain(text) => quote!(m.literal(#text)),
@@ -240,7 +266,7 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
                 m.regex(&PEGGEN_REGEX)
             })
         }
-        Elem::Bound(_, group) | Elem::Group(group) => grouped(grammar, group, mode),
+        Elem::Bound(_, group) | Elem::Group(group) => grouped(grammar, group, mode, sets),
         _ => quote!(::peggen::Failable::Pass),
     }
 }
@@ -249,14 +275,15 @@ fn express(grammar: &Grammar, elem: &Elem, mode: Mode) -> TokenStream {
 /// - `grammar` the checked grammar
 /// - `group` the group
 /// - `mode` inherited by plain groups, reset for each optional or repeated attempt except in handlers
+/// - `sets` the grammar's selections
 /// - `@return` the group expression with matcher closures for items and separators
-fn grouped(grammar: &Grammar, group: &Group, mode: Mode) -> TokenStream {
+fn grouped(grammar: &Grammar, group: &Group, mode: Mode, sets: &mut Selections) -> TokenStream {
     let mode = match group.apply {
         Apply::Plain | Apply::Close(_) => mode,
         _ if matches!(mode, Mode::Error) => Mode::Error,
         _ => Mode::Plain,
     };
-    let inner = sequence(grammar, &group.inner, mode);
+    let inner = sequence(grammar, &group.inner, mode, sets);
     let item = quote!(|m| { #inner ::peggen::Failable::Pass });
     let fold = match &group.apply {
         Apply::Plain | Apply::Close(_) => return quote!({ #inner ::peggen::Failable::Pass }),
@@ -268,7 +295,7 @@ fn grouped(grammar: &Grammar, group: &Group, mode: Mode) -> TokenStream {
         None => quote!(|_| ::peggen::Failable::Pass),
         Some(delim) => {
             let skip = grammar.setup.space.as_ref().map(|_| advance(quote!(m.space(&PEGGEN_SPACE)), mode));
-            let step = advance(express(grammar, delim, mode), mode);
+            let step = advance(express(grammar, delim, mode, sets), mode);
             quote!(|m| m.skip(|m| {
                 #skip #step #skip
                 ::peggen::Failable::Pass

@@ -1,8 +1,8 @@
 #![no_std]
 pub use peggen_core::{
-    Assemble, Assembler, CallInfo, CallPredictor, ErrorMsg, Failable, GroupAnalysis, GroupPredictor, Matcher, Pattern,
-    PatternInfo, Regex, TypeAnalysis, TypeInfo, VariantAnalysis, VariantInfo, VariantPredictor, call0, call1,
-    call10, call11, call12, call13, call2, call3, call4, call5, call6, call7, call8, call9, parse,
+    Assemble, Assembler, CallInfo, CallPredictor, ErrorMsg, Failable, GroupAnalysis, GroupPredictor, GroupSelector,
+    Matcher, Pattern, PatternInfo, Regex, TypeAnalysis, TypeInfo, VariantAnalysis, VariantInfo, VariantPredictor,
+    call0, call1, call10, call11, call12, call13, call2, call3, call4, call5, call6, call7, call8, call9, parse,
 };
 /// **peggen** builds a parser from `#[parse]` rules and their optional `#[error]` variants
 ///

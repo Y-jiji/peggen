@@ -1,6 +1,6 @@
 use crate::Regex;
 use crate::assembler::Assembler;
-use crate::pattern::{CallPredictor, Pattern, PatternInfo, TypeInfo};
+use crate::pattern::{CallPredictor, GroupPredictor, GroupSelector, Pattern, PatternInfo, TypeInfo};
 use crate::rpn::{RPNStash, RPNWriter};
 use alloc::vec::Vec;
 use core::marker::PhantomData;
@@ -94,7 +94,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
             err: Vec::new(),
             pat: PhantomData,
         };
-        if m.choose::<P>(0) == Failable::Pass && m.pos == input.len() {
+        if m.choose::<P, ()>() == Failable::Pass && m.pos == input.len() {
             Ok((Assembler::new(m.rpn.finalize()), m.err))
         } else {
             m.err.push(ErrorMsg { span: &input[m.pos..], text: "parsing stops here" });
@@ -150,17 +150,25 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         done
     }
 
+    /// **group** resolves the called group at compile time
+    /// - `Ty` the called type
+    /// - `G` the selected variants
+    /// - `@return` the group's predictor
+    const fn group<Ty: PatternInfo, G: GroupSelector>() -> &'static GroupPredictor {
+        &P::GROUP[P::HELPERTYPE.place(TypeInfo::of::<Ty>(), G::NAMES)]
+    }
+
     /// **choose** reads an active seed or runs rounds while the match grows
     /// - `Ty` the called type
-    /// - `slot` the call's group in `P::GROUP`
+    /// - `G` the selected variants
     /// - `@return` a pass after the tail skip, a miss before the head skip, or an escalation even if a seed matched
     #[inline]
-    pub fn choose<Ty: PatternInfo>(&mut self, slot: usize) -> Failable {
+    pub fn choose<Ty: PatternInfo, G: GroupSelector>(&mut self) -> Failable {
         let (ty, start) = (const { TypeInfo::of::<Ty>() }, self.pos);
         if let (true, Some(rx)) = (ty.trimhead, ty.space) && self.space(rx) == Failable::Miss {
             return Failable::Miss;
         }
-        let (head, group, place) = (self.pos, &P::GROUP[slot], self.stk.len());
+        let (head, group, place) = (self.pos, const { Self::group::<Ty, G>() }, self.stk.len());
         let mut frames = self.stk.iter().rev().take_while(|frame| frame.head == head);
         if let Some(frame) = frames.find(|frame| frame.kind == group.kind) {
             if let Some((numb, end, hold)) = &frame.seed && group.list.iter().any(|item| item.casenumb == *numb) {
@@ -177,7 +185,7 @@ impl<'a, P: Pattern> Matcher<'a, P> {
         let (mut fresh, mut token) = (0..group.list.len(), self.rpn.open(false));
         let done = loop {
             let mark = self.err.len();
-            let won = self.round::<Ty>(slot, &mut fresh);
+            let won = self.round::<Ty, G>(&mut fresh);
             if group.grow && let Some((_, last, hold)) = self.stk[place].seed.take() {
                 let grew = matches!(won, Ok(Some(_))) && self.pos > last;
                 token = self.rpn.settle(token, hold, grew);
@@ -275,16 +283,16 @@ impl<'a, P: Pattern> Matcher<'a, P> {
     /// **round** selects the first non-missing variant, then tries its handlers on escalation
     /// A failed tail skip ends the round.
     /// - `Ty` the called type
-    /// - `slot` the call's group in `P::GROUP`
+    /// - `G` the selected variants
     /// - `fresh` the untried range, after known independent misses and before any independent winner
     /// - `@return` the winning ordinary variant, none on a miss, or an error on escalation
     /// SHAME(TALLFUNC)
-    fn round<Ty: PatternInfo>(&mut self, slot: usize, fresh: &mut Range<usize>) -> Result<Option<u8>, ()> {
+    fn round<Ty: PatternInfo, G: GroupSelector>(&mut self, fresh: &mut Range<usize>) -> Result<Option<u8>, ()> {
         let (trimhead, trimtail, space) = const {
             let ty = TypeInfo::of::<Ty>();
             (ty.trimhead, ty.trimtail, ty.space)
         };
-        let (inp, head, group) = (self.inp, self.pos, &P::GROUP[slot]);
+        let (inp, head, group) = (self.inp, self.pos, const { Self::group::<Ty, G>() });
         let eats = |at: usize| space.map_or(Some(0), |rx| rx.find(inp.get(at..)?));
         // [1] byte membership
         let holds = |bits: &[u8; 32], at: usize| match inp.as_bytes().get(at) {

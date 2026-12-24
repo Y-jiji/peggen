@@ -24,8 +24,9 @@ matches, `pos` stays at the original failure.
 - **Terminal** `m.literal(text)` matches a literal without recording it. `m.regex(&regex)` records `Text`.
 - **Space** `m.space(&regex)` matches space between elements unless joined by `_`. It records nothing
   and can miss, for example when `r" +"` requires a space.
-- **Choice** `m.choose::<Type>(slot)` matches `Type` or `Type@{V1, V2}`. The `slot` selects a group
-  ([REACH](./ARCH_REACH.md)). A fresh call tries its variants in order, records `Case`, and grows a seed
+- **Choice** `m.choose::<Type, G>()` matches `Type` with `G = ()` or `Type@{V1, V2}` with a generated
+  `GroupSelector`. Both `choose` and `round` resolve the [group](./ARCH_REACH.md) at compile time.
+  A fresh call tries its variants in order, records `Case`, and grows a seed
   when the group reaches its own type ([LEFTREC](./ARCH_LEFTREC.md)). A miss restores `pos` before the head skip.
 - **Option** `m.maybe(|m| …)` matches `(…)?` and records `Many` of 0 or 1.
 - **Repetition** `m.repeat(least, |m| m.skip(|m| …), |m| …)` matches

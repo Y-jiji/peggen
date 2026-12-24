@@ -4,7 +4,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 mod rpn;
-mod pattern;    pub use pattern::{Pattern, PatternInfo, TypeInfo, VariantInfo, CallInfo};
+mod pattern;    pub use pattern::{Pattern, PatternInfo, TypeInfo, VariantInfo, CallInfo, GroupSelector};
                 pub use pattern::{TypeAnalysis, GroupAnalysis, VariantAnalysis, GroupPredictor, VariantPredictor, CallPredictor};
 mod dfa;        pub use dfa::Regex;
 mod matcher;    pub use matcher::{Matcher, Failable, ErrorMsg};

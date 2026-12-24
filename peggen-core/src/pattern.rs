@@ -31,6 +31,16 @@ const NOVARIANT: VariantAnalysis = VariantAnalysis {
     },
 };
 
+/// **GroupSelector** the variants selected by a call, shared by calls with the same names
+/// - `NAMES` the names in declaration order, empty for all variants
+pub trait GroupSelector {
+    const NAMES: &'static [&'static str];
+}
+
+impl GroupSelector for () {
+    const NAMES: &'static [&'static str] = &[];
+}
+
 /// **PatternInfo** what only `#[peggen]` knows of a peggen type
 /// - `INFO` the static grammar facts, linked by pointer so types can refer to each other
 /// - `ERRORS` each handler's message by declaration index, none at ordinary variants, empty without handlers
